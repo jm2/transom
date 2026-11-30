@@ -9,9 +9,13 @@
 //! GDK key event reaches it.
 //!
 //! GDK translates every pending message before it emits the first event, so a few
-//! messages can be waiting at once. Key events that never reach the widget (another
-//! widget had focus, a shortcut took them, GDK ignored the message) leave entries
-//! behind; they're dropped once a later one matches, or once they're too old.
+//! messages can be waiting at once. An event takes the first message for its key with
+//! its own timestamp (GDK stamps the event with the message's, unless messages came
+//! out of order: then the oldest one sent before it). Key events that never reach the
+//! widget (another widget had focus, a shortcut took them, GDK ignored the message)
+//! leave entries behind; they're dropped once a later one matches, or once they're too
+//! old. Every press's key is remembered until its release, so a release whose message
+//! went missing still releases the key that was pressed.
 //!
 //! With a layout that has AltGr, Windows sends a left Ctrl press ahead of the right
 //! Alt press, with the same timestamp and nothing else to tell it apart (seen on
@@ -24,7 +28,7 @@
 //!
 //! Plain logic, compiled everywhere so it's tested on every platform.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use crate::keymap::{PAUSE, Scancode};
 
@@ -107,6 +111,8 @@ struct Message {
 #[derive(Debug, Default)]
 pub struct WindowsKeyLog {
     pending: VecDeque<Message>,
+    /// GDK keycode of each held key → the key its press was sent as.
+    pressed: HashMap<u32, Scancode>,
 }
 
 impl WindowsKeyLog {
@@ -152,23 +158,39 @@ impl WindowsKeyLog {
         {
             self.pending.pop_front();
         }
-        let Some(i) = self
+        let ours = |m: &Message| m.vk == vk && m.down == down;
+        let found = self
             .pending
             .iter()
-            .position(|m| m.vk == vk && m.down == down && age(m) >= 0)
-        else {
-            return WindowsKey::Unknown;
-        };
-        let fake_ctrl = self
-            .pending
-            .get(i + 1)
-            .is_some_and(|next| is_altgr_ctrl(&self.pending[i], next));
-        // Anything before it was a message whose event went elsewhere.
-        let m = self.pending.drain(..=i).next_back();
-        match m {
-            Some(_) if fake_ctrl => WindowsKey::Ignore,
-            Some(m) => m.key,
+            .position(|m| ours(m) && m.time == time)
+            .or_else(|| self.pending.iter().position(|m| ours(m) && age(m) >= 0));
+        let key = match found {
+            Some(i) => {
+                let fake_ctrl = self
+                    .pending
+                    .get(i + 1)
+                    .is_some_and(|next| is_altgr_ctrl(&self.pending[i], next));
+                // Anything before it was a message whose event went elsewhere.
+                let m = self.pending.drain(..=i).next_back();
+                match m {
+                    Some(_) if fake_ctrl => WindowsKey::Ignore,
+                    Some(m) => m.key,
+                    None => WindowsKey::Unknown,
+                }
+            }
             None => WindowsKey::Unknown,
+        };
+        if down {
+            if let WindowsKey::Key(sc) = key {
+                self.pressed.insert(keycode, sc);
+            }
+            key
+        } else {
+            let pressed = self.pressed.remove(&keycode);
+            match (key, pressed) {
+                (WindowsKey::Unknown, Some(sc)) => WindowsKey::Key(sc),
+                _ => key,
+            }
         }
     }
 }
@@ -329,6 +351,35 @@ mod tests {
         assert_eq!(log.take(0xA5, false, 556_218), key(0x38, true));
         assert_eq!(log.take(0x11, true, 556_546), key(0x1D, false));
         assert_eq!(log.take(0xA5, true, 556_593), key(0x38, true));
+    }
+
+    #[test]
+    fn an_older_message_for_the_same_key_isnt_taken() {
+        let mut log = WindowsKeyLog::default();
+        // Enter typed into another widget (its events never reach the view), then
+        // keypad Enter in the session.
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, false, false), 100);
+        log.message(WM_KEYUP, 0x0D, lparam(0x1C, false, false), 110);
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 200);
+        log.message(WM_KEYUP, 0x0D, lparam(0x1C, true, false), 210);
+        assert_eq!(log.take(0x0D, true, 200), key(0x1C, true));
+        assert_eq!(log.take(0x0D, false, 210), key(0x1C, true));
+        assert!(log.pending.is_empty());
+        // Messages out of order (the event's timestamp is later): the oldest one sent
+        // before it.
+        log.message(WM_KEYDOWN, 0x41, lparam(0x1E, false, false), 300);
+        assert_eq!(log.take(0x41, true, 305), key(0x1E, false));
+    }
+
+    #[test]
+    fn a_release_without_its_message_releases_what_was_pressed() {
+        let mut log = WindowsKeyLog::default();
+        log.message(WM_KEYDOWN, 0x41, lparam(0x10, false, false), 1);
+        assert_eq!(log.take(0x41, true, 1), key(0x10, false)); // AZERTY A
+        // Its release message was lost (evicted, or never recorded).
+        assert_eq!(log.take(0x41, false, 50), key(0x10, false));
+        // Only once.
+        assert_eq!(log.take(0x41, false, 60), WindowsKey::Unknown);
     }
 
     #[test]
