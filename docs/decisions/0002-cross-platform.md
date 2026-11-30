@@ -24,13 +24,14 @@ without slowing down the GNOME work.
    | Seam | Linux | macOS | Windows |
    |---|---|---|---|
    | Secret storage | libsecret | Keychain | Credential Manager |
-   | Hardware keycode → RDP scancode | evdev (XKB keycode − 8) | macOS virtual keycode table | Windows scancode (from GDK) |
+   | Hardware keycode → RDP scancode | evdev (XKB keycode − 8) | macOS virtual keycode table (ISO keyboards asked of Carbon) | the key message's scancode, read by a GDK display message filter (GDK keeps only the virtual-key code) |
    | Keyboard-shortcut inhibition | `gdk::Toplevel::inhibit_system_shortcuts` (Wayland/X11) | best effort | best effort |
    | Config/data paths | `glib::user_config_dir()` (XDG) | same API | same API |
    | `rdp://` / `.rdp` handler | desktop file + MIME | `Info.plist` | registry (installer) |
 
    The keycode→scancode tables are pure data, so they live in `transom-view-core`
-   (testable everywhere). Only the choice of table is per-OS.
+   (testable everywhere), with the Windows message matching and the key-state rules
+   (`winkeys`, `keys`). Only the choice of table is per-OS.
 4. **HiDPI math is toolkit-neutral.** GTK on macOS reports integer scales (1 or 2), and on
    Windows it can report fractional scales. `transom-view-core::geometry` already treats
    scale as an arbitrary positive `f64`.

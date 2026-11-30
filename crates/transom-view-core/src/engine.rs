@@ -522,6 +522,9 @@ pub enum InputEvent {
         extended: bool,
         down: bool,
     },
+    /// The Pause key, sent the way mstsc sends it. (A `Key` with Pause's scancode is
+    /// Break: FreeRDP sends it as is.)
+    Pause,
     /// A Unicode character for keys without a scancode mapping.
     Unicode {
         code_unit: u16,

@@ -43,6 +43,8 @@ public static class TransomProbe {
             case 0x24: return "Home";  case 0x23: return "End";
             case 0x2E: return "Delete";
             case 0x0D: return ext ? "KP_Enter" : "Return";
+            case 0x13: return "Pause"; case 0x03: return "Break"; // VK_CANCEL
+            case 0x90: return "Num_Lock"; case 0x14: return "Caps_Lock";
         }
         if (vk >= 0x70 && vk <= 0x7B) return "F" + (vk - 0x6F);
         return "vk" + vk.ToString("X2");

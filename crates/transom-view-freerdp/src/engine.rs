@@ -1878,6 +1878,9 @@ unsafe fn send_input(input: *mut ffi::rdpInput, ev: InputEvent) {
                 let code = scancode as u32 | if extended { 0x100 } else { 0 };
                 ffi::freerdp_input_send_keyboard_event_ex(input, down as ffi::BOOL, FALSE, code);
             }
+            InputEvent::Pause => {
+                ffi::freerdp_input_send_keyboard_pause_event(input);
+            }
             InputEvent::Unicode { code_unit, down } => {
                 let flags = if down {
                     0

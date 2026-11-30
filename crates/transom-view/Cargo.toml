@@ -23,6 +23,11 @@ libc = "0.2"
 # without unsafe code, so a folder swapped for a link isn't followed.
 rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 
+[target.'cfg(windows)'.dependencies]
+# gdk4-win32: a display message filter, to read the physical key (scancode) in each
+# key message; GDK keeps only the virtual-key code, which follows the layout.
+gdk4-win32 = { version = "0.11", default-features = false }
+
 [dev-dependencies]
 # sha2: the demo's file-clipboard test compares file hashes.
 sha2.workspace = true

@@ -86,6 +86,12 @@ impl Session {
                 })
                 .unwrap_or_default()
         });
+        // Apple's keycodes for two keys depend on the keyboard type, which GDK
+        // doesn't report.
+        #[cfg(target_os = "macos")]
+        view.set_platform_keyboard(|| transom_view::PlatformKeyboard {
+            iso: transom_macos::keyboard_is_iso(),
+        });
         let root = gtk::Overlay::new();
         root.set_child(Some(&view));
         let overlay = adw::Bin::new();
@@ -335,7 +341,9 @@ impl Session {
         let toast = adw::Toast::new(&glib::markup_escape_text(&text));
         toast.set_timeout(0);
         if let Some(command) = copy {
-            toast.set_button_label(Some("_Copy Command"));
+            // No mnemonic: the toast shows over the session, where Alt+C belongs to
+            // the remote.
+            toast.set_button_label(Some("Copy Command"));
             // Weak, and the clipboard rather than the view: the toast stays until
             // dismissed, and must keep neither the overlay nor the session alive.
             let (clipboard, overlay) = (self.view.clipboard(), toasts.downgrade());

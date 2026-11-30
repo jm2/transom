@@ -16,6 +16,20 @@ be reported upstream and re-checked.
 - Repro: `scripts/test-servers.sh up && scripts/clipboard-check.sh`. The probe logs a
   `paste-raw` hex dump.
 
+## GTK on Windows and macOS: system shortcuts stay with the system
+
+- In fullscreen Transom asks GTK to pass system shortcuts to the session
+  (`gdk::Toplevel::inhibit_system_shortcuts`). On Wayland and X11 that works. GTK 4.24
+  on Windows only stops handling Alt+Space and Alt+F4 itself: it doesn't install the
+  low-level keyboard hook needed to take the Windows key, Alt+Tab, Alt+Esc or
+  Ctrl+Esc from the shell (a TODO in `gdksurface-win32.c`). The Windows key reaches
+  the session, but the local Start menu opens too. On macOS, Cmd+Tab, Cmd+Space and
+  Mission Control's keys stay with the system, and GTK's own Cmd+H and Cmd+Option+H
+  hide Transom.
+- mstsc takes them with a low-level keyboard hook on Windows; on macOS the equivalent is
+  an event tap, which needs the Accessibility permission.
+- Repro: Windows, fullscreen session, press the Windows key.
+
 ## gnome-remote-desktop: Unicode keyboard input limited to the session keymap
 
 - grd injects `TS_UNICODE_KEYBOARD_EVENT` as keysyms through mutter, which can only
