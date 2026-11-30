@@ -11,11 +11,12 @@
 //! GDK translates every pending message before it emits the first event, so a few
 //! messages can be waiting at once. An event takes the first message for its key with
 //! its own timestamp (GDK stamps the event with the message's, unless messages came
-//! out of order: then the oldest one sent before it). Key events that never reach the
+//! out of order: then the latest one sent before it). Key events that never reach the
 //! widget (another widget had focus, a shortcut took them, GDK ignored the message)
 //! leave entries behind; they're dropped once a later one matches, or once they're too
-//! old. Every press's key is remembered until its release, so a release whose message
-//! went missing still releases the key that was pressed.
+//! old. Every press's key is remembered until its release (two at once for Enter and
+//! keypad Enter, which share a virtual-key code), so a release whose message went
+//! missing still releases a key that was pressed.
 //!
 //! With a layout that has AltGr, Windows sends a left Ctrl press ahead of the right
 //! Alt press, with the same timestamp and nothing else to tell it apart (seen on
@@ -111,8 +112,8 @@ struct Message {
 #[derive(Debug, Default)]
 pub struct WindowsKeyLog {
     pending: VecDeque<Message>,
-    /// GDK keycode of each held key → the key its press was sent as.
-    pressed: HashMap<u32, Scancode>,
+    /// GDK keycode of each held key → the keys its presses were sent as, oldest first.
+    pressed: HashMap<u32, Vec<Scancode>>,
 }
 
 impl WindowsKeyLog {
@@ -163,7 +164,7 @@ impl WindowsKeyLog {
             .pending
             .iter()
             .position(|m| ours(m) && m.time == time)
-            .or_else(|| self.pending.iter().position(|m| ours(m) && age(m) >= 0));
+            .or_else(|| self.pending.iter().rposition(|m| ours(m) && age(m) >= 0));
         let key = match found {
             Some(i) => {
                 let fake_ctrl = self
@@ -182,16 +183,29 @@ impl WindowsKeyLog {
         };
         if down {
             if let WindowsKey::Key(sc) = key {
-                self.pressed.insert(keycode, sc);
+                let held = self.pressed.entry(keycode).or_default();
+                if !held.contains(&sc) {
+                    held.push(sc);
+                }
             }
-            key
-        } else {
-            let pressed = self.pressed.remove(&keycode);
-            match (key, pressed) {
-                (WindowsKey::Unknown, Some(sc)) => WindowsKey::Key(sc),
-                _ => key,
-            }
+            return key;
         }
+        let Some(held) = self.pressed.get_mut(&keycode) else {
+            return key;
+        };
+        let released = match key {
+            // The message says which key: forget that one.
+            WindowsKey::Key(sc) => {
+                held.retain(|&h| h != sc);
+                key
+            }
+            // It doesn't: release the latest held one.
+            _ => held.pop().map_or(key, WindowsKey::Key),
+        };
+        if held.is_empty() {
+            self.pressed.remove(&keycode);
+        }
+        released
     }
 }
 
@@ -269,6 +283,8 @@ mod tests {
         assert_eq!(log.take(0x0D, true, 100), key(0x1C, false));
         assert_eq!(log.take(0x0D, true, 100), key(0x1C, true));
         assert_eq!(log.take(0x0D, false, 110), key(0x1C, false));
+        // No message for this release: keypad Enter, still held, is released.
+        assert_eq!(log.take(0x0D, false, 110), key(0x1C, true));
         assert_eq!(log.take(0x0D, false, 110), WindowsKey::Unknown);
     }
 
@@ -380,6 +396,33 @@ mod tests {
         assert_eq!(log.take(0x41, false, 50), key(0x10, false));
         // Only once.
         assert_eq!(log.take(0x41, false, 60), WindowsKey::Unknown);
+    }
+
+    #[test]
+    fn a_restamped_event_takes_the_latest_message_before_it() {
+        let mut log = WindowsKeyLog::default();
+        // Enter at 100 went to another widget; keypad Enter's message is at 200 but
+        // GDK restamped its event to 201.
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, false, false), 100);
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 200);
+        assert_eq!(log.take(0x0D, true, 201), key(0x1C, true));
+        assert!(log.pending.is_empty());
+    }
+
+    #[test]
+    fn two_held_keys_with_one_keycode_are_both_released() {
+        let mut log = WindowsKeyLog::default();
+        // Enter, then keypad Enter (both VK_RETURN), held together.
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, false, false), 10);
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 20);
+        assert_eq!(log.take(0x0D, true, 10), key(0x1C, false));
+        assert_eq!(log.take(0x0D, true, 20), key(0x1C, true));
+        // Enter's release has its message; keypad Enter's went missing.
+        log.message(WM_KEYUP, 0x0D, lparam(0x1C, false, false), 30);
+        assert_eq!(log.take(0x0D, false, 30), key(0x1C, false));
+        assert_eq!(log.take(0x0D, false, 40), key(0x1C, true));
+        assert_eq!(log.take(0x0D, false, 50), WindowsKey::Unknown);
+        assert!(log.pressed.is_empty());
     }
 
     #[test]
