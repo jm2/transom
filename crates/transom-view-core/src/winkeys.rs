@@ -14,11 +14,16 @@
 //! out of order: then the latest one sent before it). Key events that never reach the
 //! widget (another widget had focus, a shortcut took them, GDK ignored the message)
 //! leave entries behind; they're dropped once a later one matches, or once they're too
-//! old. Every press's key is remembered until its release, so a release whose message
-//! went missing still releases what was pressed. Two held keys can share a keycode
-//! (Enter and keypad Enter; with NumLock off, Home and keypad 7): then such a release
-//! releases both, since either may be the one. One still held goes back down with its
-//! next repeat, whereas one left down on the remote would stay down (and repeat there).
+//! old.
+//!
+//! Every key sent as pressed is remembered under its keycode until its release, so a
+//! release whose message went missing still releases what was pressed. A press with no
+//! message, or none with a scancode (injected input), is sent as its virtual-key code's
+//! key, which may be the wrong one of two that share a keycode (Enter and keypad Enter;
+//! with NumLock off, Home and keypad 7). So a release releases its own key and any
+//! guessed one on its keycode, and a release with no message releases every key on its
+//! keycode. A key released early while still held goes back down with its next repeat;
+//! one left down on the remote would stay down (and repeat there).
 //!
 //! With a layout that has AltGr, Windows sends a left Ctrl press ahead of the right
 //! Alt press, with the same timestamp and nothing else to tell it apart (seen on
@@ -33,7 +38,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::keymap::{PAUSE, Scancode};
+use crate::keymap::{self, PAUSE, Scancode};
 
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_KEYUP: u32 = 0x0101;
@@ -114,21 +119,19 @@ struct Message {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Taken {
     /// Press or release these: usually one key; none for a key the user didn't press
-    /// ([`WindowsKey::Ignore`]); every key held under the keycode for a release whose
-    /// message is missing.
+    /// ([`WindowsKey::Ignore`]); more for a release that may be any of several held
+    /// keys (module docs).
     Keys(Vec<Scancode>),
-    /// No scancode, and no held key to release.
+    /// No scancode, and none to guess from the virtual-key code (a character key).
     Unknown,
 }
 
-impl From<WindowsKey> for Taken {
-    fn from(key: WindowsKey) -> Self {
-        match key {
-            WindowsKey::Key(sc) => Self::Keys(vec![sc]),
-            WindowsKey::Ignore => Self::Keys(Vec::new()),
-            WindowsKey::Unknown => Self::Unknown,
-        }
-    }
+/// A key sent as pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Held {
+    key: Scancode,
+    /// Its press's message said so; otherwise it's the virtual-key code's guess.
+    known: bool,
 }
 
 /// Key messages waiting for their GDK events. See the module docs.
@@ -136,7 +139,7 @@ impl From<WindowsKey> for Taken {
 pub struct WindowsKeyLog {
     pending: VecDeque<Message>,
     /// GDK keycode of each held key → the keys its presses were sent as, oldest first.
-    pressed: HashMap<u32, Vec<Scancode>>,
+    pressed: HashMap<u32, Vec<Held>>,
 }
 
 impl WindowsKeyLog {
@@ -204,34 +207,53 @@ impl WindowsKeyLog {
             }
             None => WindowsKey::Unknown,
         };
+        // Not a key the user pressed or released (a fake Shift): held keys stay held.
+        if key == WindowsKey::Ignore {
+            return Taken::Keys(Vec::new());
+        }
+        // The message's key, or else the virtual-key code's guess.
+        let (own, known) = match key {
+            WindowsKey::Key(sc) => (Some(sc), true),
+            _ => (keymap::from_windows_vk(keycode), false),
+        };
         if down {
-            if let WindowsKey::Key(sc) = key {
-                let held = self.pressed.entry(keycode).or_default();
-                if !held.contains(&sc) {
-                    held.push(sc);
-                }
+            let Some(sc) = own else {
+                return Taken::Unknown;
+            };
+            let held = self.pressed.entry(keycode).or_default();
+            match held.iter_mut().find(|h| h.key == sc) {
+                Some(h) => h.known |= known,
+                None => held.push(Held { key: sc, known }),
             }
-            return key.into();
+            return Taken::Keys(vec![sc]);
         }
-        match key {
-            // The message says which key: forget that one.
-            WindowsKey::Key(sc) => {
-                if let Some(held) = self.pressed.get_mut(&keycode) {
-                    held.retain(|&h| h != sc);
-                    if held.is_empty() {
-                        self.pressed.remove(&keycode);
-                    }
-                }
-                key.into()
+        // A release whose message names its key releases that one, and any guessed
+        // one on its keycode (it may have been this key); one with no message, every
+        // key on its keycode.
+        let held = self.pressed.remove(&keycode).unwrap_or_default();
+        let (released, kept): (Vec<Held>, Vec<Held>) = held
+            .into_iter()
+            .partition(|h| !known || !h.known || Some(h.key) == own);
+        if !kept.is_empty() {
+            self.pressed.insert(keycode, kept);
+        }
+        let mut keys = Vec::new();
+        if known {
+            keys.extend(own);
+        }
+        for h in released {
+            if !keys.contains(&h.key) {
+                keys.push(h.key);
             }
-            // Not a key the user released (a fake Shift): a held key stays held.
-            WindowsKey::Ignore => key.into(),
-            // No message says which: every key held under this keycode (module docs).
-            WindowsKey::Unknown => self
-                .pressed
-                .remove(&keycode)
-                .map_or(Taken::Unknown, Taken::Keys),
         }
+        // Nothing held: the guess (HeldKeys drops it if its press was never sent).
+        if keys.is_empty() {
+            keys.extend(own);
+        }
+        if keys.is_empty() {
+            return Taken::Unknown;
+        }
+        Taken::Keys(keys)
     }
 }
 
@@ -263,7 +285,7 @@ mod tests {
 
     /// `take`'s result for one key.
     fn one(code: u8, extended: bool) -> Taken {
-        key(code, extended).into()
+        Taken::Keys(vec![Scancode { code, extended }])
     }
 
     const NONE: Taken = Taken::Keys(Vec::new());
@@ -318,7 +340,8 @@ mod tests {
         assert_eq!(log.take(0x0D, false, 110), one(0x1C, false));
         // No message for this release: keypad Enter, still held, is released.
         assert_eq!(log.take(0x0D, false, 110), one(0x1C, true));
-        assert_eq!(log.take(0x0D, false, 110), Taken::Unknown);
+        // Nothing held: VK_RETURN's key.
+        assert_eq!(log.take(0x0D, false, 110), one(0x1C, false));
     }
 
     #[test]
@@ -465,7 +488,6 @@ mod tests {
         log.message(WM_KEYUP, 0x0D, lparam(0x1C, false, false), 30);
         assert_eq!(log.take(0x0D, false, 30), one(0x1C, false));
         assert_eq!(log.take(0x0D, false, 40), one(0x1C, true));
-        assert_eq!(log.take(0x0D, false, 50), Taken::Unknown);
         assert!(log.pressed.is_empty());
         // Enter's went missing: either could be the one, so both are released, and
         // keypad Enter's own release changes nothing (HeldKeys drops it).
@@ -477,6 +499,44 @@ mod tests {
         );
         log.message(WM_KEYUP, 0x0D, lparam(0x1C, true, false), 40);
         assert_eq!(log.take(0x0D, false, 40), one(0x1C, true));
+        assert!(log.pressed.is_empty());
+    }
+
+    #[test]
+    fn a_guessed_press_is_released_with_its_keycode() {
+        const ENTER: Scancode = Scancode {
+            code: 0x1C,
+            extended: false,
+        };
+        const KP_ENTER: Scancode = Scancode {
+            code: 0x1C,
+            extended: true,
+        };
+        // Keypad Enter, then a repeat whose message is missing: VK_RETURN's guess is
+        // Enter. Keypad Enter's release releases the guess too.
+        let mut log = WindowsKeyLog::default();
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 10);
+        assert_eq!(log.take(0x0D, true, 10), one(0x1C, true));
+        assert_eq!(log.take(0x0D, true, 40), one(0x1C, false));
+        log.message(WM_KEYUP, 0x0D, lparam(0x1C, true, false), 50);
+        assert_eq!(
+            log.take(0x0D, false, 50),
+            Taken::Keys(vec![KP_ENTER, ENTER])
+        );
+        assert!(log.pressed.is_empty());
+        // A guess its own key's message confirms stays held.
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, false, true), 70);
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 80);
+        log.message(WM_KEYUP, 0x0D, lparam(0x1C, true, false), 90);
+        log.message(WM_KEYUP, 0x0D, lparam(0x1C, false, false), 100);
+        assert_eq!(log.take(0x0D, true, 60), one(0x1C, false)); // no message: guess
+        assert_eq!(log.take(0x0D, true, 70), one(0x1C, false)); // repeat: confirmed
+        assert_eq!(log.take(0x0D, true, 80), one(0x1C, true));
+        assert_eq!(log.take(0x0D, false, 90), one(0x1C, true));
+        assert_eq!(log.take(0x0D, false, 100), one(0x1C, false));
+        assert!(log.pressed.is_empty());
+        // No guess for a character key: the view sends the character.
+        assert_eq!(log.take(0x41, true, 200), Taken::Unknown);
         assert!(log.pressed.is_empty());
     }
 
