@@ -33,6 +33,11 @@ pub(crate) fn watch(display: &gdk::Display) {
     });
 }
 
+/// The view gained focus (see [`WindowsKeyLog::forget_held`]).
+pub(crate) fn forget_held() {
+    LOG.with_borrow_mut(WindowsKeyLog::forget_held);
+}
+
 /// The key behind a GDK key event (see [`WindowsKeyLog::take`]).
 pub(crate) fn take(keycode: u32, down: bool, time: u32) -> Taken {
     LOG.with_borrow_mut(|log| log.take(keycode, down, time))

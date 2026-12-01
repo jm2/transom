@@ -23,7 +23,10 @@
 //! with NumLock off, Home and keypad 7). So a release releases its own key and any
 //! guessed one on its keycode, and a release with no message releases every key on its
 //! keycode. A key released early while still held goes back down with its next repeat;
-//! one left down on the remote would stay down (and repeat there).
+//! one left down on the remote would stay down (and repeat there). What's remembered is
+//! forgotten when the view gains focus ([`WindowsKeyLog::forget_held`]): it released
+//! every key on the remote when it lost focus, and a release that happened elsewhere
+//! never reached it.
 //!
 //! With a layout that has AltGr, Windows sends a left Ctrl press ahead of the right
 //! Alt press, with the same timestamp and nothing else to tell it apart (seen on
@@ -169,6 +172,13 @@ impl WindowsKeyLog {
             time,
             key: decode(vk, lparam),
         });
+    }
+
+    /// Forget the keys remembered as pressed. For when the view gains focus: the remote
+    /// has nothing held then, and keys released while it was elsewhere left entries
+    /// that would hide a guessed press from its release.
+    pub fn forget_held(&mut self) {
+        self.pressed.clear();
     }
 
     /// The key behind a GDK key event: `keycode` as GDK reports it, `time` the event's
@@ -537,6 +547,35 @@ mod tests {
         assert!(log.pressed.is_empty());
         // No guess for a character key: the view sends the character.
         assert_eq!(log.take(0x41, true, 200), Taken::Unknown);
+        assert!(log.pressed.is_empty());
+    }
+
+    #[test]
+    fn presses_from_an_earlier_focus_are_forgotten() {
+        const ENTER: Scancode = Scancode {
+            code: 0x1C,
+            extended: false,
+        };
+        const KP_ENTER: Scancode = Scancode {
+            code: 0x1C,
+            extended: true,
+        };
+        let mut log = WindowsKeyLog::default();
+        // Enter pressed in the session, released after focus moved elsewhere.
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, false, false), 10);
+        assert_eq!(log.take(0x0D, true, 10), one(0x1C, false));
+        log.forget_held();
+        assert!(log.pressed.is_empty());
+        // Back in the session: keypad Enter, a repeat with no message (guessed as
+        // Enter), keypad Enter's release. The guess goes with it.
+        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 100);
+        assert_eq!(log.take(0x0D, true, 100), one(0x1C, true));
+        assert_eq!(log.take(0x0D, true, 130), one(0x1C, false));
+        log.message(WM_KEYUP, 0x0D, lparam(0x1C, true, false), 140);
+        assert_eq!(
+            log.take(0x0D, false, 140),
+            Taken::Keys(vec![KP_ENTER, ENTER])
+        );
         assert!(log.pressed.is_empty());
     }
 

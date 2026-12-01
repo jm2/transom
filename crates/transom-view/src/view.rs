@@ -1069,6 +1069,9 @@ mod imp {
         }
 
         fn on_focus_in(&self) {
+            // Keys remembered from an earlier focus were released here on the way out.
+            #[cfg(windows)]
+            crate::winkeys::forget_held();
             if !self.connected() {
                 return;
             }
