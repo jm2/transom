@@ -147,7 +147,26 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.build_ref }}
           persist-credentials: false
-      - run: brew install gtk4 libadwaita freerdp ffmpeg adwaita-icon-theme pkg-config llvm create-dmg
+      # The runner image's Homebrew is a snapshot, and the bundle ships the libraries it
+      # installs: without an update, v0.1.2's first build bundled FreeRDP 3.33.1 and
+      # FFmpeg 9.0.2 though Homebrew had 3.34.0 and 9.1. So update, and name every
+      # library the bundle records (the homebrew rows of bundled-versions.txt): `brew
+      # install` also upgrades one the image preinstalled. Then none may be outdated.
+      - name: Install current Homebrew libraries
+        run: |
+          # read -a, not mapfile: macOS's /bin/bash is 3.2.
+          read -r -a bundled <<< "$(awk -F'\t' '$1 == "homebrew" { printf "%s ", $2 }' build-aux/packaging/bundled-versions.txt)"
+          (( ${#bundled[@]} )) || { echo "no homebrew rows in bundled-versions.txt" >&2; exit 1; }
+          brew update
+          brew install gtk4 libadwaita freerdp ffmpeg adwaita-icon-theme pkg-config llvm create-dmg "${bundled[@]}"
+          outdated="$(brew outdated --formula "${bundled[@]}")"
+          if [[ -n "$outdated" ]]; then
+            echo "bundled Homebrew libraries still outdated:" >&2
+            echo "$outdated" >&2
+            exit 1
+          fi
+          { echo '### Bundled Homebrew libraries'; echo '```'; brew list --versions "${bundled[@]}"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          brew list --versions "${bundled[@]}"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
