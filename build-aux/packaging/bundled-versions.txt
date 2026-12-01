@@ -1,6 +1,6 @@
 # The security-relevant libraries in Transom's self-contained packages, as
 # their sources offered them at the last release: scripts/bundled-versions.py
-# --write records them, and the weekly Bundled libraries workflow (--check)
+# --write records them, and the daily Bundled libraries workflow (--check)
 # opens an issue when they move. Source<TAB>package<TAB>version.
 debian	libavcodec61	7:7.1.5-0+deb13u1
 debian	libavutil59	7:7.1.5-0+deb13u1

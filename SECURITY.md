@@ -24,7 +24,7 @@ them gets your distribution's security updates. The AppImage builds FreeRDP from
 same pinned source as the Flatpak and takes the rest from Debian 13; the macOS and
 Windows packages take theirs from Homebrew and MSYS2. When FreeRDP, FFmpeg, OpenSSL
 or another library that handles what a server sends publishes a security fix, Transom
-rebuilds and releases these packages. The weekly
+rebuilds and releases these packages. The daily
 [Bundled libraries](.github/workflows/bundled-libraries.yml) workflow opens an issue
 when their versions move. The .deb, .rpm and Arch packages use the system's libraries
 and get fixes from the distribution; they require FreeRDP 3.33.1 or later, as older

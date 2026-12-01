@@ -1,16 +1,17 @@
 # The AppImage, macOS and Windows packages bundle FreeRDP, FFmpeg, OpenSSL and the
 # libraries that parse what a server sends, and the Flatpak and the AppImage build
 # FreeRDP from the source the Flatpak manifest pins: none of them gets a
-# distribution's security updates (SECURITY.md). Weekly, compare
+# distribution's security updates (SECURITY.md). Daily, compare
 # what their sources offer with build-aux/packaging/bundled-versions.txt (recorded at
 # the last release) and keep one issue open listing what moved, so the packages get
 # rebuilt and released. scripts/bundled-versions.py --write records the new versions
-# once they ship.
+# once they ship. Daily, not weekly: a security fix upstream reaches Homebrew and
+# MSYS2 within days, and a release can follow the same day.
 name: Bundled libraries
 
 on:
   schedule:
-    - cron: "23 6 * * 1"   # Mondays
+    - cron: "23 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -67,7 +68,15 @@ jobs:
             echo "_Updated by the Bundled libraries workflow, run ${GITHUB_RUN_ID}._"
           } > body.md
           if [ -n "$number" ]; then
+            # Editing an issue notifies no one: when the list moved since the last
+            # run, say so in a comment, which does.
+            normalize() { tr -d '\r' | sed -e '/^_Updated by the Bundled libraries workflow/d' -e '/^[[:space:]]*$/d'; }
+            gh issue view "$number" --repo "$REPOSITORY" --json body --jq .body | normalize > old.md
             gh issue edit "$number" --repo "$REPOSITORY" --body-file body.md
+            if ! normalize < body.md | cmp -s old.md -; then
+              { echo "The list changed (run ${GITHUB_RUN_ID}):"; echo; cat report.md; } > comment.md
+              gh issue comment "$number" --repo "$REPOSITORY" --body-file comment.md
+            fi
           else
             gh issue create --repo "$REPOSITORY" --title "$title" --label dependencies --body-file body.md
           fi

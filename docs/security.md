@@ -115,7 +115,7 @@ tracks the work.
 | macOS, Windows | Bundled from Homebrew and MSYS2 | With a Transom release |
 
 Transom rebuilds and releases when one of these libraries publishes a security fix
-([SECURITY.md](../SECURITY.md)); a weekly workflow
+([SECURITY.md](../SECURITY.md)); a daily workflow
 ([bundled-libraries.yml](../.github/workflows/bundled-libraries.yml), with
 `scripts/bundled-versions.py`) opens an issue when their versions move.
 
