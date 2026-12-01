@@ -16,7 +16,9 @@ mod clipboard;
 mod dmabuf;
 mod tiles;
 mod view;
+#[cfg(windows)]
+mod winkeys;
 
 pub use clipboard::PlatformClipboard;
 pub use transom_view_core as core;
-pub use view::TransomView;
+pub use view::{PlatformKeyboard, TransomView};

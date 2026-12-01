@@ -53,6 +53,8 @@ const SESSION_CHORDS: &[(gdk::Key, &str)] = &[
     (gdk::Key::KP_Enter, "win.fullscreen"),
     (gdk::Key::Pause, "win.fullscreen"),
     (gdk::Key::Break, "win.fullscreen"),
+    // GDK on Windows reports Ctrl+Break as Cancel (VK_CANCEL).
+    (gdk::Key::Cancel, "win.fullscreen"),
     (gdk::Key::End, "win.send-cad"),
     (gdk::Key::KP_End, "win.send-cad"),
     (gdk::Key::Home, "win.focus-chrome"),
@@ -535,10 +537,11 @@ impl MainWindow {
         self.window.add_controller(motion);
     }
 
-    /// While a remote session has keyboard focus, application shortcuts go to the
-    /// remote (Ctrl+Q, Ctrl+N… are common there). A few mstsc-style chords stay
-    /// local, caught in the capture phase before the session sees them:
-    /// Ctrl+Alt+Enter / Ctrl+Alt+Break toggle fullscreen, Ctrl+Alt+End sends
+    /// While a remote session has keyboard focus, application and tab shortcuts and
+    /// F10 go to the remote (Ctrl+Q, Ctrl+N, Ctrl+Tab… are common there; macOS keeps
+    /// its ⌘ app shortcuts, which the remote doesn't need). A few
+    /// mstsc-style chords stay local, caught in the capture phase before the session
+    /// sees them: Ctrl+Alt+Enter / Ctrl+Alt+Break toggle fullscreen, Ctrl+Alt+End sends
     /// Ctrl+Alt+Del, Ctrl+Alt+Home moves keyboard focus out of the session to the
     /// window controls (the only keyboard way out, since the session takes Tab).
     /// macOS adds ⌘ equivalents (⌃⌘F, ⌥⌘⌫, ⌘Esc) in `app_shortcuts`.
@@ -562,14 +565,24 @@ impl MainWindow {
                 .and_then(|a| a.state())
                 .and_then(|v| v.get::<bool>())
                 .unwrap_or(true);
+            let to_remote = in_session && pass;
             // macOS shortcuts use ⌘, which the remote doesn't need: keep them.
-            let in_session = in_session && pass && !crate::app::SHORTCUTS_STAY_LOCAL;
+            let app_off = to_remote && !crate::app::SHORTCUTS_STAY_LOCAL;
             if let Some(app) = win.application() {
                 for (action, accels) in app_shortcuts() {
-                    let a: &[&str] = if in_session { &[] } else { accels };
+                    let a: &[&str] = if app_off { &[] } else { accels };
                     app.set_accels_for_action(action, a);
                 }
             }
+            // The tab view's own shortcuts (Ctrl+Tab, Ctrl+Page Up/Down, Ctrl+Home/End,
+            // Alt+1…0) and F10, which opens the main menu, use keys the remote needs on
+            // every platform.
+            w.tab_view.set_shortcuts(if to_remote {
+                adw::TabViewShortcuts::NONE
+            } else {
+                adw::TabViewShortcuts::ALL_SHORTCUTS
+            });
+            win.set_handle_menubar_accel(!to_remote);
             w.update_inhibit();
         });
     }

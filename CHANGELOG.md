@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: keys go to the remote as the keys they are, so Ctrl, Alt, Shift, the arrow,
+  navigation and function keys work, and so do Ctrl+C and every other shortcut. Before,
+  only typed characters were sent.
+- Pause was sent as Break (Ctrl+Break on a Windows server); it's now sent the way mstsc
+  sends it. Ctrl+Pause is still Break.
+- While a session has keyboard focus, Ctrl+Tab, Ctrl+Page Up/Down, Ctrl+Home/End and
+  Alt+1…0 go to the remote instead of switching Transom's tabs (with two tabs or more),
+  and F10 instead of opening Transom's menu. A notice's Copy Command button no longer
+  takes Alt+C.
+- macOS: Caps Lock no longer gets stuck on the remote. Releasing one of two held
+  modifiers (both Shift keys) releases it on the remote. On ISO keyboards, the § and `
+  keys are no longer swapped.
+- Windows with an AltGr layout: AltGr no longer also sends Ctrl, which turned AltGr+Q
+  into Ctrl+AltGr+Q on Linux servers (no `@`).
+- Windows: Ctrl+Alt+Break toggles fullscreen, as Ctrl+Alt+Pause does elsewhere.
+
 ## [0.1.1] — 2026-11-25
 
 A security release: update from 0.1.0, the AppImage above all.

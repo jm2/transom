@@ -50,5 +50,12 @@ tap(2)  # 1 -> exclam
 call("NotifyKeyboardKeycode", "(ub)", 42, False)
 for code in [105, 106, 102, 111, 96, 97, 63]:  # Left Right Home Delete KP_Enter Control_R F5
     tap(code)
+call("NotifyKeyboardKeycode", "(ub)", 29, True)  # Control_L
+tap(46)  # c
+call("NotifyKeyboardKeycode", "(ub)", 29, False)
+tap(119)  # Pause
+call("NotifyKeyboardKeycode", "(ub)", 29, True)  # Control_L
+tap(119)  # Break
+call("NotifyKeyboardKeycode", "(ub)", 29, False)
 s.call_sync("Stop", None, 0, -1)
 print("injected")

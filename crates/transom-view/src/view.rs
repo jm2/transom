@@ -2,7 +2,8 @@
 //! The `TransomView` widget.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use transom_view_core::geometry::{
     WheelAccumulator,
 };
 use transom_view_core::keymap::{self, Scancode};
+use transom_view_core::keys::{HeldKeys, KeyOut, ModifierEvents};
 use transom_view_core::monitors::RemoteMonitor;
 use transom_view_core::secrecy::SecretString;
 
@@ -35,6 +37,24 @@ const WHEEL_UNITS_PER_PIXEL: f64 = 120.0 / 12.0;
 
 type AuthHandler = Box<dyn Fn(&TransomView, AuthRequest)>;
 type CertHandler = Box<dyn Fn(&TransomView, CertPrompt)>;
+type KeyboardProbe = Rc<dyn Fn() -> PlatformKeyboard>;
+
+/// What the platform knows about the physical keyboard that GDK doesn't say: set with
+/// [`TransomView::set_platform_keyboard`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlatformKeyboard {
+    /// macOS: the keyboard is an ISO one, whose keycodes for two keys differ (see
+    /// [`keymap::from_macos`]).
+    pub iso: bool,
+}
+
+/// What a key event's key is, as far as RDP is concerned.
+enum PhysicalKey {
+    /// These keys: one, except on Windows (see [`transom_view_core::winkeys::Taken`]).
+    Keys(Vec<Scancode>),
+    /// No scancode: send the character, if any.
+    Unknown,
+}
 
 /// Geometry snapshot used by both rendering and input mapping.
 #[derive(Debug, Clone, Copy)]
@@ -70,6 +90,9 @@ mod imp {
         /// Rust handler is set; used by the GObject signals / C API).
         pub(super) pending_cert: RefCell<Option<CertPrompt>>,
         pub(super) pending_auth: RefCell<Option<AuthRequest>>,
+        /// See [`super::TransomView::set_platform_keyboard`]; a follower uses its
+        /// leader's.
+        pub(super) keyboard_probe: RefCell<Option<KeyboardProbe>>,
     }
 
     #[derive(Default)]
@@ -93,9 +116,8 @@ mod imp {
         pub layout_timer: Option<glib::SourceId>,
         pub wheel: WheelAccumulator,
         pub hwheel: WheelAccumulator,
-        /// Held keys: physical scancode → what was sent for it (they differ when
-        /// `command_as_ctrl` maps ⌘ to Ctrl, so ⌃ and ⌘ can both hold one Ctrl).
-        pub pressed_keys: HashMap<Scancode, Scancode>,
+        /// Keys held on the remote, by physical key (see [`HeldKeys`]).
+        pub held_keys: HeldKeys,
         /// Send the Super/Command keys as Ctrl (for Mac users' ⌘C, ⌘V…).
         pub command_as_ctrl: bool,
         pub pressed_buttons: HashSet<u32>,
@@ -743,7 +765,7 @@ mod imp {
             inner.resize_available = false;
             inner.awaiting_frame = false;
             inner.layout.reset();
-            inner.pressed_keys.clear();
+            inner.held_keys.clear();
             inner.pressed_buttons.clear();
             inner.wheel.reset();
             inner.hwheel.reset();
@@ -822,16 +844,21 @@ mod imp {
             });
             obj.add_controller(scroll);
 
+            #[cfg(windows)]
+            crate::winkeys::watch(&obj.display());
             let keys = gtk::EventControllerKey::new();
             let weak = obj.downgrade();
-            keys.connect_key_pressed(move |_, keyval, keycode, _| match weak.upgrade() {
-                Some(obj) => obj.imp().on_key(keyval, keycode, true),
+            keys.connect_key_pressed(move |c, keyval, keycode, _| match weak.upgrade() {
+                Some(obj) => obj
+                    .imp()
+                    .on_key(keyval, keycode, c.current_event_time(), true),
                 None => glib::Propagation::Proceed,
             });
             let weak = obj.downgrade();
-            keys.connect_key_released(move |_, keyval, keycode, _| {
+            keys.connect_key_released(move |c, keyval, keycode, _| {
                 if let Some(obj) = weak.upgrade() {
-                    obj.imp().on_key(keyval, keycode, false);
+                    obj.imp()
+                        .on_key(keyval, keycode, c.current_event_time(), false);
                 }
             });
             obj.add_controller(keys);
@@ -963,53 +990,88 @@ mod imp {
             glib::Propagation::Stop
         }
 
-        fn on_key(&self, keyval: gdk::Key, keycode: u32, down: bool) -> glib::Propagation {
+        fn on_key(
+            &self,
+            keyval: gdk::Key,
+            keycode: u32,
+            time: u32,
+            down: bool,
+        ) -> glib::Propagation {
             if !self.connected() {
                 return glib::Propagation::Proceed;
             }
-            if let Some(phys) = keymap::from_hardware_keycode(keycode) {
-                let sc = {
-                    let mut inner = self.inner.borrow_mut();
-                    if down {
-                        let sc = if inner.command_as_ctrl {
-                            keymap::command_as_ctrl(phys)
-                        } else {
-                            phys
-                        };
-                        inner.pressed_keys.insert(phys, sc);
-                        sc
-                    } else {
-                        let Some(sc) = inner.pressed_keys.remove(&phys) else {
-                            return glib::Propagation::Stop;
-                        };
-                        // Another physical key still holds the same remote key
-                        // (⌃ and ⌘ both mapped to Ctrl): keep it down.
-                        if inner.pressed_keys.values().any(|&v| v == sc) {
-                            return glib::Propagation::Stop;
-                        }
-                        sc
-                    }
-                };
-                self.send(EngineCommand::Input(InputEvent::Key {
-                    scancode: sc.code,
-                    extended: sc.extended,
-                    down,
-                }));
-            } else if down && let Some(ch) = keyval.to_unicode() {
-                let mut buf = [0u16; 2];
-                for &unit in ch.encode_utf16(&mut buf).iter() {
-                    for d in [true, false] {
-                        self.send(EngineCommand::Input(InputEvent::Unicode {
-                            code_unit: unit,
-                            down: d,
+            match self.physical_key(keycode, time, down) {
+                PhysicalKey::Keys(keys) => {
+                    let out: Vec<KeyOut> = {
+                        let mut inner = self.inner.borrow_mut();
+                        let command_as_ctrl = inner.command_as_ctrl;
+                        keys.into_iter()
+                            .flat_map(|sc| {
+                                inner.held_keys.key(
+                                    sc,
+                                    down,
+                                    ModifierEvents::NATIVE,
+                                    command_as_ctrl,
+                                )
+                            })
+                            .collect()
+                    };
+                    for o in out {
+                        self.send(EngineCommand::Input(match o {
+                            KeyOut::Key { scancode, down } => InputEvent::Key {
+                                scancode: scancode.code,
+                                extended: scancode.extended,
+                                down,
+                            },
+                            KeyOut::Pause => InputEvent::Pause,
                         }));
+                    }
+                }
+                PhysicalKey::Unknown => {
+                    if down && let Some(ch) = keyval.to_unicode() {
+                        let mut buf = [0u16; 2];
+                        for &unit in ch.encode_utf16(&mut buf).iter() {
+                            for d in [true, false] {
+                                self.send(EngineCommand::Input(InputEvent::Unicode {
+                                    code_unit: unit,
+                                    down: d,
+                                }));
+                            }
+                        }
                     }
                 }
             }
             glib::Propagation::Stop
         }
 
+        /// The physical key behind a GDK key event.
+        #[cfg_attr(not(windows), allow(unused_variables))]
+        fn physical_key(&self, keycode: u32, time: u32, down: bool) -> PhysicalKey {
+            #[cfg(windows)]
+            {
+                use transom_view_core::winkeys::Taken;
+                if let Taken::Keys(keys) = crate::winkeys::take(keycode, down, time) {
+                    return PhysicalKey::Keys(keys);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            let sc = {
+                // Only two keys depend on the keyboard type: ask only for those.
+                let iso = matches!(keycode, 0x0A | 0x32) && {
+                    let probe = self.source().imp().keyboard_probe.borrow().clone();
+                    probe.is_some_and(|p| p().iso)
+                };
+                keymap::from_macos(keycode, iso)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let sc = keymap::from_hardware_keycode(keycode);
+            sc.map_or(PhysicalKey::Unknown, |sc| PhysicalKey::Keys(vec![sc]))
+        }
+
         fn on_focus_in(&self) {
+            // Keys remembered from an earlier focus were released here on the way out.
+            #[cfg(windows)]
+            crate::winkeys::forget_held();
             if !self.connected() {
                 return;
             }
@@ -1035,12 +1097,11 @@ mod imp {
             let (keys, buttons, p) = {
                 let mut inner = self.inner.borrow_mut();
                 (
-                    std::mem::take(&mut inner.pressed_keys),
+                    inner.held_keys.release_all(),
                     std::mem::take(&mut inner.pressed_buttons),
                     inner.pointer,
                 )
             };
-            let keys: HashSet<Scancode> = keys.into_values().collect();
             for sc in keys {
                 self.send(EngineCommand::Input(InputEvent::Key {
                     scancode: sc.code,
@@ -1296,6 +1357,15 @@ impl TransomView {
     /// follower. Without it, only what GDK reports is used.
     pub fn set_platform_clipboard(&self, f: impl Fn() -> PlatformClipboard + 'static) {
         self.imp().clipboard.set_probe(std::rc::Rc::new(f));
+    }
+
+    /// Tell the view what the platform knows about the physical keyboard that GDK
+    /// doesn't: on macOS, whether it is an ISO keyboard (see [`PlatformKeyboard`]).
+    /// `f` runs on the main thread when a key that depends on it is pressed, so a
+    /// keyboard plugged in mid-session counts. Set it on the view that owns the
+    /// session; followers use it too. Without it, keyboards are taken to be ANSI.
+    pub fn set_platform_keyboard(&self, f: impl Fn() -> PlatformKeyboard + 'static) {
+        self.imp().keyboard_probe.replace(Some(Rc::new(f)));
     }
 
     /// Send the Super/Command keys to the remote as Ctrl, so a Mac user's ⌘C and

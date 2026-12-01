@@ -13,7 +13,7 @@ macOS packages bundle are covered by THIRD-PARTY-NOTICES.txt instead.
 
 Overview
 --------
-MIT License (111)
+MIT License (113)
 Apache License 2.0 (3)
 GNU General Public License v3.0 or later (2)
 Unicode License v3 (1)
@@ -1357,6 +1357,8 @@ Used by:
   gdk-pixbuf-sys 0.22.9 <https://github.com/gtk-rs/gtk-rs-core>
   gdk-pixbuf 0.22.11 <https://github.com/gtk-rs/gtk-rs-core>
   gdk4-sys 0.11.5 <https://github.com/gtk-rs/gtk4-rs>
+  gdk4-win32-sys 0.11.5 <https://github.com/gtk-rs/gtk4-rs>
+  gdk4-win32 0.11.5 <https://github.com/gtk-rs/gtk4-rs>
   gdk4 0.11.5 <https://github.com/gtk-rs/gtk4-rs>
   gio-sys 0.22.11 <https://github.com/gtk-rs/gtk-rs-core>
   gio 0.22.11 <https://github.com/gtk-rs/gtk-rs-core>

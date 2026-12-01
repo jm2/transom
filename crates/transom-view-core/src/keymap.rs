@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | Wayland, X11 | evdev code + 8 (XKB) | [`from_xkb`] |
 //! | macOS | `kVK_*` virtual keycode | [`from_macos`] |
-//! | Windows | virtual-key code (layout dependent) | not a table: the widget asks Windows (`MapVirtualKeyW`) |
+//! | Windows | virtual-key code (follows the layout) | the key message's own scancode ([`crate::winkeys`]); [`from_windows_vk`] for layout-independent keys |
 //!
 //! Keys without a mapping fall back to Unicode input in the widget.
 
@@ -33,16 +33,31 @@ const fn e(code: u8) -> Option<Scancode> {
     })
 }
 
-/// The host platform's keycode convention, picked at compile time.
+/// The Pause/Break key. FreeRDP sends this scancode as is (E0 46, which is Break), so
+/// the widget sends Pause as [`crate::engine::InputEvent::Pause`] instead, unless Ctrl
+/// is held: see [`crate::keys::HeldKeys`].
+pub const PAUSE: Scancode = Scancode {
+    code: 0x46,
+    extended: true,
+};
+
+/// Caps Lock.
+pub const CAPS_LOCK: Scancode = Scancode {
+    code: 0x3A,
+    extended: false,
+};
+
+/// The host platform's keycode convention, picked at compile time. On macOS this
+/// assumes an ANSI keyboard (see [`from_macos`]); on Windows it covers only the keys
+/// whose virtual-key code doesn't depend on the layout.
 pub fn from_hardware_keycode(keycode: u32) -> Option<Scancode> {
     #[cfg(target_os = "macos")]
     {
-        from_macos(keycode)
+        from_macos(keycode, false)
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = keycode;
-        None
+        from_windows_vk(keycode)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -75,80 +90,90 @@ pub fn from_evdev(code: u32) -> Option<Scancode> {
     match code {
         // KEY_ESC (1) .. KEY_KPDOT (83): the set-1 code equals the evdev code.
         1..=83 => s(code as u8),
-        85 => s(0x76),  // KEY_ZENKAKUHANKAKU
-        86 => s(0x56),  // KEY_102ND
-        87 => s(0x57),  // KEY_F11
-        88 => s(0x58),  // KEY_F12
-        89 => s(0x73),  // KEY_RO
-        90 => s(0x78),  // KEY_KATAKANA
-        91 => s(0x77),  // KEY_HIRAGANA
-        92 => s(0x79),  // KEY_HENKAN
-        93 => s(0x70),  // KEY_KATAKANAHIRAGANA
-        94 => s(0x7B),  // KEY_MUHENKAN
-        95 => s(0x5C),  // KEY_KPJPCOMMA
-        96 => e(0x1C),  // KEY_KPENTER
-        97 => e(0x1D),  // KEY_RIGHTCTRL
-        98 => e(0x35),  // KEY_KPSLASH
-        99 => e(0x37),  // KEY_SYSRQ (Print Screen)
-        100 => e(0x38), // KEY_RIGHTALT (AltGr)
-        102 => e(0x47), // KEY_HOME
-        103 => e(0x48), // KEY_UP
-        104 => e(0x49), // KEY_PAGEUP
-        105 => e(0x4B), // KEY_LEFT
-        106 => e(0x4D), // KEY_RIGHT
-        107 => e(0x4F), // KEY_END
-        108 => e(0x50), // KEY_DOWN
-        109 => e(0x51), // KEY_PAGEDOWN
-        110 => e(0x52), // KEY_INSERT
-        111 => e(0x53), // KEY_DELETE
-        113 => e(0x20), // KEY_MUTE
-        114 => e(0x2E), // KEY_VOLUMEDOWN
-        115 => e(0x30), // KEY_VOLUMEUP
-        116 => e(0x5E), // KEY_POWER
-        117 => s(0x59), // KEY_KPEQUAL
-        // KEY_PAUSE: FreeRDP turns (0x46, extended) into the E1 1D 45 sequence.
-        119 => e(0x46),
-        121 => s(0x7E), // KEY_KPCOMMA
-        122 => s(0x72), // KEY_HANGEUL
-        123 => s(0x71), // KEY_HANJA
-        124 => s(0x7D), // KEY_YEN
-        125 => e(0x5B), // KEY_LEFTMETA
-        126 => e(0x5C), // KEY_RIGHTMETA
-        127 => e(0x5D), // KEY_COMPOSE (Menu)
-        140 => e(0x21), // KEY_CALC
-        142 => e(0x5F), // KEY_SLEEP
-        143 => e(0x63), // KEY_WAKEUP
-        155 => e(0x6C), // KEY_MAIL
-        156 => e(0x66), // KEY_BOOKMARKS
-        157 => e(0x6B), // KEY_COMPUTER
-        158 => e(0x6A), // KEY_BACK
-        159 => e(0x69), // KEY_FORWARD
-        163 => e(0x19), // KEY_NEXTSONG
-        164 => e(0x22), // KEY_PLAYPAUSE
-        165 => e(0x10), // KEY_PREVIOUSSONG
-        166 => e(0x24), // KEY_STOPCD
-        172 => e(0x32), // KEY_HOMEPAGE
-        173 => e(0x67), // KEY_REFRESH
-        183 => s(0x64), // KEY_F13
-        184 => s(0x65), // KEY_F14
-        185 => s(0x66), // KEY_F15
-        186 => s(0x67), // KEY_F16
-        187 => s(0x68), // KEY_F17
-        188 => s(0x69), // KEY_F18
-        189 => s(0x6A), // KEY_F19
-        190 => s(0x6B), // KEY_F20
-        191 => s(0x6C), // KEY_F21
-        192 => s(0x6D), // KEY_F22
-        193 => s(0x6E), // KEY_F23
-        194 => s(0x76), // KEY_F24
-        217 => e(0x65), // KEY_SEARCH
-        226 => e(0x6D), // KEY_MEDIA
+        85 => s(0x76),      // KEY_ZENKAKUHANKAKU
+        86 => s(0x56),      // KEY_102ND
+        87 => s(0x57),      // KEY_F11
+        88 => s(0x58),      // KEY_F12
+        89 => s(0x73),      // KEY_RO
+        90 => s(0x78),      // KEY_KATAKANA
+        91 => s(0x77),      // KEY_HIRAGANA
+        92 => s(0x79),      // KEY_HENKAN
+        93 => s(0x70),      // KEY_KATAKANAHIRAGANA
+        94 => s(0x7B),      // KEY_MUHENKAN
+        95 => s(0x5C),      // KEY_KPJPCOMMA
+        96 => e(0x1C),      // KEY_KPENTER
+        97 => e(0x1D),      // KEY_RIGHTCTRL
+        98 => e(0x35),      // KEY_KPSLASH
+        99 => e(0x37),      // KEY_SYSRQ (Print Screen)
+        100 => e(0x38),     // KEY_RIGHTALT (AltGr)
+        102 => e(0x47),     // KEY_HOME
+        103 => e(0x48),     // KEY_UP
+        104 => e(0x49),     // KEY_PAGEUP
+        105 => e(0x4B),     // KEY_LEFT
+        106 => e(0x4D),     // KEY_RIGHT
+        107 => e(0x4F),     // KEY_END
+        108 => e(0x50),     // KEY_DOWN
+        109 => e(0x51),     // KEY_PAGEDOWN
+        110 => e(0x52),     // KEY_INSERT
+        111 => e(0x53),     // KEY_DELETE
+        113 => e(0x20),     // KEY_MUTE
+        114 => e(0x2E),     // KEY_VOLUMEDOWN
+        115 => e(0x30),     // KEY_VOLUMEUP
+        116 => e(0x5E),     // KEY_POWER
+        117 => s(0x59),     // KEY_KPEQUAL
+        119 => Some(PAUSE), // KEY_PAUSE
+        128 => e(0x68),     // KEY_STOP (browser)
+        121 => s(0x7E),     // KEY_KPCOMMA
+        122 => s(0x72),     // KEY_HANGEUL
+        123 => s(0x71),     // KEY_HANJA
+        124 => s(0x7D),     // KEY_YEN
+        125 => e(0x5B),     // KEY_LEFTMETA
+        126 => e(0x5C),     // KEY_RIGHTMETA
+        127 => e(0x5D),     // KEY_COMPOSE (Menu)
+        140 => e(0x21),     // KEY_CALC
+        142 => e(0x5F),     // KEY_SLEEP
+        143 => e(0x63),     // KEY_WAKEUP
+        155 => e(0x6C),     // KEY_MAIL
+        156 => e(0x66),     // KEY_BOOKMARKS
+        157 => e(0x6B),     // KEY_COMPUTER
+        158 => e(0x6A),     // KEY_BACK
+        159 => e(0x69),     // KEY_FORWARD
+        163 => e(0x19),     // KEY_NEXTSONG
+        164 => e(0x22),     // KEY_PLAYPAUSE
+        165 => e(0x10),     // KEY_PREVIOUSSONG
+        166 => e(0x24),     // KEY_STOPCD
+        172 => e(0x32),     // KEY_HOMEPAGE
+        173 => e(0x67),     // KEY_REFRESH
+        183 => s(0x64),     // KEY_F13
+        184 => s(0x65),     // KEY_F14
+        185 => s(0x66),     // KEY_F15
+        186 => s(0x67),     // KEY_F16
+        187 => s(0x68),     // KEY_F17
+        188 => s(0x69),     // KEY_F18
+        189 => s(0x6A),     // KEY_F19
+        190 => s(0x6B),     // KEY_F20
+        191 => s(0x6C),     // KEY_F21
+        192 => s(0x6D),     // KEY_F22
+        193 => s(0x6E),     // KEY_F23
+        194 => s(0x76),     // KEY_F24
+        217 => e(0x65),     // KEY_SEARCH
+        226 => e(0x6D),     // KEY_MEDIA
         _ => None,
     }
 }
 
 /// macOS virtual keycode (`kVK_*` in `HIToolbox/Events.h`), as reported by GDK on macOS.
-pub fn from_macos(vk: u32) -> Option<Scancode> {
+///
+/// `iso`: the keyboard is an ISO one (Mac keyboards sold in most of Europe). Apple's
+/// keycodes for two keys depend on the keyboard type: on ISO keyboards the key left of
+/// 1 reports `kVK_ISO_Section` and the key right of left Shift `kVK_ANSI_Grave`, the
+/// other way round from where those names put them (SDL swaps them the same way).
+pub fn from_macos(vk: u32, iso: bool) -> Option<Scancode> {
+    let vk = match (iso, vk) {
+        (true, 0x0A) => 0x32,
+        (true, 0x32) => 0x0A,
+        _ => vk,
+    };
     match vk {
         0x00 => s(0x1E), // A
         0x01 => s(0x1F), // S
@@ -160,7 +185,7 @@ pub fn from_macos(vk: u32) -> Option<Scancode> {
         0x07 => s(0x2D), // X
         0x08 => s(0x2E), // C
         0x09 => s(0x2F), // V
-        0x0A => s(0x56), // ISO section (102nd key)
+        0x0A => s(0x56), // kVK_ISO_Section on ANSI and JIS: the 102nd key
         0x0B => s(0x30), // B
         0x0C => s(0x10), // Q
         0x0D => s(0x11), // W
@@ -200,7 +225,7 @@ pub fn from_macos(vk: u32) -> Option<Scancode> {
         0x2F => s(0x34), // .
         0x30 => s(0x0F), // Tab
         0x31 => s(0x39), // Space
-        0x32 => s(0x29), // `
+        0x32 => s(0x29), // ` (kVK_ANSI_Grave, left of 1 on ANSI)
         0x33 => s(0x0E), // Delete (Backspace)
         0x35 => s(0x01), // Escape
         0x36 => e(0x5C), // Right Command -> Right Win
@@ -269,6 +294,91 @@ pub fn from_macos(vk: u32) -> Option<Scancode> {
         0x7C => e(0x4D), // Right
         0x7D => e(0x50), // Down
         0x7E => e(0x48), // Up
+        _ => None,
+    }
+}
+
+/// Windows virtual-key code → scancode, for the keys whose virtual-key code doesn't
+/// depend on the keyboard layout (modifiers, navigation, function and keypad keys).
+/// Letters, digits and punctuation move with the layout (on AZERTY the A key is
+/// `VK_Q`): those come from the key message ([`crate::winkeys`]), or not at all.
+pub fn from_windows_vk(vk: u32) -> Option<Scancode> {
+    match vk {
+        0x03 => Some(PAUSE), // VK_CANCEL (Ctrl+Break)
+        0x08 => s(0x0E),     // VK_BACK
+        0x09 => s(0x0F),     // VK_TAB
+        0x0D => s(0x1C),     // VK_RETURN
+        0x10 => s(0x2A),     // VK_SHIFT
+        0x11 => s(0x1D),     // VK_CONTROL
+        0x12 => s(0x38),     // VK_MENU
+        0x13 => Some(PAUSE), // VK_PAUSE
+        0x14 => Some(CAPS_LOCK),
+        0x1B => s(0x01), // VK_ESCAPE
+        0x20 => s(0x39), // VK_SPACE
+        0x21 => e(0x49), // VK_PRIOR
+        0x22 => e(0x51), // VK_NEXT
+        0x23 => e(0x4F), // VK_END
+        0x24 => e(0x47), // VK_HOME
+        0x25 => e(0x4B), // VK_LEFT
+        0x26 => e(0x48), // VK_UP
+        0x27 => e(0x4D), // VK_RIGHT
+        0x28 => e(0x50), // VK_DOWN
+        0x2C => e(0x37), // VK_SNAPSHOT
+        0x2D => e(0x52), // VK_INSERT
+        0x2E => e(0x53), // VK_DELETE
+        0x5B => e(0x5B), // VK_LWIN
+        0x5C => e(0x5C), // VK_RWIN
+        0x5D => e(0x5D), // VK_APPS
+        0x5F => e(0x5F), // VK_SLEEP
+        // VK_NUMPAD0..9
+        0x60 => s(0x52),
+        0x61 => s(0x4F),
+        0x62 => s(0x50),
+        0x63 => s(0x51),
+        0x64 => s(0x4B),
+        0x65 => s(0x4C),
+        0x66 => s(0x4D),
+        0x67 => s(0x47),
+        0x68 => s(0x48),
+        0x69 => s(0x49),
+        0x6A => s(0x37), // VK_MULTIPLY
+        0x6B => s(0x4E), // VK_ADD
+        0x6D => s(0x4A), // VK_SUBTRACT
+        0x6E => s(0x53), // VK_DECIMAL
+        0x6F => e(0x35), // VK_DIVIDE
+        // VK_F1..F10, F11, F12
+        0x70..=0x79 => s(0x3B + (vk - 0x70) as u8),
+        0x7A => s(0x57),
+        0x7B => s(0x58),
+        // VK_F13..F23, F24
+        0x7C..=0x86 => s(0x64 + (vk - 0x7C) as u8),
+        0x87 => s(0x76),
+        0x90 => s(0x45), // VK_NUMLOCK
+        0x91 => s(0x46), // VK_SCROLL
+        0xA0 => s(0x2A), // VK_LSHIFT
+        0xA1 => s(0x36), // VK_RSHIFT
+        0xA2 => s(0x1D), // VK_LCONTROL
+        0xA3 => e(0x1D), // VK_RCONTROL
+        0xA4 => s(0x38), // VK_LMENU
+        0xA5 => e(0x38), // VK_RMENU
+        0xA6 => e(0x6A), // VK_BROWSER_BACK
+        0xA7 => e(0x69), // VK_BROWSER_FORWARD
+        0xA8 => e(0x67), // VK_BROWSER_REFRESH
+        0xA9 => e(0x68), // VK_BROWSER_STOP
+        0xAA => e(0x65), // VK_BROWSER_SEARCH
+        0xAB => e(0x66), // VK_BROWSER_FAVORITES
+        0xAC => e(0x32), // VK_BROWSER_HOME
+        0xAD => e(0x20), // VK_VOLUME_MUTE
+        0xAE => e(0x2E), // VK_VOLUME_DOWN
+        0xAF => e(0x30), // VK_VOLUME_UP
+        0xB0 => e(0x19), // VK_MEDIA_NEXT_TRACK
+        0xB1 => e(0x10), // VK_MEDIA_PREV_TRACK
+        0xB2 => e(0x24), // VK_MEDIA_STOP
+        0xB3 => e(0x22), // VK_MEDIA_PLAY_PAUSE
+        0xB4 => e(0x6C), // VK_LAUNCH_MAIL
+        0xB5 => e(0x6D), // VK_LAUNCH_MEDIA_SELECT
+        0xB6 => e(0x6B), // VK_LAUNCH_APP1
+        0xB7 => e(0x21), // VK_LAUNCH_APP2
         _ => None,
     }
 }
@@ -356,10 +466,55 @@ mod tests {
 
     #[test]
     fn macos_basics() {
-        assert_eq!(from_macos(0x00), s(0x1E)); // A
-        assert_eq!(from_macos(0x0C), s(0x10)); // Q
-        assert_eq!(from_macos(0x7E), e(0x48)); // Up
-        assert_eq!(from_macos(0x34), None);
+        assert_eq!(from_macos(0x00, false), s(0x1E)); // A
+        assert_eq!(from_macos(0x0C, false), s(0x10)); // Q
+        assert_eq!(from_macos(0x7E, false), e(0x48)); // Up
+        assert_eq!(from_macos(0x34, false), None);
+    }
+
+    #[test]
+    fn macos_iso_keyboards_swap_section_and_grave() {
+        // ANSI: kVK_ANSI_Grave is the key left of 1.
+        assert_eq!(from_macos(0x32, false), s(0x29));
+        assert_eq!(from_macos(0x0A, false), s(0x56));
+        // ISO: the key left of 1 reports kVK_ISO_Section, the one by left Shift
+        // kVK_ANSI_Grave.
+        assert_eq!(from_macos(0x0A, true), s(0x29));
+        assert_eq!(from_macos(0x32, true), s(0x56));
+        // Nothing else moves.
+        for vk in (0..128).filter(|&vk| vk != 0x0A && vk != 0x32) {
+            assert_eq!(from_macos(vk, true), from_macos(vk, false), "kVK {vk:#x}");
+        }
+    }
+
+    #[test]
+    fn windows_layout_independent_keys() {
+        assert_eq!(from_windows_vk(0x11), s(0x1D)); // VK_CONTROL
+        assert_eq!(from_windows_vk(0xA3), e(0x1D)); // VK_RCONTROL
+        assert_eq!(from_windows_vk(0x25), e(0x4B)); // VK_LEFT
+        assert_eq!(from_windows_vk(0x28), e(0x50)); // VK_DOWN
+        assert_eq!(from_windows_vk(0x70), s(0x3B)); // VK_F1
+        assert_eq!(from_windows_vk(0x79), s(0x44)); // VK_F10
+        assert_eq!(from_windows_vk(0x7B), s(0x58)); // VK_F12
+        assert_eq!(from_windows_vk(0x86), s(0x6E)); // VK_F23
+        assert_eq!(from_windows_vk(0x13), Some(PAUSE));
+        // Letters, digits and punctuation follow the layout: not in the table.
+        for vk in (0x30..=0x39).chain(0x41..=0x5A).chain(0xBA..=0xE2) {
+            assert_eq!(from_windows_vk(vk), None, "VK {vk:#x}");
+        }
+        // Every mapped key agrees with evdev, apart from the generic modifiers
+        // (left-hand scancodes) and Pause / Ctrl+Break, which share one key.
+        let evdev: HashMap<Scancode, u32> = (0..256)
+            .filter_map(|k| from_evdev(k).map(|sc| (sc, k)))
+            .collect();
+        for vk in 0..256 {
+            if let Some(sc) = from_windows_vk(vk) {
+                assert!(
+                    evdev.contains_key(&sc),
+                    "VK {vk:#x} -> {sc:?} has no evdev key"
+                );
+            }
+        }
     }
 
     /// No two physical keys may produce the same scancode, or the server could
@@ -374,7 +529,8 @@ mod tests {
                 from_evdev as fn(u32) -> Option<Scancode>,
                 0..256u32,
             ),
-            ("macos", from_macos, 0..128),
+            ("macos", |k| from_macos(k, false), 0..128),
+            ("macos-iso", |k| from_macos(k, true), 0..128),
         ] {
             let mut seen: HashMap<Scancode, u32> = HashMap::new();
             for k in range {
@@ -396,7 +552,7 @@ mod tests {
         let pairs = [(0x00, 30), (0x0C, 16), (0x12, 2), (0x31, 57), (0x24, 28)];
         for (mac, ev) in pairs {
             assert_eq!(
-                from_macos(mac),
+                from_macos(mac, false),
                 from_evdev(ev),
                 "kVK {mac:#x} vs evdev {ev}"
             );

@@ -5,6 +5,7 @@ import json
 import sys
 
 widget = "--widget" in sys.argv
+app = "--app" in sys.argv
 path = [a for a in sys.argv[1:] if not a.startswith("--")][0]
 events = [json.loads(line) for line in open(path) if line.strip()]
 presses = [e["name"] for e in events if e["t"] == "key" and e["down"]]
@@ -24,8 +25,10 @@ expected_buttons = [(1, 50, 50), (1, 100, 100), (3, 200, 150), (2, 300, 200)]
 expected_scroll = [(0, -1), (0, 1), (1, 0)]
 
 if widget:
-    # Widget pass: only the focus click and the keys (no Unicode, no wheel).
+    # Widget pass: only the focus click and the keys (no Unicode, no wheel), plus
+    # Ctrl+C, Pause and Ctrl+Pause (Break), which go through the widget's key rules.
     expected_keys = [k for k in expected_keys if k not in ("z", "eacute")]
+    expected_keys += ["Control_L", "c", "Pause", "Control_L", "Break"]
     expected_buttons = expected_buttons[:1]
     expected_scroll = []
     buttons = buttons[:1]
@@ -34,6 +37,15 @@ if widget:
         presses = presses[1:]
     buttons = [(b, None, None) for b, _, _ in buttons]
     expected_buttons = [(1, None, None)]
+
+if app:
+    # App pass: shortcut keys reach the session (after the focus click).
+    expected_keys = ["Control_L", "Tab", "Control_L", "Page_Down", "Control_L", "Home",
+                     "Alt_L", "1", "F10", "x"]
+    expected_buttons, expected_scroll, scrolls = [], [], []
+    buttons = []
+    if presses[:1] == ["Shift_L"]:
+        presses = presses[1:]
 
 ok = True
 def check(name, got, want):
