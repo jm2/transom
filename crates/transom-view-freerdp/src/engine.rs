@@ -1438,6 +1438,12 @@ unsafe extern "C" fn authenticate_ex(
     }
 }
 
+/// `VERIFY_CERT_FLAG_FP_IS_PEM`: the fingerprint arguments of `VerifyChangedCertificateEx`
+/// are PEM certificates. A `#define` up to FreeRDP 3.33, a value of the
+/// `RDP_VERIFY_CERT_FLAG` enum since 3.34, which bindgen doesn't emit as the same
+/// constant; the value is part of the ABI either way.
+const VERIFY_CERT_FLAG_FP_IS_PEM: u32 = 0x200;
+
 /// Shared by both certificate callbacks.
 ///
 /// # Safety
@@ -1460,7 +1466,7 @@ unsafe fn verify_cert(
         };
         let to_fp = |p: *const c_char| {
             let raw = cstr_lossy(p);
-            if flags & ffi::VERIFY_CERT_FLAG_FP_IS_PEM != 0 {
+            if flags & VERIFY_CERT_FLAG_FP_IS_PEM != 0 {
                 trust::pem_to_der(&raw).map(|der| trust::fingerprint_sha256(&der))
             } else {
                 trust::normalize_fingerprint(&raw)
