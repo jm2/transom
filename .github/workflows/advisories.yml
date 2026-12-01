@@ -1,0 +1,28 @@
+# CI checks the Cargo dependencies against the RustSec advisory database on every
+# push and pull request (scripts/verify.sh runs cargo-deny), but an advisory
+# published between pushes would wait for the next one. Check main's locked
+# dependencies daily; a failed scheduled run notifies the repository owner.
+# (The libraries bundled into the AppImage, macOS and Windows packages are
+# bundled-libraries.yml's job.)
+name: Rust advisories
+
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: cargo-deny advisories
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The version CI installs (ci.yml).
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.22.0
+      - run: cargo deny --locked check advisories

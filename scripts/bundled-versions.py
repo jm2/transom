@@ -211,7 +211,7 @@ def main():
         lines = [
             "# The security-relevant libraries in Transom's self-contained packages, as",
             "# their sources offered them at the last release: scripts/bundled-versions.py",
-            "# --write records them, and the weekly Bundled libraries workflow (--check)",
+            "# --write records them, and the daily Bundled libraries workflow (--check)",
             "# opens an issue when they move. Source<TAB>package<TAB>version.",
         ]
         lines += [f"{s}\t{p}\t{v}" for (s, p), v in sorted(now.items())]

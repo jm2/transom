@@ -30,7 +30,7 @@ assets and the tag's changelog section.
    `## [X.Y.Z] — date` section and its link in `CHANGELOG.md`, and a `<release>` in the
    metainfo. `python3 scripts/release_check.py --tag vX.Y.Z` must pass. Record the
    bundled libraries' versions too (`scripts/bundled-versions.py --write`, which needs
-   podman or docker for Debian's): the weekly Bundled libraries workflow compares
+   podman or docker for Debian's): the daily Bundled libraries workflow compares
    against them. Merge it.
 2. Tag the merge commit on `main` with an annotated tag and push it:
    `git tag -a vX.Y.Z -m "Transom vX.Y.Z" && git push origin vX.Y.Z`.
