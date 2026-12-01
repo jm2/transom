@@ -14,9 +14,11 @@
 //! out of order: then the latest one sent before it). Key events that never reach the
 //! widget (another widget had focus, a shortcut took them, GDK ignored the message)
 //! leave entries behind; they're dropped once a later one matches, or once they're too
-//! old. Every press's key is remembered until its release (two at once for Enter and
-//! keypad Enter, which share a virtual-key code), so a release whose message went
-//! missing still releases a key that was pressed.
+//! old. Every press's key is remembered until its release, so a release whose message
+//! went missing still releases what was pressed. Two held keys can share a keycode
+//! (Enter and keypad Enter; with NumLock off, Home and keypad 7): then such a release
+//! releases both, since either may be the one. One still held goes back down with its
+//! next repeat, whereas one left down on the remote would stay down (and repeat there).
 //!
 //! With a layout that has AltGr, Windows sends a left Ctrl press ahead of the right
 //! Alt press, with the same timestamp and nothing else to tell it apart (seen on
@@ -108,6 +110,27 @@ struct Message {
     key: WindowsKey,
 }
 
+/// The keys behind a GDK key event ([`WindowsKeyLog::take`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Taken {
+    /// Press or release these: usually one key; none for a key the user didn't press
+    /// ([`WindowsKey::Ignore`]); every key held under the keycode for a release whose
+    /// message is missing.
+    Keys(Vec<Scancode>),
+    /// No scancode, and no held key to release.
+    Unknown,
+}
+
+impl From<WindowsKey> for Taken {
+    fn from(key: WindowsKey) -> Self {
+        match key {
+            WindowsKey::Key(sc) => Self::Keys(vec![sc]),
+            WindowsKey::Ignore => Self::Keys(Vec::new()),
+            WindowsKey::Unknown => Self::Unknown,
+        }
+    }
+}
+
 /// Key messages waiting for their GDK events. See the module docs.
 #[derive(Debug, Default)]
 pub struct WindowsKeyLog {
@@ -148,7 +171,7 @@ impl WindowsKeyLog {
     /// The key behind a GDK key event: `keycode` as GDK reports it, `time` the event's
     /// timestamp (GDK's is the message's, or a little later if messages came out of
     /// order).
-    pub fn take(&mut self, keycode: u32, down: bool, time: u32) -> WindowsKey {
+    pub fn take(&mut self, keycode: u32, down: bool, time: u32) -> Taken {
         let vk = generic(keycode as u16);
         // How long before `time` a message was sent; negative: after.
         let age = |m: &Message| time.wrapping_sub(m.time) as i32;
@@ -188,24 +211,27 @@ impl WindowsKeyLog {
                     held.push(sc);
                 }
             }
-            return key;
+            return key.into();
         }
-        let Some(held) = self.pressed.get_mut(&keycode) else {
-            return key;
-        };
-        let released = match key {
+        match key {
             // The message says which key: forget that one.
             WindowsKey::Key(sc) => {
-                held.retain(|&h| h != sc);
-                key
+                if let Some(held) = self.pressed.get_mut(&keycode) {
+                    held.retain(|&h| h != sc);
+                    if held.is_empty() {
+                        self.pressed.remove(&keycode);
+                    }
+                }
+                key.into()
             }
-            // It doesn't: release the latest held one.
-            _ => held.pop().map_or(key, WindowsKey::Key),
-        };
-        if held.is_empty() {
-            self.pressed.remove(&keycode);
+            // Not a key the user released (a fake Shift): a held key stays held.
+            WindowsKey::Ignore => key.into(),
+            // No message says which: every key held under this keycode (module docs).
+            WindowsKey::Unknown => self
+                .pressed
+                .remove(&keycode)
+                .map_or(Taken::Unknown, Taken::Keys),
         }
-        released
     }
 }
 
@@ -234,6 +260,13 @@ mod tests {
     fn key(code: u8, extended: bool) -> WindowsKey {
         WindowsKey::Key(Scancode { code, extended })
     }
+
+    /// `take`'s result for one key.
+    fn one(code: u8, extended: bool) -> Taken {
+        key(code, extended).into()
+    }
+
+    const NONE: Taken = Taken::Keys(Vec::new());
 
     #[test]
     fn decodes_the_scancode_not_the_virtual_key() {
@@ -280,12 +313,12 @@ mod tests {
         log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, false, false), 100);
         log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 100);
         log.message(WM_KEYUP, 0x0D, lparam(0x1C, false, false), 110);
-        assert_eq!(log.take(0x0D, true, 100), key(0x1C, false));
-        assert_eq!(log.take(0x0D, true, 100), key(0x1C, true));
-        assert_eq!(log.take(0x0D, false, 110), key(0x1C, false));
+        assert_eq!(log.take(0x0D, true, 100), one(0x1C, false));
+        assert_eq!(log.take(0x0D, true, 100), one(0x1C, true));
+        assert_eq!(log.take(0x0D, false, 110), one(0x1C, false));
         // No message for this release: keypad Enter, still held, is released.
-        assert_eq!(log.take(0x0D, false, 110), key(0x1C, true));
-        assert_eq!(log.take(0x0D, false, 110), WindowsKey::Unknown);
+        assert_eq!(log.take(0x0D, false, 110), one(0x1C, true));
+        assert_eq!(log.take(0x0D, false, 110), Taken::Unknown);
     }
 
     #[test]
@@ -293,8 +326,8 @@ mod tests {
         let mut log = WindowsKeyLog::default();
         log.message(WM_KEYDOWN, 0x11, lparam(0x1D, true, false), 5);
         log.message(WM_SYSKEYDOWN, 0x12, lparam(0x38, false, false), 6);
-        assert_eq!(log.take(0xA3, true, 5), key(0x1D, true)); // VK_RCONTROL
-        assert_eq!(log.take(0xA4, true, 6), key(0x38, false)); // VK_LMENU (or VK_MENU)
+        assert_eq!(log.take(0xA3, true, 5), one(0x1D, true)); // VK_RCONTROL
+        assert_eq!(log.take(0xA4, true, 6), one(0x38, false)); // VK_LMENU (or VK_MENU)
     }
 
     #[test]
@@ -322,20 +355,20 @@ mod tests {
         log.message(WM_KEYDOWN, 0x41, lparam(0x1E, false, false), 10);
         log.message(WM_KEYUP, 0x41, lparam(0x1E, false, false), 20);
         log.message(WM_KEYDOWN, 0x42, lparam(0x30, false, false), 30);
-        assert_eq!(log.take(0x42, true, 30), key(0x30, false));
+        assert_eq!(log.take(0x42, true, 30), one(0x30, false));
         assert!(log.pending.is_empty());
         // Too old to be this event's, though it would match.
         log.message(WM_KEYDOWN, 0x41, lparam(0x1E, false, false), 1_000);
-        assert_eq!(log.take(0x41, true, 5_000), WindowsKey::Unknown);
+        assert_eq!(log.take(0x41, true, 5_000), Taken::Unknown);
         assert!(log.pending.is_empty());
         // Sent after the event: not its message.
         log.message(WM_KEYDOWN, 0x41, lparam(0x1E, false, false), 6_000);
-        assert_eq!(log.take(0x41, true, 5_990), WindowsKey::Unknown);
+        assert_eq!(log.take(0x41, true, 5_990), Taken::Unknown);
         assert_eq!(log.pending.len(), 1);
         // Timestamps wrap around.
         let mut log = WindowsKeyLog::default();
         log.message(WM_KEYDOWN, 0x41, lparam(0x1E, false, false), u32::MAX - 5);
-        assert_eq!(log.take(0x41, true, 3), key(0x1E, false));
+        assert_eq!(log.take(0x41, true, 3), one(0x1E, false));
     }
 
     /// Recorded on Windows 11 24H2 with a German layout (Y, AltGr+Q, then left Ctrl and
@@ -357,16 +390,16 @@ mod tests {
         ] {
             log.message(msg, vk, lp, t);
         }
-        assert_eq!(log.take(0x5A, true, 555_703), key(0x15, false));
-        assert_eq!(log.take(0x11, true, 556_093), WindowsKey::Ignore);
-        assert_eq!(log.take(0xA5, true, 556_093), key(0x38, true)); // VK_RMENU
-        assert_eq!(log.take(0x51, true, 556_125), key(0x10, false));
-        assert_eq!(log.take(0x51, false, 556_171), key(0x10, false));
+        assert_eq!(log.take(0x5A, true, 555_703), one(0x15, false));
+        assert_eq!(log.take(0x11, true, 556_093), NONE);
+        assert_eq!(log.take(0xA5, true, 556_093), one(0x38, true)); // VK_RMENU
+        assert_eq!(log.take(0x51, true, 556_125), one(0x10, false));
+        assert_eq!(log.take(0x51, false, 556_171), one(0x10, false));
         // The release goes through (HeldKeys drops it: its press was never sent).
-        assert_eq!(log.take(0x11, false, 556_218), key(0x1D, false));
-        assert_eq!(log.take(0xA5, false, 556_218), key(0x38, true));
-        assert_eq!(log.take(0x11, true, 556_546), key(0x1D, false));
-        assert_eq!(log.take(0xA5, true, 556_593), key(0x38, true));
+        assert_eq!(log.take(0x11, false, 556_218), one(0x1D, false));
+        assert_eq!(log.take(0xA5, false, 556_218), one(0x38, true));
+        assert_eq!(log.take(0x11, true, 556_546), one(0x1D, false));
+        assert_eq!(log.take(0xA5, true, 556_593), one(0x38, true));
     }
 
     #[test]
@@ -378,24 +411,24 @@ mod tests {
         log.message(WM_KEYUP, 0x0D, lparam(0x1C, false, false), 110);
         log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 200);
         log.message(WM_KEYUP, 0x0D, lparam(0x1C, true, false), 210);
-        assert_eq!(log.take(0x0D, true, 200), key(0x1C, true));
-        assert_eq!(log.take(0x0D, false, 210), key(0x1C, true));
+        assert_eq!(log.take(0x0D, true, 200), one(0x1C, true));
+        assert_eq!(log.take(0x0D, false, 210), one(0x1C, true));
         assert!(log.pending.is_empty());
         // Messages out of order (the event's timestamp is later): the oldest one sent
         // before it.
         log.message(WM_KEYDOWN, 0x41, lparam(0x1E, false, false), 300);
-        assert_eq!(log.take(0x41, true, 305), key(0x1E, false));
+        assert_eq!(log.take(0x41, true, 305), one(0x1E, false));
     }
 
     #[test]
     fn a_release_without_its_message_releases_what_was_pressed() {
         let mut log = WindowsKeyLog::default();
         log.message(WM_KEYDOWN, 0x41, lparam(0x10, false, false), 1);
-        assert_eq!(log.take(0x41, true, 1), key(0x10, false)); // AZERTY A
+        assert_eq!(log.take(0x41, true, 1), one(0x10, false)); // AZERTY A
         // Its release message was lost (evicted, or never recorded).
-        assert_eq!(log.take(0x41, false, 50), key(0x10, false));
+        assert_eq!(log.take(0x41, false, 50), one(0x10, false));
         // Only once.
-        assert_eq!(log.take(0x41, false, 60), WindowsKey::Unknown);
+        assert_eq!(log.take(0x41, false, 60), Taken::Unknown);
     }
 
     #[test]
@@ -405,23 +438,70 @@ mod tests {
         // GDK restamped its event to 201.
         log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, false, false), 100);
         log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 200);
-        assert_eq!(log.take(0x0D, true, 201), key(0x1C, true));
+        assert_eq!(log.take(0x0D, true, 201), one(0x1C, true));
         assert!(log.pending.is_empty());
     }
 
     #[test]
     fn two_held_keys_with_one_keycode_are_both_released() {
-        let mut log = WindowsKeyLog::default();
+        const ENTER: Scancode = Scancode {
+            code: 0x1C,
+            extended: false,
+        };
+        const KP_ENTER: Scancode = Scancode {
+            code: 0x1C,
+            extended: true,
+        };
         // Enter, then keypad Enter (both VK_RETURN), held together.
-        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, false, false), 10);
-        log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 20);
-        assert_eq!(log.take(0x0D, true, 10), key(0x1C, false));
-        assert_eq!(log.take(0x0D, true, 20), key(0x1C, true));
+        let hold_both = |log: &mut WindowsKeyLog| {
+            log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, false, false), 10);
+            log.message(WM_KEYDOWN, 0x0D, lparam(0x1C, true, false), 20);
+            assert_eq!(log.take(0x0D, true, 10), one(0x1C, false));
+            assert_eq!(log.take(0x0D, true, 20), one(0x1C, true));
+        };
         // Enter's release has its message; keypad Enter's went missing.
+        let mut log = WindowsKeyLog::default();
+        hold_both(&mut log);
         log.message(WM_KEYUP, 0x0D, lparam(0x1C, false, false), 30);
-        assert_eq!(log.take(0x0D, false, 30), key(0x1C, false));
-        assert_eq!(log.take(0x0D, false, 40), key(0x1C, true));
-        assert_eq!(log.take(0x0D, false, 50), WindowsKey::Unknown);
+        assert_eq!(log.take(0x0D, false, 30), one(0x1C, false));
+        assert_eq!(log.take(0x0D, false, 40), one(0x1C, true));
+        assert_eq!(log.take(0x0D, false, 50), Taken::Unknown);
+        assert!(log.pressed.is_empty());
+        // Enter's went missing: either could be the one, so both are released, and
+        // keypad Enter's own release changes nothing (HeldKeys drops it).
+        let mut log = WindowsKeyLog::default();
+        hold_both(&mut log);
+        assert_eq!(
+            log.take(0x0D, false, 30),
+            Taken::Keys(vec![ENTER, KP_ENTER])
+        );
+        log.message(WM_KEYUP, 0x0D, lparam(0x1C, true, false), 40);
+        assert_eq!(log.take(0x0D, false, 40), one(0x1C, true));
+        assert!(log.pressed.is_empty());
+    }
+
+    /// Shift+Left on a PS/2 keyboard with NumLock off: the keyboard wraps the gray key
+    /// in a fake Shift release and press (E0 AA, E0 2A), which GDK reports as left
+    /// Shift.
+    #[test]
+    fn a_fake_shift_release_leaves_shift_held() {
+        let mut log = WindowsKeyLog::default();
+        for (msg, vk, lp, t) in [
+            (WM_KEYDOWN, 0x10, lparam(0x2A, false, false), 10),
+            (WM_KEYUP, 0x10, lparam(0x2A, true, false), 20),
+            (WM_KEYDOWN, 0x25, lparam(0x4B, true, false), 20),
+            (WM_KEYUP, 0x25, lparam(0x4B, true, false), 30),
+            (WM_KEYDOWN, 0x10, lparam(0x2A, true, false), 30),
+            (WM_KEYUP, 0x10, lparam(0x2A, false, false), 40),
+        ] {
+            log.message(msg, vk, lp, t);
+        }
+        assert_eq!(log.take(0x10, true, 10), one(0x2A, false));
+        assert_eq!(log.take(0x10, false, 20), NONE);
+        assert_eq!(log.take(0x25, true, 20), one(0x4B, true));
+        assert_eq!(log.take(0x25, false, 30), one(0x4B, true));
+        assert_eq!(log.take(0x10, true, 30), NONE);
+        assert_eq!(log.take(0x10, false, 40), one(0x2A, false));
         assert!(log.pressed.is_empty());
     }
 

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use gdk4_win32::{Win32Display, Win32DisplayFilterHandle, Win32MessageFilterReturn};
 use gtk::gdk;
 use gtk::prelude::*;
-use transom_view_core::winkeys::{WindowsKey, WindowsKeyLog};
+use transom_view_core::winkeys::{Taken, WindowsKeyLog};
 
 thread_local! {
     static LOG: RefCell<WindowsKeyLog> = RefCell::new(WindowsKeyLog::default());
@@ -34,6 +34,6 @@ pub(crate) fn watch(display: &gdk::Display) {
 }
 
 /// The key behind a GDK key event (see [`WindowsKeyLog::take`]).
-pub(crate) fn take(keycode: u32, down: bool, time: u32) -> WindowsKey {
+pub(crate) fn take(keycode: u32, down: bool, time: u32) -> Taken {
     LOG.with_borrow_mut(|log| log.take(keycode, down, time))
 }

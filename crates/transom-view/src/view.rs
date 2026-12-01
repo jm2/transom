@@ -50,10 +50,8 @@ pub struct PlatformKeyboard {
 
 /// What a key event's key is, as far as RDP is concerned.
 enum PhysicalKey {
-    Key(Scancode),
-    /// Not a key the user pressed.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    Ignore,
+    /// These keys: one, except on Windows (see [`transom_view_core::winkeys::Taken`]).
+    Keys(Vec<Scancode>),
     /// No scancode: send the character, if any.
     Unknown,
 }
@@ -1003,13 +1001,20 @@ mod imp {
                 return glib::Propagation::Proceed;
             }
             match self.physical_key(keycode, time, down) {
-                PhysicalKey::Key(sc) => {
-                    let out = {
+                PhysicalKey::Keys(keys) => {
+                    let out: Vec<KeyOut> = {
                         let mut inner = self.inner.borrow_mut();
                         let command_as_ctrl = inner.command_as_ctrl;
-                        inner
-                            .held_keys
-                            .key(sc, down, ModifierEvents::NATIVE, command_as_ctrl)
+                        keys.into_iter()
+                            .flat_map(|sc| {
+                                inner.held_keys.key(
+                                    sc,
+                                    down,
+                                    ModifierEvents::NATIVE,
+                                    command_as_ctrl,
+                                )
+                            })
+                            .collect()
                     };
                     for o in out {
                         self.send(EngineCommand::Input(match o {
@@ -1022,7 +1027,6 @@ mod imp {
                         }));
                     }
                 }
-                PhysicalKey::Ignore => {}
                 PhysicalKey::Unknown => {
                     if down && let Some(ch) = keyval.to_unicode() {
                         let mut buf = [0u16; 2];
@@ -1045,11 +1049,9 @@ mod imp {
         fn physical_key(&self, keycode: u32, time: u32, down: bool) -> PhysicalKey {
             #[cfg(windows)]
             {
-                use transom_view_core::winkeys::WindowsKey;
-                match crate::winkeys::take(keycode, down, time) {
-                    WindowsKey::Key(sc) => return PhysicalKey::Key(sc),
-                    WindowsKey::Ignore => return PhysicalKey::Ignore,
-                    WindowsKey::Unknown => {}
+                use transom_view_core::winkeys::Taken;
+                if let Taken::Keys(keys) = crate::winkeys::take(keycode, down, time) {
+                    return PhysicalKey::Keys(keys);
                 }
             }
             #[cfg(target_os = "macos")]
@@ -1063,7 +1065,7 @@ mod imp {
             };
             #[cfg(not(target_os = "macos"))]
             let sc = keymap::from_hardware_keycode(keycode);
-            sc.map_or(PhysicalKey::Unknown, PhysicalKey::Key)
+            sc.map_or(PhysicalKey::Unknown, |sc| PhysicalKey::Keys(vec![sc]))
         }
 
         fn on_focus_in(&self) {
