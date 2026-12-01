@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-01
+
+A security release for the self-contained packages (Flatpak, AppImage, macOS, Windows),
+with keyboard fixes for every platform.
+
+### Security
+
+- The Flatpak, the AppImage and the macOS package bundle FreeRDP 3.34.0, which fixes
+  problems found by a security scanner; FreeRDP will publish the advisories later. The
+  Windows packages keep FreeRDP 3.33.1 until MSYS2 updates it. The .deb, .rpm and Arch
+  packages still require 3.33.1 or later: install your distribution's 3.34.0 when it
+  ships.
+- The Windows and macOS packages bundle GLib 2.90.2, which fixes CVE-2026-102038
+  (argument injection when GLib starts a program on Windows), a stack buffer overflow
+  in GRegex and memory-safety bugs in GDBus.
+- The Windows packages bundle GTK 4.24.2, which fixes a use-after-free and other
+  memory-safety bugs in its CSS parser, and zstd 1.6.0, which fixes CVE-2026-124851
+  (uninitialised memory exposed when decompressing malformed data) and other
+  memory-safety bugs.
+
+### Changed
+
+- macOS: Transom's shortcuts use ⌘ instead of Ctrl (⌘Q, ⌘N, ⇧⌘N, ⌘O, ⌘F) and keep
+  working while a session has focus. ⌘ is sent to the remote computer as Ctrl, so ⌘C
+  and ⌘V copy and paste there; turn off Send ⌘ as Ctrl in the session menu to send it
+  as the Windows key. ⌃⌘F toggles fullscreen, ⌥⌘⌫ sends Ctrl+Alt+Del and ⌘Esc gives
+  the keyboard back to Transom; the ⌃⌥ chords still work.
+
 ### Fixed
 
 - Windows: keys go to the remote as the keys they are, so Ctrl, Alt, Shift, the arrow,
@@ -24,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Windows with an AltGr layout: AltGr no longer also sends Ctrl, which turned AltGr+Q
   into Ctrl+AltGr+Q on Linux servers (no `@`).
 - Windows: Ctrl+Alt+Break toggles fullscreen, as Ctrl+Alt+Pause does elsewhere.
+- Multi-monitor: Ctrl+Alt+Home (⌘Esc on macOS) in another monitor's window gives the
+  keyboard back to Transom's main window; before, that window kept it.
+- macOS: the About dialog shows Transom's icon.
 
 ## [0.1.1] — 2026-11-25
 
@@ -132,6 +163,7 @@ The first release.
   ([docs/security.md](https://github.com/jm2/transom/blob/main/docs/security.md),
   [#18](https://github.com/jm2/transom/issues/18)).
 
-[Unreleased]: https://github.com/jm2/transom/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/jm2/transom/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/jm2/transom/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/jm2/transom/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jm2/transom/releases/tag/v0.1.0
