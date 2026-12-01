@@ -6,19 +6,20 @@
 #
 # `cooldown` delays version-update PRs until a week after a release, giving bad,
 # yanked or compromised releases time to be found and pulled before they can be
-# merged.
+# merged. Checked daily, so an update is proposed as soon as its cooldown ends
+# rather than up to a week later.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 7
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7

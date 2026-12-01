@@ -31,6 +31,9 @@ and get fixes from the distribution; they require FreeRDP 3.33.1 or later, as ol
 releases have known security problems a server can exploit (on Debian 13, the .deb
 takes it from trixie-backports).
 
+The Rust crates Transom builds are checked against the RustSec advisory database on
+every change and daily ([Rust advisories](.github/workflows/advisories.yml)).
+
 ## Security model
 
 [docs/security.md](docs/security.md) describes what Transom protects, how, and where

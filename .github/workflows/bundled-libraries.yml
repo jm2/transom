@@ -68,15 +68,17 @@ jobs:
             echo "_Updated by the Bundled libraries workflow, run ${GITHUB_RUN_ID}._"
           } > body.md
           if [ -n "$number" ]; then
-            # Editing an issue notifies no one: when the list moved since the last
-            # run, say so in a comment, which does.
-            normalize() { tr -d '\r' | sed -e '/^_Updated by the Bundled libraries workflow/d' -e '/^[[:space:]]*$/d'; }
-            gh issue view "$number" --repo "$REPOSITORY" --json body --jq .body | normalize > old.md
-            gh issue edit "$number" --repo "$REPOSITORY" --body-file body.md
-            if ! normalize < body.md | cmp -s old.md -; then
+            # Editing an issue notifies no one: when the table's rows (one per moved
+            # library) differ from the issue's, say so in a comment, which does.
+            # Comment before the edit: should the edit fail, the next run comments
+            # again rather than never.
+            rows() { tr -d '\r' | grep '^| `' || true; }
+            gh issue view "$number" --repo "$REPOSITORY" --json body --jq .body | rows > old-rows.md
+            if ! rows < report.md | cmp -s old-rows.md -; then
               { echo "The list changed (run ${GITHUB_RUN_ID}):"; echo; cat report.md; } > comment.md
               gh issue comment "$number" --repo "$REPOSITORY" --body-file comment.md
             fi
+            gh issue edit "$number" --repo "$REPOSITORY" --body-file body.md
           else
             gh issue create --repo "$REPOSITORY" --title "$title" --label dependencies --body-file body.md
           fi
