@@ -87,6 +87,9 @@ modules:
       - -DWITH_DSP_FFMPEG=OFF
       - -DWITH_VIDEO_FFMPEG=OFF
       - -DWITH_GFX_AV1=OFF
+      # Experimental codecs since 3.34 (off by default; kept off explicitly).
+      - -DWITH_GFX_AV2=OFF
+      - -DWITH_GFX_AZURE=OFF
       - -DWITH_OPENH264=OFF
       - -DWITH_PULSE=ON
       - -DWITH_ALSA=OFF
@@ -115,8 +118,8 @@ modules:
       - /share/man
     sources:
       - type: archive
-        url: https://github.com/FreeRDP/FreeRDP/releases/download/3.33.1/freerdp-3.33.1.tar.gz
-        sha256: 4431bbf04d370545cfe2924b9d9f116b95c90c64ff156b2550bbaf82d34e7124
+        url: https://github.com/FreeRDP/FreeRDP/releases/download/3.34.0/freerdp-3.34.0.tar.gz
+        sha256: f76bf5dd164b8ed12b6be1763aec5355614d6424aeeefc26812b869c5734b080
       # A USB device that can't be opened crashed the client (not yet upstream).
       - type: patch
         path: freerdp-urbdrc-open-failure.patch

@@ -554,13 +554,38 @@ mod tests {
         );
     }
 
+    /// What a DIB written from `img` reads back as: a 32-bit DIB whose alpha bytes are all
+    /// zero is opaque (`dib_to_image`), so a fully transparent image comes back opaque.
+    fn read_back(img: &Image) -> Image {
+        let mut want = img.clone();
+        if want.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
+            for px in want.rgba.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+        }
+        want
+    }
+
+    #[test]
+    fn a_fully_transparent_image_reads_back_opaque() {
+        // Found by dib_round_trip (w = 1, h = 1): its only pixel had alpha 0.
+        let img = Image {
+            width: 1,
+            height: 1,
+            rgba: vec![237, 18, 0, 0],
+        };
+        let back = dib_to_image(&image_to_dib(&img)).unwrap();
+        assert_eq!(back.rgba, [237, 18, 0, 255]);
+        assert_eq!(back, read_back(&img));
+    }
+
     proptest! {
         #[test]
         fn dib_round_trip(w in 1u32..40, h in 1u32..40, seed in any::<u64>()) {
             let mut x = seed | 1;
             let rgba: Vec<u8> = (0..w * h * 4).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
             let img = Image { width: w, height: h, rgba };
-            prop_assert_eq!(dib_to_image(&image_to_dib(&img)).unwrap(), img);
+            prop_assert_eq!(dib_to_image(&image_to_dib(&img)).unwrap(), read_back(&img));
         }
 
         #[test]

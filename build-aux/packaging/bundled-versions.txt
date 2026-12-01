@@ -24,13 +24,13 @@ debian	libva2	2.22.0-3
 debian	libwebp7	1.5.0-0.1
 debian	libxml2	2.12.7+dfsg+really2.9.14-2.1+deb13u3
 debian	libzstd1	1.5.7+dfsg-1+deb13u1
-flatpak	freerdp	3.33.1
+flatpak	freerdp	3.34.0
 flatpak	pcsc-lite	2.5.4
 homebrew	dav1d	1.5.5
 homebrew	ffmpeg	9.1
-homebrew	freerdp	3.33.1_1
+homebrew	freerdp	3.34.0
 homebrew	gdk-pixbuf	2.44.8
-homebrew	glib	2.90.1
+homebrew	glib	2.90.2
 homebrew	gnutls	3.8.14
 homebrew	gtk4	4.24.2
 homebrew	jpeg-turbo	3.2.1
@@ -46,9 +46,9 @@ msys2	dav1d	1.5.5-1
 msys2	ffmpeg	9.1-1
 msys2	freerdp	3.33.1-2
 msys2	gdk-pixbuf2	2.44.8-1
-msys2	glib2	2.90.1-1
+msys2	glib2	2.90.2-1
 msys2	gnutls	3.8.14-1
-msys2	gtk4	4.24.1-1
+msys2	gtk4	4.24.2-1
 msys2	libjpeg-turbo	3.2.1-1
 msys2	libpng	1.6.59-2
 msys2	librsvg	2.63.4-1
@@ -56,4 +56,4 @@ msys2	libtiff	4.7.2-2
 msys2	libwebp	1.6.0-1
 msys2	libxml2	2.15.4-3
 msys2	openssl	4.1.0-1
-msys2	zstd	1.5.7-2
+msys2	zstd	1.6.0-1

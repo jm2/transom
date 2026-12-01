@@ -48,6 +48,18 @@
     <mediatype>application/x-rdp</mediatype>
   </provides>
   <releases>
+    <release version="0.1.2" date="2026-12-01">
+      <description>
+        <p>A security release, with keyboard fixes.</p>
+        <ul>
+          <li>The Flatpak, the AppImage and the macOS package bundle FreeRDP 3.34.0</li>
+          <li>The Windows and macOS packages bundle GLib 2.90.2, and the Windows packages GTK 4.24.2 and zstd 1.6.0, all with security fixes</li>
+          <li>Windows: Ctrl, Alt, Shift, the arrow, navigation and function keys reach the remote computer</li>
+          <li>Ctrl+Tab, Ctrl+Page Up/Down, Alt+1…0 and F10 go to the remote computer while a session has focus</li>
+          <li>macOS: Transom's shortcuts use ⌘, and ⌘ is sent to the remote computer as Ctrl</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-11-25">
       <description>
         <p>A security release.</p>
