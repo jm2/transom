@@ -28,14 +28,14 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/apple-native-keyring-store/apple-native-keyring-store-1.0.2.crate",
-    "sha256": "2b350bfd03649e07aa05c0a81b3e15934374e585c98204a57e20b9d49f49bb9a",
-    "dest": "cargo/vendor/apple-native-keyring-store-1.0.2"
+    "url": "https://static.crates.io/crates/apple-native-keyring-store/apple-native-keyring-store-1.0.3.crate",
+    "sha256": "02e465454e78fda6f7cd9dab7eb47518ca28c59b1bc392ca865af61452741dd3",
+    "dest": "cargo/vendor/apple-native-keyring-store-1.0.3"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"2b350bfd03649e07aa05c0a81b3e15934374e585c98204a57e20b9d49f49bb9a\", \"files\": {}}",
-    "dest": "cargo/vendor/apple-native-keyring-store-1.0.2",
+    "contents": "{\"package\": \"02e465454e78fda6f7cd9dab7eb47518ca28c59b1bc392ca865af61452741dd3\", \"files\": {}}",
+    "dest": "cargo/vendor/apple-native-keyring-store-1.0.3",
     "dest-filename": ".cargo-checksum.json"
   },
   {
@@ -1328,14 +1328,14 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.18.crate",
-    "sha256": "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752",
-    "dest": "cargo/vendor/pin-project-lite-0.2.18"
+    "url": "https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.19.crate",
+    "sha256": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
+    "dest": "cargo/vendor/pin-project-lite-0.2.19"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752\", \"files\": {}}",
-    "dest": "cargo/vendor/pin-project-lite-0.2.18",
+    "contents": "{\"package\": \"f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe\", \"files\": {}}",
+    "dest": "cargo/vendor/pin-project-lite-0.2.19",
     "dest-filename": ".cargo-checksum.json"
   },
   {
@@ -1887,14 +1887,14 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/toml/toml-1.2.2+spec-1.1.0.crate",
-    "sha256": "5426cb1b964690d913f6c5c1a1ae0b42f428ec506bb4d452876d7a209c9bca3b",
-    "dest": "cargo/vendor/toml-1.2.2+spec-1.1.0"
+    "url": "https://static.crates.io/crates/toml/toml-1.2.3+spec-1.1.0.crate",
+    "sha256": "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073",
+    "dest": "cargo/vendor/toml-1.2.3+spec-1.1.0"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"5426cb1b964690d913f6c5c1a1ae0b42f428ec506bb4d452876d7a209c9bca3b\", \"files\": {}}",
-    "dest": "cargo/vendor/toml-1.2.2+spec-1.1.0",
+    "contents": "{\"package\": \"26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073\", \"files\": {}}",
+    "dest": "cargo/vendor/toml-1.2.3+spec-1.1.0",
     "dest-filename": ".cargo-checksum.json"
   },
   {
@@ -1926,14 +1926,14 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/toml_parser/toml_parser-1.1.6+spec-1.1.0.crate",
-    "sha256": "e6769c452d71ba30696c6b37770c439a9cc9110f47f7d5cdbeda79840ef5ea31",
-    "dest": "cargo/vendor/toml_parser-1.1.6+spec-1.1.0"
+    "url": "https://static.crates.io/crates/toml_parser/toml_parser-1.1.7+spec-1.1.0.crate",
+    "sha256": "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a",
+    "dest": "cargo/vendor/toml_parser-1.1.7+spec-1.1.0"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"e6769c452d71ba30696c6b37770c439a9cc9110f47f7d5cdbeda79840ef5ea31\", \"files\": {}}",
-    "dest": "cargo/vendor/toml_parser-1.1.6+spec-1.1.0",
+    "contents": "{\"package\": \"0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a\", \"files\": {}}",
+    "dest": "cargo/vendor/toml_parser-1.1.7+spec-1.1.0",
     "dest-filename": ".cargo-checksum.json"
   },
   {

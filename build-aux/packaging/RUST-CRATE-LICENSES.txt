@@ -560,7 +560,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-  apple-native-keyring-store 1.0.2 <https://github.com/open-source-cooperative/apple-native-keyring-store.git>
+  apple-native-keyring-store 1.0.3 <https://github.com/open-source-cooperative/apple-native-keyring-store.git>
   keyring-core 1.1.0 <https://github.com/open-source-cooperative/keyring-core.git>
 
 Copyright (c) 2016 keyring Developers
@@ -1112,10 +1112,10 @@ MIT License
 
 Used by:
   serde_spanned 1.1.3 <https://github.com/toml-rs/toml>
-  toml 1.2.2+spec-1.1.0 <https://github.com/toml-rs/toml>
+  toml 1.2.3+spec-1.1.0 <https://github.com/toml-rs/toml>
   toml_datetime 1.1.3+spec-1.1.0 <https://github.com/toml-rs/toml>
   toml_edit 0.25.20+spec-1.1.0 <https://github.com/toml-rs/toml>
-  toml_parser 1.1.6+spec-1.1.0 <https://github.com/toml-rs/toml>
+  toml_parser 1.1.7+spec-1.1.0 <https://github.com/toml-rs/toml>
   toml_writer 1.2.0+spec-1.1.0 <https://github.com/toml-rs/toml>
 
 Copyright (c) Individual contributors
@@ -1283,7 +1283,7 @@ Used by:
   linux-raw-sys 0.12.1 <https://github.com/sunfishcode/linux-raw-sys>
   once_cell 1.21.4 <https://github.com/matklad/once_cell>
   parking 2.2.1 <https://github.com/smol-rs/parking>
-  pin-project-lite 0.2.18 <https://github.com/taiki-e/pin-project-lite>
+  pin-project-lite 0.2.19 <https://github.com/taiki-e/pin-project-lite>
   proc-macro-crate 3.5.0 <https://github.com/bkchr/proc-macro-crate>
   proc-macro2 1.0.107 <https://github.com/dtolnay/proc-macro2>
   quote 1.0.47 <https://github.com/dtolnay/quote>
