@@ -51,8 +51,8 @@ modules:
       - /lib/pkgconfig
     sources:
       - type: archive
-        url: https://pcsclite.apdu.fr/files/pcsc-lite-2.5.4.tar.xz
-        sha256: 23b1c644ab4f13269d3a9ff26734f473f622deff6ed60492171a9a25f603f078
+        url: https://pcsclite.apdu.fr/files/pcsc-lite-2.5.5.tar.xz
+        sha256: 388142b5908763afacbe8fff25f50f025c30a45697e1314e0a113f2e7e6eee4d
 
   - name: freerdp
     buildsystem: cmake-ninja
@@ -118,8 +118,8 @@ modules:
       - /share/man
     sources:
       - type: archive
-        url: https://github.com/FreeRDP/FreeRDP/releases/download/3.34.0/freerdp-3.34.0.tar.gz
-        sha256: f76bf5dd164b8ed12b6be1763aec5355614d6424aeeefc26812b869c5734b080
+        url: https://github.com/FreeRDP/FreeRDP/releases/download/3.34.2/freerdp-3.34.2.tar.gz
+        sha256: 190007b45a08cccc9a46cd1f792e7e67680a2c545398a3a9a3e99b142e64ba94
       # A USB device that can't be opened crashed the client (not yet upstream).
       - type: patch
         path: freerdp-urbdrc-open-failure.patch
