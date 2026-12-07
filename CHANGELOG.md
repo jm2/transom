@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] — 2026-12-07
+
+A security release for the self-contained packages (Flatpak, AppImage, macOS, Windows).
+
+### Security
+
+- The AppImage bundles Debian's FFmpeg 7.1.6
+  ([DSA-6684-1](https://lists.debian.org/debian-security-announce/2026/msg00606.html)),
+  which fixes many vulnerabilities, including possible code execution from malformed
+  video; Transom uses FFmpeg to decode the video a server sends. It also bundles OpenSSL
+  3.5.10.
+- The macOS and Windows packages bundle OpenSSL 4.1.1, which fixes security problems, the
+  most severe rated moderate.
+- The Flatpak bundles pcsc-lite 2.5.5, which fixes a use-after-free in the smart card
+  library.
+
+### Changed
+
+- The Flatpak, the AppImage and the macOS package bundle FreeRDP 3.34.2, a bug-fix release.
+  The Windows packages keep FreeRDP 3.33.1 until MSYS2 updates it.
+
 ## [0.1.2] — 2026-12-01
 
 A security release for the self-contained packages (Flatpak, AppImage, macOS, Windows),
@@ -163,7 +184,8 @@ The first release.
   ([docs/security.md](https://github.com/jm2/transom/blob/main/docs/security.md),
   [#18](https://github.com/jm2/transom/issues/18)).
 
-[Unreleased]: https://github.com/jm2/transom/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/jm2/transom/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/jm2/transom/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/jm2/transom/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/jm2/transom/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jm2/transom/releases/tag/v0.1.0
