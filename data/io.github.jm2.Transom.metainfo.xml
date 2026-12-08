@@ -54,7 +54,7 @@
         <ul>
           <li>The AppImage bundles FFmpeg 7.1.6 and OpenSSL 3.5.10, with security fixes</li>
           <li>The macOS and Windows packages bundle OpenSSL 4.1.1, with security fixes</li>
-          <li>The Flatpak, the AppImage and the macOS package bundle FreeRDP 3.34.2</li>
+          <li>The Flatpak, AppImage, macOS and Windows packages bundle FreeRDP 3.34.2; on Windows, that adds security fixes</li>
         </ul>
       </description>
     </release>
