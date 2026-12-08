@@ -18,6 +18,9 @@ A security release for the self-contained packages (Flatpak, AppImage, macOS, Wi
   which fixes many vulnerabilities, including possible code execution from malformed
   video; Transom uses FFmpeg to decode the video a server sends. It also bundles OpenSSL
   3.5.10.
+- The Windows packages bundle FreeRDP 3.34.2, up from 3.33.1, and so get the security
+  fixes in 3.34.0 that the other self-contained packages got in v0.1.2; FreeRDP has since
+  published [the advisories](https://github.com/FreeRDP/FreeRDP/security/advisories).
 - The macOS and Windows packages bundle OpenSSL 4.1.1, which fixes security problems, the
   most severe rated moderate.
 - The Flatpak bundles pcsc-lite 2.5.5, which fixes a use-after-free in the smart card
@@ -25,8 +28,8 @@ A security release for the self-contained packages (Flatpak, AppImage, macOS, Wi
 
 ### Changed
 
-- The Flatpak, the AppImage and the macOS package bundle FreeRDP 3.34.2, a bug-fix release.
-  The Windows packages keep FreeRDP 3.33.1 until MSYS2 updates it.
+- The Flatpak, the AppImage and the macOS package bundle FreeRDP 3.34.2, up from 3.34.0:
+  bug fixes.
 
 ## [0.1.2] — 2026-12-01
 

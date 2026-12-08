@@ -44,7 +44,7 @@ homebrew	webp	1.6.0
 homebrew	zstd	1.6.0
 msys2	dav1d	1.5.5-1
 msys2	ffmpeg	9.1-2
-msys2	freerdp	3.33.1-2
+msys2	freerdp	3.34.2-1
 msys2	gdk-pixbuf2	2.44.8-1
 msys2	glib2	2.90.2-1
 msys2	gnutls	3.8.14-1
