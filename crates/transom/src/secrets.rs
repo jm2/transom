@@ -51,10 +51,11 @@ mod imp {
         .map_err(|e| e.to_string())
     }
 
-    pub async fn clear(profile_id: &str) {
-        if let Err(e) = libsecret::password_clear_future(Some(&schema()), attrs(profile_id)).await {
-            tracing::warn!("secret clear failed: {e}");
-        }
+    pub async fn clear(profile_id: &str) -> Result<(), String> {
+        libsecret::password_clear_future(Some(&schema()), attrs(profile_id))
+            .await
+            .map(|_removed| ())
+            .map_err(|e| e.to_string())
     }
 
     pub const AVAILABLE: bool = true;
@@ -119,16 +120,14 @@ mod imp {
         .unwrap_or_else(|| Err("password storage task failed".into()))
     }
 
-    pub async fn clear(profile_id: &str) {
+    pub async fn clear(profile_id: &str) -> Result<(), String> {
         let id = profile_id.to_string();
-        let r = blocking(move || match entry(&id)?.delete_credential() {
+        blocking(move || match entry(&id)?.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.to_string()),
         })
-        .await;
-        if let Some(Err(e)) = r {
-            tracing::warn!("secret clear failed: {e}");
-        }
+        .await
+        .unwrap_or_else(|| Err("password removal task failed".into()))
     }
 
     pub const AVAILABLE: bool = true;
@@ -146,7 +145,9 @@ mod imp {
         Err("saving passwords isn't supported on this platform".into())
     }
 
-    pub async fn clear(_profile_id: &str) {}
+    pub async fn clear(_profile_id: &str) -> Result<(), String> {
+        Ok(()) // nothing can have been saved
+    }
 
     pub const AVAILABLE: bool = false;
 }
@@ -162,6 +163,14 @@ pub async fn store(profile_id: &str, label: &str, password: &SecretString) -> Re
     imp::store(profile_id, label, password).await
 }
 
-pub async fn clear(profile_id: &str) {
+/// Forget the profile's saved password. Ok when there was none.
+pub async fn clear(profile_id: &str) -> Result<(), String> {
     imp::clear(profile_id).await
+}
+
+/// [`clear`] for when nobody is waiting on the result: a failure is logged.
+pub async fn clear_logged(profile_id: &str) {
+    if let Err(e) = clear(profile_id).await {
+        tracing::warn!("forgetting the saved password: {e}");
+    }
 }

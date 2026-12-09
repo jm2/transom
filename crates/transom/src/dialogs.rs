@@ -294,8 +294,9 @@ pub fn confirm_untrusted(
 pub enum EditorResult {
     Saved(Box<Profile>),
     Deleted(String),
-    /// Forget the profile's saved password (the dialog stays open).
-    ForgetPassword(String),
+    /// Forget the profile's saved password (the dialog stays open), then call back
+    /// with the outcome.
+    ForgetPassword(String, Box<dyn FnOnce(Result<(), String>)>),
 }
 
 const SCALE_CHOICES: &[(&str, ScaleMode)] = &[
@@ -549,9 +550,24 @@ pub fn profile_editor(
     let id = profile.id.clone();
     let f = done.clone();
     forget.connect_activated(move |row| {
-        f(EditorResult::ForgetPassword(id.clone()));
-        row.set_title("Saved Password Forgotten");
         row.set_sensitive(false);
+        let row = row.downgrade();
+        let reply = move |result: Result<(), String>| {
+            let Some(row) = row.upgrade() else { return };
+            match result {
+                Ok(()) => row.set_title("Saved Password Forgotten"),
+                Err(e) => {
+                    row.set_sensitive(true);
+                    let alert = adw::AlertDialog::new(
+                        Some("Couldn't Forget the Password"),
+                        Some(&format!("The keyring reported: {e}")),
+                    );
+                    alert.add_response("close", "_Close");
+                    alert.present(Some(&row));
+                }
+            }
+        };
+        f(EditorResult::ForgetPassword(id.clone(), Box::new(reply)));
     });
     let d = done.clone();
     let original = profile.clone();

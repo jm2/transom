@@ -831,11 +831,11 @@ impl MainWindow {
                         w.toast(&format!("Couldn't delete: {e}"));
                     }
                     w.state
-                        .secret_op(async move { crate::secrets::clear(&id).await });
+                        .secret_op(async move { crate::secrets::clear_logged(&id).await });
                 }
-                EditorResult::ForgetPassword(id) => {
+                EditorResult::ForgetPassword(id, reply) => {
                     w.state
-                        .secret_op(async move { crate::secrets::clear(&id).await });
+                        .secret_op(async move { reply(crate::secrets::clear(&id).await) });
                     return;
                 }
             }

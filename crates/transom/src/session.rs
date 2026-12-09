@@ -317,7 +317,7 @@ impl Session {
             // Logged in with Remember Password off: don't keep an old one either.
             Some(None) => {
                 self.state
-                    .secret_op(async move { secrets::clear(&profile.id).await });
+                    .secret_op(async move { secrets::clear_logged(&profile.id).await });
             }
             None => {}
         }

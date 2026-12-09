@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 //! Showing text that came from somewhere untrusted (an `.rdp` file, a link, a server).
 
 /// Bidirectional formatting characters. They reorder what's shown around them, so

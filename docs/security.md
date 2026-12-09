@@ -56,8 +56,11 @@ What Transom protects, from whom, and where it falls short. Report problems as
   forgets a saved one, as does Forget Saved Password in the connection editor. They are
   never passed on a command line or in the environment.
 - On Linux and macOS, Transom turns off core dumps, which would hold the session's
-  password (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). On Windows, Windows
-  Error Reporting isn't affected.
+  password (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). It does so with the
+  core size limit, which systemd-coredump honours; a crash collector that ignores the
+  limit can still keep a dump. (Making the process non-dumpable would stop those too,
+  but xdg-desktop-portal then refuses the app's requests outside Flatpak.) On Windows,
+  Windows Error Reporting isn't affected.
 - FreeRDP's packet traces (`WLOG_LEVEL=TRACE`) include the password: don't enable them
   for a connection you care about.
 - The remote computer can read your clipboard only while the session has focus (in

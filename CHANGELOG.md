@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file or link after `--`, so a link with quotes in it can't add command-line options.
   Before, such a link could add `--password-file`, and the first line of that file
   would have been used as the password for the link's server (after the confirmation
-  dialog). Installing the next release updates the handlers.
+  dialog). Installing the next release with the file and link association selected
+  (the installer keeps your earlier choice) updates the handlers.
 - The dialog before connecting from a file or link no longer shows control, bidi and
   invisible characters in the names it shows, which could make a file name, user name
   or domain read as something else.
