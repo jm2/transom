@@ -879,7 +879,8 @@ impl MainWindow {
                             None => w.toast(&format!("{name} isn't a valid .rdp file")),
                         }
                     }
-                    Err(e) => w.toast(&format!("Couldn't read {name}: {e}")),
+                    // GIO's message can name the file's full path.
+                    Err(e) => w.toast(&for_display(&format!("Couldn't read {name}: {e}"))),
                 }
             });
         });

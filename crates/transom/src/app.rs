@@ -248,7 +248,8 @@ fn open_rdp_file(
     glib::spawn_future_local(async move {
         match crate::window::read_rdp_file(&file).await {
             Ok(bytes) => w.open_rdp_bytes(&bytes, &name, password),
-            Err(e) => w.toast(&format!("Couldn't open {}: {e}", for_display(&name))),
+            // GIO's message can name the file's full path.
+            Err(e) => w.toast(&for_display(&format!("Couldn't open {name}: {e}"))),
         }
     });
 }
