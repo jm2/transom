@@ -101,12 +101,12 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 ; opens Transom ([Code], CurUninstallStepChanged), not with uninsdeletekey.
 Root: HKA; Subkey: "Software\Classes\Transom.rdp"; ValueType: string; ValueData: "Remote Desktop Connection"; Flags: uninsdeletekey; Tasks: rdpfiles
 Root: HKA; Subkey: "Software\Classes\Transom.rdp\DefaultIcon"; ValueType: string; ValueData: "{app}\bin\transom.exe,0"; Tasks: rdpfiles
-Root: HKA; Subkey: "Software\Classes\Transom.rdp\shell\open\command"; ValueType: string; ValueData: """{app}\bin\transom.exe"" ""%1"""; Tasks: rdpfiles
+Root: HKA; Subkey: "Software\Classes\Transom.rdp\shell\open\command"; ValueType: string; ValueData: """{app}\bin\transom.exe"" -- ""%1"""; Tasks: rdpfiles
 Root: HKA; Subkey: "Software\Classes\.rdp\OpenWithProgids"; ValueType: string; ValueName: "Transom.rdp"; ValueData: ""; Flags: uninsdeletevalue; Tasks: rdpfiles
 Root: HKA; Subkey: "Software\Classes\rdp"; ValueType: string; ValueData: "URL:Remote Desktop Protocol"; Tasks: rdpfiles
 Root: HKA; Subkey: "Software\Classes\rdp"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Tasks: rdpfiles
 Root: HKA; Subkey: "Software\Classes\rdp\DefaultIcon"; ValueType: string; ValueData: "{app}\bin\transom.exe,0"; Tasks: rdpfiles
-Root: HKA; Subkey: "Software\Classes\rdp\shell\open\command"; ValueType: string; ValueData: """{app}\bin\transom.exe"" ""%1"""; Tasks: rdpfiles
+Root: HKA; Subkey: "Software\Classes\rdp\shell\open\command"; ValueType: string; ValueData: """{app}\bin\transom.exe"" -- ""%1"""; Tasks: rdpfiles
 
 [Icons]
 Name: "{group}\Transom"; Filename: "{app}\bin\transom.exe"

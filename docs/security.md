@@ -13,7 +13,12 @@ What Transom protects, from whom, and where it falls short. Report problems as
 ## Files and links
 
 - Opening a file or link asks before connecting, and shows where it goes (and through
-  which RD Gateway). So does a link pasted into Quick Connect.
+  which RD Gateway). So does a link pasted into Quick Connect. The names it shows leave
+  out control, bidi and invisible characters, which could make them read as something
+  else.
+- `.rdp` files are read only up to 1 MiB, without blocking the window.
+- On Windows, the file and link handlers pass the file or link after `--`, so it can't
+  add command-line options such as `--password-file`.
 - Such connections share neither the clipboard nor the microphone unless you turn them
   on in that dialog, and never devices: the settings that grant local resources
   (`drivestoredirect`, `redirectsmartcards`, `usbdevicestoredirect`, …) are not taken
@@ -44,9 +49,15 @@ What Transom protects, from whom, and where it falls short. Report problems as
   asks first and says why: a server, or someone impersonating it, can decline it to
   have the password sent directly. Legacy RDP security has no certificate at all, so
   anyone on the network can read a connection that allows it.
+- Connections require TLS 1.2 or later (and OpenSSL security level 2), for the RD
+  Gateway too.
 - Passwords go to the system keyring (Secret Service, Keychain or Credential Manager)
   only when you ask: Remember Password is off by default, and logging in with it off
-  forgets a saved one. They are never passed on a command line or in the environment.
+  forgets a saved one, as does Forget Saved Password in the connection editor. They are
+  never passed on a command line or in the environment.
+- On Linux and macOS, Transom turns off core dumps, which would hold the session's
+  password (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). On Windows, Windows
+  Error Reporting isn't affected.
 - FreeRDP's packet traces (`WLOG_LEVEL=TRACE`) include the password: don't enable them
   for a connection you care about.
 - The remote computer can read your clipboard only while the session has focus (in

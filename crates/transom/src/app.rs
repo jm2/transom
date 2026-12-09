@@ -11,6 +11,7 @@ use gtk::{gio, glib};
 use transom_view::core::engine::Finished;
 use transom_view::core::profile::ProfileStore;
 use transom_view::core::secrecy::SecretString;
+use transom_view::core::text::for_display;
 use transom_view::core::trust::TrustStore;
 use transom_view_freerdp::FreeRdpEngine;
 
@@ -243,10 +244,41 @@ fn open_rdp_file(
         .basename()
         .map(|b| b.to_string_lossy().into_owned())
         .unwrap_or_else(|| fallback.to_owned());
-    match file.load_contents(gio::Cancellable::NONE) {
-        Ok((bytes, _)) => w.open_rdp_bytes(&bytes, &name, password),
-        Err(e) => w.toast(&format!("Couldn't open {name}: {e}")),
+    let (w, file) = (w.clone(), file.clone());
+    glib::spawn_future_local(async move {
+        match crate::window::read_rdp_file(&file).await {
+            Ok(bytes) => w.open_rdp_bytes(&bytes, &name, password),
+            Err(e) => w.toast(&format!("Couldn't open {}: {e}", for_display(&name))),
+        }
+    });
+}
+
+/// The addresses, links and files on a command line (`args` without the program
+/// name). GOption has already taken `--password-file` out, but skip it here too. After
+/// `--` nothing is an option: the Windows handlers run `transom.exe -- "%1"`, so a link
+/// with a quote in it can't add `--password-file` (which would send that file's first
+/// line to the link's server as the password).
+fn command_line_targets(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut args = args.into_iter();
+    let mut options = true;
+    while let Some(a) = args.next() {
+        if options {
+            if a == "--" {
+                options = false;
+                continue;
+            }
+            if a == "--password-file" {
+                args.next(); // consumed by handle-local-options
+                continue;
+            }
+            if a.starts_with("--password-file=") {
+                continue;
+            }
+        }
+        targets.push(a);
     }
+    targets
 }
 
 pub fn run() -> glib::ExitCode {
@@ -282,19 +314,12 @@ pub fn run() -> glib::ExitCode {
         let Some(s) = st.borrow().clone() else {
             return glib::ExitCode::FAILURE;
         };
-        let mut targets = Vec::new();
-        let mut args = cmd.arguments().into_iter().skip(1);
-        while let Some(a) = args.next() {
-            let a = a.to_string_lossy().into_owned();
-            if a == "--password-file" {
-                args.next(); // consumed by handle-local-options
-                continue;
-            }
-            if a.starts_with("--password-file=") || a == "--" {
-                continue;
-            }
-            targets.push(a);
-        }
+        let targets = command_line_targets(
+            cmd.arguments()
+                .into_iter()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned()),
+        );
         let w = active_window(app, &s);
         w.window.present();
         // --password-file belongs to this invocation only: read it here, in the primary
@@ -401,7 +426,8 @@ fn open_link(w: &Rc<MainWindow>, link: &str, password: Option<SecretString>) {
     {
         Some(p) => w.open_untrusted(p, "a link", password),
         None => {
-            // Don't echo a whole hostile link into the UI.
+            // Don't echo a whole hostile link into the UI, or its hidden characters.
+            let link = for_display(link);
             let shown: String = link.chars().take(80).collect();
             let more = if link.chars().count() > 80 { "…" } else { "" };
             w.toast(&format!("Invalid link: {shown}{more}"));
@@ -477,5 +503,41 @@ fn setup_app_actions(app: &adw::Application, state: &Rc<AppState>) {
 
     for (action, accels) in app_shortcuts() {
         app.set_accels_for_action(action, accels);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command_line_targets;
+
+    fn targets(args: &[&str]) -> Vec<String> {
+        command_line_targets(args.iter().map(|a| a.to_string()))
+    }
+
+    #[test]
+    fn password_file_is_not_a_target() {
+        assert_eq!(
+            targets(&["--password-file", "pw.txt", "pc.example"]),
+            ["pc.example"]
+        );
+        assert_eq!(targets(&["--password-file=pw.txt", "a.rdp"]), ["a.rdp"]);
+    }
+
+    #[test]
+    fn nothing_after_double_dash_is_an_option() {
+        assert_eq!(
+            targets(&["--", "rdp://full%20address=s:pc"]),
+            ["rdp://full%20address=s:pc"]
+        );
+        // What `transom.exe -- "%1"` gets from a link with quotes in it.
+        assert_eq!(
+            targets(&["--", "rdp://a", "--password-file=C:\\secret.txt", "b"]),
+            ["rdp://a", "--password-file=C:\\secret.txt", "b"]
+        );
+        assert_eq!(
+            targets(&["--", "--password-file", "x"]),
+            ["--password-file", "x"]
+        );
+        assert_eq!(targets(&["--", "--"]), ["--"]);
     }
 }
