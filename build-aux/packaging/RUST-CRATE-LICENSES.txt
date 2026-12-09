@@ -13,7 +13,7 @@ macOS packages bundle are covered by THIRD-PARTY-NOTICES.txt instead.
 
 Overview
 --------
-MIT License (113)
+MIT License (111)
 Apache License 2.0 (3)
 GNU General Public License v3.0 or later (2)
 Unicode License v3 (1)
@@ -693,7 +693,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-  sha2 0.11.1 <https://github.com/RustCrypto/hashes>
+  sha2 0.11.3 <https://github.com/RustCrypto/hashes>
 
 Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
@@ -975,7 +975,6 @@ SOFTWARE.
 MIT License
 
 Used by:
-  tracing-attributes 0.1.31 <https://github.com/tokio-rs/tracing>
   tracing-core 0.1.36 <https://github.com/tokio-rs/tracing>
   tracing-subscriber 0.3.23 <https://github.com/tokio-rs/tracing>
   tracing 0.1.44 <https://github.com/tokio-rs/tracing>
@@ -1288,10 +1287,9 @@ Used by:
   proc-macro2 1.0.107 <https://github.com/dtolnay/proc-macro2>
   quote 1.0.47 <https://github.com/dtolnay/quote>
   rustix 1.1.6 <https://github.com/bytecodealliance/rustix>
-  serde 1.0.229 <https://github.com/serde-rs/serde>
-  serde_core 1.0.229 <https://github.com/serde-rs/serde>
-  serde_derive 1.0.229 <https://github.com/serde-rs/serde>
-  syn 2.0.119 <https://github.com/dtolnay/syn>
+  serde 1.0.230 <https://github.com/serde-rs/serde>
+  serde_core 1.0.230 <https://github.com/serde-rs/serde>
+  serde_derive 1.0.230 <https://github.com/serde-rs/serde>
   syn 3.0.10 <https://github.com/dtolnay/syn>
   thiserror-impl 2.0.21 <https://github.com/dtolnay/thiserror>
   thiserror 2.0.21 <https://github.com/dtolnay/thiserror>

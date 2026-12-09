@@ -32,7 +32,10 @@ secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 thiserror = "2"
-tracing = "0.1"
+# No "attributes" (#[instrument] is unused): tracing-attributes is the last
+# syn 2 user, and with syn 2 in the lockfile Cargo can pair bindgen with
+# syn 2 but prettyplease 0.3 with syn 3, which does not compile.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 toml = "1"
 
 [workspace.lints.rust]
