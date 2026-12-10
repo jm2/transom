@@ -71,8 +71,8 @@ For each, check:
 ## Tier 3: plain calls into FreeRDP and FFmpeg
 
 `apply_settings`, `add_devices`, `send_input`, `send_ctrl_alt_del`, `send_layout`,
-`classify_error`, `rcg_refused`, `freerdp_version`, `h264_available`,
-`rdpear_available`, `cstr_lossy`, `cstr_opt` (`engine.rs`); `set_local_formats`,
+`classify_error`, `rcg_refused`, `freerdp_version`, `freerdp_supported`,
+`h264_available`, `rdpear_available`, `cstr_lossy`, `cstr_opt` (`engine.rs`); `set_local_formats`,
 `send_format_list`, `request`, `reply`, `file_request`, `send_file_reply` (`cliprdr.rs`);
 `available`, `cstr` (`hwdec.rs`).
 
