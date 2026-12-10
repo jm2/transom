@@ -15,9 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   would have been used as the password for the link's server (after the confirmation
   dialog). Installing the next release with the file and link association selected
   (the installer keeps your earlier choice) updates the handlers.
-- The dialog before connecting from a file or link no longer shows control, bidi and
-  invisible characters in the names it shows, which could make a file name, user name
-  or domain read as something else.
+- The dialog before connecting from a file or link no longer shows control, format
+  (bidi among them) and other invisible characters in the names it shows, nor line and
+  paragraph separators, which could make a file name, user name or domain read as
+  something else, or add a line of their own (a fake "RD Gateway" line, say). Lines of
+  an `.rdp` file or link that contain such characters are ignored, and the certificate
+  prompt leaves them out of the names it shows too.
+- Computer and RD Gateway names, from a file, a link, a server's redirection or the
+  connection editor, must be ASCII names or IP addresses in the usual form. Shorthands
+  the system resolver also reads as an address, such as `2130706433` or `0x7f.1` for
+  127.0.0.1 and `10.1` for 10.0.0.1, are refused, so the dialog can't show one address
+  while Transom connects to another; so are raw Unicode names, which can mix lookalike
+  letters from different scripts (type an international name in its `xn--` form).
 - `.rdp` files are read without blocking the window and only up to the 1 MiB an `.rdp`
   file may be, so opening a FIFO, a device or a huge file can't hang Transom or fill its
   memory.

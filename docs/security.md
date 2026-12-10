@@ -14,8 +14,9 @@ What Transom protects, from whom, and where it falls short. Report problems as
 
 - Opening a file or link asks before connecting, and shows where it goes (and through
   which RD Gateway). So does a link pasted into Quick Connect. The names it shows leave
-  out control, bidi and invisible characters, which could make them read as something
-  else.
+  out control, format (bidi among them) and other invisible characters, and line and
+  paragraph separators, which could make them read as something else or add lines of
+  their own; lines of a file or link that contain such characters are ignored.
 - `.rdp` files are read only up to 1 MiB, without blocking the window.
 - On Windows, the file and link handlers pass the file or link after `--`, so it can't
   add command-line options such as `--password-file`.
@@ -29,8 +30,13 @@ What Transom protects, from whom, and where it falls short. Report problems as
 - A file can't turn off certificate checks. An RD Gateway the file names gets your
   credentials only when the file asks for that, and the dialog says so. (It signs you
   in with NTLM or Kerberos, so it doesn't receive the password itself.)
-- Computer and gateway names must be host names or IP addresses. (FreeRDP reads some
-  other strings as local socket paths or open file descriptors.)
+- Computer and gateway names, from a file, a link, a server's redirection or the
+  connection editor, must be ASCII host names or IP addresses in the usual form (FreeRDP
+  reads some other strings as local socket paths or open file descriptors). The
+  shorthands the system resolver also reads as addresses (`2130706433` or `0x7f.1` for
+  127.0.0.1, `10.1` for 10.0.0.1) are refused, as the dialog would show one address and
+  Transom connect to another; so are raw Unicode names, which can mix lookalike letters
+  from different scripts. Type an international name in its `xn--` form.
 - Passwords and access tokens in a file (`password`, `gatewayaccesstoken`, …) are
   neither kept nor exported, and neither are settings that change where mstsc would
   connect or what it would run there without showing it (`alternate full address`,

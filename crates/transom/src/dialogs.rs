@@ -27,24 +27,25 @@ pub fn certificate(
     done: impl FnOnce(CertDecision) + 'static,
 ) {
     let info = &prompt.info;
+    // The certificate's names come from the server: drop the characters that could
+    // make them read as something else, or add lines (a fake SHA-256 line, say).
+    let host = for_display(&info.host);
     let (heading, body) = match status {
         TrustStatus::Changed { .. } => (
             "Server Identity Changed".to_string(),
             format!(
-                "The certificate presented by {} is different from the one you trusted \
+                "The certificate presented by {host} is different from the one you trusted \
                  before. This can happen after a reinstall or certificate renewal, but it \
                  can also mean someone is intercepting the connection.\n\nOnly continue if \
                  you know why it changed.",
-                info.host
             ),
         ),
         _ => (
             "Unverified Server".to_string(),
             format!(
-                "The identity of {} can't be verified automatically. Compare the \
+                "The identity of {host} can't be verified automatically. Compare the \
                  fingerprint below with the one shown on the server (for GNOME Remote \
                  Desktop: Settings › System › Remote Desktop, or grdctl status).",
-                info.host
             ),
         ),
     };
@@ -63,7 +64,7 @@ pub fn certificate(
         let label = gtk::Label::builder()
             .label(format!(
                 "<b>{k}</b>\n<tt>{}</tt>",
-                glib::markup_escape_text(&v)
+                glib::markup_escape_text(&for_display(&v))
             ))
             .use_markup(true)
             .wrap(true)
@@ -349,6 +350,18 @@ fn name_and_host(name: &str, host: &str, port: u16) -> Option<(String, String, u
     (valid_host(&host) && typed != Some(0)).then(|| (name.to_string(), host, typed.unwrap_or(port)))
 }
 
+/// The editor's Gateway Address: `Ok(None)` when empty, the host and port when it's a
+/// valid address (as [`valid_host`] checks a connection's host), `Err` otherwise.
+fn gateway_field(text: &str) -> Result<Option<(String, Option<u16>)>, ()> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    match split_host_port(text) {
+        Some((host, port)) if valid_host(&host) && port != Some(0) => Ok(Some((host, port))),
+        _ => Err(()),
+    }
+}
+
 /// Edit (or create) a profile.
 pub fn profile_editor(
     parent: &impl IsA<gtk::Widget>,
@@ -539,11 +552,25 @@ pub fn profile_editor(
         name,
         #[weak]
         host,
-        move || save.set_sensitive(name_and_host(&name.text(), &host.text(), 0).is_some())
+        #[weak]
+        gw_host,
+        move || {
+            let gateway_ok = gateway_field(&gw_host.text()).is_ok();
+            if gateway_ok {
+                gw_host.remove_css_class("error");
+            } else {
+                gw_host.add_css_class("error");
+            }
+            save.set_sensitive(
+                gateway_ok && name_and_host(&name.text(), &host.text(), 0).is_some(),
+            );
+        }
     );
     validate();
     let v = validate.clone();
     name.connect_changed(move |_| v());
+    let v = validate.clone();
+    gw_host.connect_changed(move |_| v());
     host.connect_changed(move |_| validate());
 
     let done = Rc::new(done);
@@ -598,7 +625,11 @@ pub fn profile_editor(
             p.audio = AUDIO_CHOICES[audio.selected() as usize % AUDIO_CHOICES.len()].1;
             p.microphone = mic.is_active();
             p.redirections = redirections.borrow().clone();
-            p.gateway = split_host_port(&gw_host.text()).map(|(host, port)| Gateway {
+            // Save is insensitive while the address is invalid.
+            let Ok(gateway) = gateway_field(&gw_host.text()) else {
+                return;
+            };
+            p.gateway = gateway.map(|(host, port)| Gateway {
                 host,
                 port: port.filter(|&p| p != GatewayConfig::DEFAULT_PORT),
                 username: original.gateway.as_ref().and_then(|g| g.username.clone()),
@@ -662,7 +693,7 @@ fn gateway_address(g: &Gateway) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::name_and_host;
+    use super::{gateway_field, name_and_host};
 
     fn nh(name: &str, host: &str) -> Option<(String, String, u16)> {
         name_and_host(name, host, 3389)
@@ -695,6 +726,27 @@ mod tests {
         assert_eq!(nh("Office PC", ""), None);
         assert_eq!(nh("", "pc.example:port"), None);
         assert_eq!(nh("", "[]"), None);
+    }
+
+    #[test]
+    fn hosts_and_gateways_are_checked_like_files() {
+        // The numeric shorthands getaddrinfo reads as another address, and raw Unicode.
+        for h in ["2130706433", "0x7f.1", "10.1", "bücher.example", "|5"] {
+            assert_eq!(nh("Lab", h), None, "{h:?}");
+            assert_eq!(gateway_field(h), Err(()), "{h:?}");
+        }
+        assert_eq!(gateway_field(""), Ok(None));
+        assert_eq!(gateway_field("  "), Ok(None));
+        assert_eq!(
+            gateway_field("gw.example:8443"),
+            Ok(Some(("gw.example".into(), Some(8443))))
+        );
+        assert_eq!(
+            gateway_field("[2001:db8::1]"),
+            Ok(Some(("2001:db8::1".into(), None)))
+        );
+        assert_eq!(gateway_field("gw.example:0"), Err(()));
+        assert_eq!(gateway_field("gw.example:port"), Err(()));
     }
 
     #[test]
