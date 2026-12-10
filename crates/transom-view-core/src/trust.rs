@@ -289,13 +289,52 @@ impl TrustStore {
     }
 
     /// Load from `path`, coping with a file that can't be used (and saying how in the
-    /// [`TrustLoad`], for the user): one that can't be parsed is moved aside and the
-    /// store starts empty; one that can't be read is left alone, and the store is empty
-    /// and saves nothing this run.
+    /// [`TrustLoad`], for the user): one that can't be parsed is moved aside (if it
+    /// still can't under the lock) and the store starts empty; one that can't be read
+    /// is left alone, and the store is empty and saves nothing this run.
     pub fn open(path: impl Into<PathBuf>) -> (Self, TrustLoad) {
         let path = path.into();
         match Self::load(&path) {
             Ok(store) => (store, TrustLoad::Loaded),
+            Err(TrustStoreError::Parse(_)) => Self::recover(path),
+            Err(TrustStoreError::Io(e)) => (
+                Self::unsaved(path),
+                TrustLoad::Unavailable {
+                    error: e.to_string(),
+                },
+            ),
+        }
+    }
+
+    /// [`open`](Self::open) found the file damaged: decide what to do under the lock
+    /// [`update`](Self::update) takes, on what the file holds now. Another Transom
+    /// (in another session, sharing this folder) may have replaced it with a good one
+    /// since, which is then loaded, not moved aside. If the lock can't be had, the
+    /// file is left as it is and nothing is saved this run.
+    fn recover(path: PathBuf) -> (Self, TrustLoad) {
+        let _lock = match lock(&path) {
+            Ok(lock) => lock,
+            Err(e) => {
+                return (
+                    Self::unsaved(path),
+                    TrustLoad::Unavailable {
+                        error: format!(
+                            "the file is damaged, and couldn't be locked to recover it: {e}"
+                        ),
+                    },
+                );
+            }
+        };
+        match read_hosts(&path) {
+            Ok(hosts) => (
+                Self {
+                    path,
+                    hosts,
+                    saves: true,
+                    unsaved: BTreeMap::new(),
+                },
+                TrustLoad::Loaded,
+            ),
             Err(TrustStoreError::Parse(e)) => match move_aside(&path) {
                 Ok(moved_to) => (
                     Self {
@@ -575,6 +614,39 @@ mod tests {
         assert_ne!(second, moved_to);
         assert_eq!(std::fs::read_to_string(&moved_to).unwrap(), "hosts = 5");
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "[[[");
+    }
+
+    #[test]
+    fn a_damaged_file_is_moved_aside_only_if_still_damaged_under_the_lock() {
+        let d = Dir::new("recover");
+        let path = d.0.join("known-hosts.toml");
+        let a = fingerprint_sha256(b"a");
+        // Another Transom (another session, the same folder) is in the middle of a
+        // save when this one finds the file damaged: it can't have the lock, so it
+        // leaves the file alone and saves nothing.
+        std::fs::write(&path, "hosts = 5").unwrap();
+        let held = lock(&path).unwrap();
+        let (mut s, load) = TrustStore::open(&path);
+        assert!(matches!(load, TrustLoad::Unavailable { .. }), "{load:?}");
+        assert!(!s.saves());
+        assert!(s.remember("pc.lan", 3389, &a).is_err());
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hosts = 5");
+        assert_eq!(
+            entries(&d.0),
+            [".known-hosts.toml.lock", "known-hosts.toml"]
+        );
+        // It replaced the damaged file with a good one after this one read it: under
+        // the lock the good one is read, and kept where it is.
+        let good = BTreeMap::from([(host_key("pc.lan", 3389), normalize_fingerprint(&a).unwrap())]);
+        write_hosts(&path, &good).unwrap();
+        let (s, load) = TrustStore::recover(path.clone());
+        assert_eq!(load, TrustLoad::Loaded);
+        assert_eq!(s.check("pc.lan", 3389, &a), TrustStatus::Trusted);
+        assert_eq!(
+            entries(&d.0),
+            [".known-hosts.toml.lock", "known-hosts.toml"]
+        );
     }
 
     #[test]
