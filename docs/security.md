@@ -121,10 +121,12 @@ What Transom protects, from whom, and where it falls short. Report problems as
   copy is decoded and encoded again before the
   remote computer gets it, so the file's metadata (comments, where a photo was taken)
   isn't sent. The remote computer's files are pasted only if they fit: at most 64 GiB
-  at once, leaving 1 GiB free on the disk they're staged on (if the system can't tell
-  how much space is free there, only the 64 GiB limit applies). A paste refused
-  partway, because the server gave a file's size only when asked, has what it wrote
-  removed. They're pasted only under names that are
+  at once, leaving 1 GiB free on the disk they're staged on when the paste starts
+  (free space is checked once, so other programs writing meanwhile can still use it
+  up; if the system can't tell how much space is free there, only the 64 GiB limit
+  applies). A paste refused partway, because the server gave a file's size only when
+  asked, has what it wrote deleted (a warning is logged if that fails). They're pasted
+  only under names that are
   safe on Windows too: no device names (`CON`, `COM1`, `COM¹`, `CONIN$`, …) and no names
   ending in a dot or a space, which Windows ignores. When it reads your files, it gets
   at most four reads at a time, however many it asks for.

@@ -838,8 +838,13 @@ impl ClipboardBridge {
             .and_then(|()| new_private_dir(&root))
             .map_err(|e| format!("couldn't stage the remote files: {e}"))?;
         let result = self.download_into(view, files, session, &root).await;
-        if result.is_err() {
-            let _ = std::fs::remove_dir_all(&root);
+        if result.is_err()
+            && let Err(e) = std::fs::remove_dir_all(&root)
+        {
+            tracing::warn!(
+                "couldn't remove a refused paste's files from {}: {e}",
+                root.display()
+            );
         }
         result
     }

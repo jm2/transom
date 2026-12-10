@@ -325,6 +325,24 @@ impl TrustStore {
                 );
             }
         };
+        // Gone: another Transom found it damaged too, and moved it aside first. The
+        // certificates trusted before are set aside all the same, so say so.
+        if matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        {
+            let moved_to = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            return (
+                Self {
+                    path,
+                    hosts: BTreeMap::new(),
+                    saves: true,
+                    unsaved: BTreeMap::new(),
+                },
+                TrustLoad::Reset {
+                    moved_to,
+                    error: "the file was damaged; another Transom moved it aside".into(),
+                },
+            );
+        }
         match read_hosts(&path) {
             Ok(hosts) => (
                 Self {
@@ -647,6 +665,13 @@ mod tests {
             entries(&d.0),
             [".known-hosts.toml.lock", "known-hosts.toml"]
         );
+        // It moved the damaged file aside before this one got the lock: the store
+        // starts empty and saves, and the user is still told the history was set aside.
+        std::fs::remove_file(&path).unwrap();
+        let (s, load) = TrustStore::recover(path.clone());
+        assert!(matches!(load, TrustLoad::Reset { .. }), "{load:?}");
+        assert!(s.saves());
+        assert_eq!(s.check("pc.lan", 3389, &a), TrustStatus::Unknown);
     }
 
     #[test]
