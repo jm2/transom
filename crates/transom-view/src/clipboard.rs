@@ -1558,10 +1558,10 @@ fn decode_local_image(data: Vec<u8>) -> Option<gdk::Texture> {
     }
     let (w, h) = clipboard::image_dimensions(&data)?;
     let size = (i32::try_from(w).ok()?, i32::try_from(h).ok()?);
-    let tex = if clipboard::bmp_dimensions(&data).is_some() {
-        // A BMP file is a CF_DIB after a 14-byte header: decoded by Transom's own
-        // code, as a remote bitmap is, not by gdk-pixbuf.
-        let img = clipboard::dib_to_image(data.get(14..)?)?;
+    let tex = if data.starts_with(b"BM") {
+        // Decoded by Transom's own code, as a remote bitmap is, not by gdk-pixbuf
+        // (and only the kinds it decodes passed `local_image_acceptable`).
+        let img = clipboard::bmp_to_image(&data)?;
         let stride = usize::try_from(img.width).ok()? * 4;
         gdk::MemoryTexture::new(
             i32::try_from(img.width).ok()?,
@@ -1981,8 +1981,27 @@ mod tests {
         bmp.extend_from_slice(&[0, 0, 255, 0, 255, 0, 0, 0]);
         assert_eq!(clipboard::image_dimensions(&bmp), Some((2, 1)));
         assert_eq!(rgba_of(image_file_to_dib(bmp.clone()).unwrap()), pixels);
-        let png = reencode_image(bmp).unwrap();
+        let png = reencode_image(bmp.clone()).unwrap();
         assert_eq!(rgba_of(image_file_to_dib(png).unwrap()), pixels);
+        // The same pixels 16 bytes further on (after an ICC profile, say), as the file
+        // header's bfOffBits says: read from there, not from right after the header.
+        let mut gap = bmp[..54].to_vec();
+        gap[2..6].copy_from_slice(&(54u32 + 16 + 8).to_le_bytes());
+        gap[10..14].copy_from_slice(&(54u32 + 16).to_le_bytes());
+        gap.extend_from_slice(&[0xAA; 16]);
+        gap.extend_from_slice(&bmp[54..]);
+        assert_eq!(rgba_of(image_file_to_dib(gap.clone()).unwrap()), pixels);
+        assert_eq!(
+            rgba_of(image_file_to_dib(reencode_image(gap).unwrap()).unwrap()),
+            pixels
+        );
+        // A kind Transom doesn't decode (8 bpp, with a palette) isn't accepted, so it
+        // isn't read or sent (rather than sent as garbage).
+        let mut indexed = bmp.clone();
+        indexed[28..30].copy_from_slice(&8u16.to_le_bytes());
+        assert!(!clipboard::local_image_acceptable(&indexed));
+        assert_eq!(reencode_image(indexed.clone()), None);
+        assert_eq!(image_file_to_dib(indexed), None);
 
         // Other types aren't decoded.
         assert_eq!(reencode_image(b"GIF89a\x02\0\x01\0".to_vec()), None);

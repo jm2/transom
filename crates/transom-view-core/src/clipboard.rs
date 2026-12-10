@@ -262,9 +262,26 @@ fn u16le(d: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(d.get(at..at + 2)?.try_into().ok()?))
 }
 
-/// `CF_DIB` / `CF_DIBV5` → RGBA. Supports uncompressed 24/32 bpp and 32 bpp
-/// BI_BITFIELDS with the standard masks (what Windows actually produces).
-pub fn dib_to_image(d: &[u8]) -> Option<Image> {
+/// How to read a DIB's pixels, worked out (and checked against its length) before
+/// any is decoded.
+struct DibLayout {
+    width: u32,
+    height: u32,
+    bottom_up: bool,
+    compression: u32,
+    masks: [u32; 4],
+    bytes_pp: usize,
+    stride: usize,
+    pixels: std::ops::Range<usize>,
+}
+
+/// The layout of the DIB `d` (header first), if Transom decodes it: a header of at
+/// least 40 bytes, 24 or 32 bpp, uncompressed or 32 bpp BI_BITFIELDS with contiguous
+/// masks (what Windows actually produces), at most [`MAX_IMAGE_PIXELS`], and all its
+/// pixel rows in `d`. `pixels_at`: where the pixels start, as a BMP file's header
+/// says (after an ICC profile or padding, say), which must be past the header, masks
+/// and palette; `None` for a packed `CF_DIB`, where they follow those directly.
+fn dib_layout(d: &[u8], pixels_at: Option<usize>) -> Option<DibLayout> {
     let header_size = u32le(d, 0)? as usize;
     let width = i32le(d, 4)?;
     let height = i32le(d, 8)?;
@@ -278,16 +295,15 @@ pub fn dib_to_image(d: &[u8]) -> Option<Image> {
     if (w as u64) * (h as u64) > MAX_IMAGE_PIXELS {
         return None;
     }
-    let bottom_up = height > 0;
     // Masks: in the V4/V5 header, or right after a 40-byte header for BI_BITFIELDS.
-    let mut offset = header_size;
-    let (rmask, gmask, bmask, amask) = match compression {
-        0 => (0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0),
-        3 if header_size >= 56 => (u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, u32le(d, 52)?),
-        3 if header_size >= 52 => (u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, 0),
+    let mut after_headers = header_size;
+    let masks = match compression {
+        0 => [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
+        3 if header_size >= 56 => [u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, u32le(d, 52)?],
+        3 if header_size >= 52 => [u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, 0],
         3 => {
-            offset += 12;
-            (u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, 0)
+            after_headers += 12;
+            [u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, 0]
         }
         _ => return None,
     };
@@ -296,17 +312,53 @@ pub fn dib_to_image(d: &[u8]) -> Option<Image> {
     }
     // A mask with a gap (0x8000_0001) would overflow the channel scaling below.
     let contiguous = |m: u32| m == 0 || (m >> m.trailing_zeros()).wrapping_add(1).is_power_of_two();
-    if ![rmask, gmask, bmask, amask].into_iter().all(contiguous) {
+    if !masks.into_iter().all(contiguous) {
         return None;
     }
-    offset += colors_used * 4;
+    let after_headers = after_headers.checked_add(colors_used.checked_mul(4)?)?;
+    let start = match pixels_at {
+        None => after_headers,
+        Some(at) if at >= after_headers => at,
+        Some(_) => return None,
+    };
     let bytes_pp = match bpp {
         24 => 3,
         32 => 4,
         _ => return None,
     };
-    let stride = (w as usize * bytes_pp).div_ceil(4) * 4;
-    let pixels = d.get(offset..offset + stride * h as usize)?;
+    let stride = (w as usize)
+        .checked_mul(bytes_pp)?
+        .div_ceil(4)
+        .checked_mul(4)?;
+    let end = start.checked_add(stride.checked_mul(h as usize)?)?;
+    if end > d.len() {
+        return None;
+    }
+    Some(DibLayout {
+        width: w,
+        height: h,
+        bottom_up: height > 0,
+        compression,
+        masks,
+        bytes_pp,
+        stride,
+        pixels: start..end,
+    })
+}
+
+/// The pixels of the DIB `d`, as `layout` (from [`dib_layout`] for `d`) says.
+fn decode_dib(d: &[u8], layout: &DibLayout) -> Image {
+    let DibLayout {
+        width: w,
+        height: h,
+        bottom_up,
+        compression,
+        masks: [rmask, gmask, bmask, amask],
+        bytes_pp,
+        stride,
+        ..
+    } = *layout;
+    let pixels = &d[layout.pixels.clone()];
     let chan = |px: u32, mask: u32| -> u8 {
         if mask == 0 {
             return 255;
@@ -314,7 +366,7 @@ pub fn dib_to_image(d: &[u8]) -> Option<Image> {
         let shift = mask.trailing_zeros();
         let bits = (mask >> shift).count_ones();
         let v = (px & mask) >> shift;
-        // Masks must be contiguous (checked below); `v` then fits in `bits` bits.
+        // Masks are contiguous (checked by dib_layout); `v` then fits in `bits` bits.
         if bits >= 8 {
             (v >> (bits - 8)) as u8
         } else {
@@ -347,11 +399,37 @@ pub fn dib_to_image(d: &[u8]) -> Option<Image> {
             px[3] = 255;
         }
     }
-    Some(Image {
+    Image {
         width: w,
         height: h,
         rgba,
-    })
+    }
+}
+
+/// `CF_DIB` / `CF_DIBV5` → RGBA. Supports uncompressed 24/32 bpp and 32 bpp
+/// BI_BITFIELDS with the standard masks (what Windows actually produces).
+pub fn dib_to_image(d: &[u8]) -> Option<Image> {
+    let layout = dib_layout(d, None)?;
+    Some(decode_dib(d, &layout))
+}
+
+/// A BMP file's DIB (all after the 14-byte file header) and where in it the pixels
+/// start, by the header's `bfOffBits`.
+fn bmp_dib(data: &[u8]) -> Option<(&[u8], usize)> {
+    if !data.starts_with(b"BM") {
+        return None;
+    }
+    let pixels_at = usize::try_from(u32le(data, 10)?).ok()?.checked_sub(14)?;
+    Some((data.get(14..)?, pixels_at))
+}
+
+/// A BMP file → RGBA, if it's one Transom decodes (as [`dib_to_image`] does, with the
+/// pixels where the file header says): what GDK on Windows offers for a `CF_DIB`
+/// (Windows screenshots, Paint).
+pub fn bmp_to_image(data: &[u8]) -> Option<Image> {
+    let (dib, pixels_at) = bmp_dib(data)?;
+    let layout = dib_layout(dib, Some(pixels_at))?;
+    Some(decode_dib(dib, &layout))
 }
 
 /// RGBA → `CF_DIB`: 32 bpp BI_RGB, bottom-up (the most compatible form).
@@ -570,31 +648,12 @@ pub fn tiff_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     Some((width?, height?))
 }
 
-/// Width and height from a BMP file's header, if `data` starts like one (as GDK on
-/// Windows offers a `CF_DIB`: Windows screenshots, Paint).
+/// Width and height of a BMP file [`bmp_to_image`] decodes, from its headers (all of
+/// them checked, and the pixel rows' length, before anything is decoded). Others
+/// (BITMAPCOREHEADER, palettes, RLE, …) give `None`: they aren't read.
 pub fn bmp_dimensions(data: &[u8]) -> Option<(u32, u32)> {
-    if !data.starts_with(b"BM") {
-        return None;
-    }
-    let le = |at: usize, n: usize| -> Option<&[u8]> { data.get(at..at + n) };
-    let header = u32::from_le_bytes(le(14, 4)?.try_into().ok()?);
-    let (w, h) = match header {
-        // BITMAPCOREHEADER: unsigned 16-bit.
-        12 => (
-            i64::from(u16::from_le_bytes(le(18, 2)?.try_into().ok()?)),
-            i64::from(u16::from_le_bytes(le(20, 2)?.try_into().ok()?)),
-        ),
-        // BITMAPINFOHEADER and later: signed 32-bit, a negative height for top-down.
-        40.. => (
-            i64::from(i32::from_le_bytes(le(18, 4)?.try_into().ok()?)),
-            i64::from(i32::from_le_bytes(le(22, 4)?.try_into().ok()?)),
-        ),
-        _ => return None,
-    };
-    Some((
-        u32::try_from(w).ok()?,
-        u32::try_from(h.unsigned_abs()).ok()?,
-    ))
+    let (dib, pixels_at) = bmp_dib(data)?;
+    dib_layout(dib, Some(pixels_at)).map(|l| (l.width, l.height))
 }
 
 /// Width and height from the header of a PNG, JPEG, TIFF or BMP file (by its first
@@ -1012,28 +1071,95 @@ mod tests {
         far[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(tiff_dimensions(&far), None);
 
-        // BMP: BITMAPINFOHEADER, bottom-up and top-down; BITMAPCOREHEADER.
-        let mut bmp = b"BM".to_vec();
-        bmp.extend_from_slice(&[0; 12]);
-        bmp.extend_from_slice(&40u32.to_le_bytes());
-        bmp.extend_from_slice(&400i32.to_le_bytes());
-        bmp.extend_from_slice(&(-300i32).to_le_bytes());
+        // BMP: only those Transom decodes, with all their pixel rows (see
+        // bmp_files_are_read_where_their_header_says).
+        let mut bmp = bmp_file(400, -300, 24, 0, 0);
         assert_eq!(bmp_dimensions(&bmp), Some((400, 300)));
-        bmp[22..26].copy_from_slice(&300i32.to_le_bytes());
         assert_eq!(image_dimensions(&bmp), Some((400, 300)));
+        assert!(local_image_acceptable(&bmp));
         bmp[22..26].copy_from_slice(&i32::MIN.to_le_bytes());
         assert!(!local_image_acceptable(&bmp));
+        bmp[22..26].copy_from_slice(&300i32.to_le_bytes());
         bmp[18..22].copy_from_slice(&(-1i32).to_le_bytes());
         assert_eq!(bmp_dimensions(&bmp), None);
-        let mut core = b"BM".to_vec();
-        core.extend_from_slice(&[0; 12]);
-        core.extend_from_slice(&12u32.to_le_bytes());
-        core.extend_from_slice(&[0x90, 0x01, 0x2C, 0x01]);
-        assert_eq!(bmp_dimensions(&core), Some((400, 300)));
 
         // Other formats (GIF, WebP, …) aren't read at all.
         assert_eq!(image_dimensions(b"GIF89a\x01\0\x01\0"), None);
         assert!(!local_image_acceptable(b"RIFF\0\0\0\0WEBPVP8 "));
+    }
+
+    /// A BMP file: `width` × `height` (negative: top-down), `bpp` bits per pixel
+    /// (each pixel's bytes `0x10 + x`, rows padded with 0xEE), `compression`, and a
+    /// gap of `gap` bytes (0xAA) between the headers and the pixels.
+    fn bmp_file(width: i32, height: i32, bpp: u16, compression: u32, gap: usize) -> Vec<u8> {
+        let bytes_pp = usize::from(bpp / 8).max(1);
+        let w = width.unsigned_abs() as usize;
+        let stride = (w * bytes_pp).div_ceil(4) * 4;
+        let rows = height.unsigned_abs() as usize;
+        let at = 54 + gap;
+        let mut f = b"BM".to_vec();
+        for v in [(at + stride * rows) as u32, 0, at as u32, 40] {
+            f.extend_from_slice(&v.to_le_bytes());
+        }
+        f.extend_from_slice(&width.to_le_bytes());
+        f.extend_from_slice(&height.to_le_bytes());
+        f.extend_from_slice(&1u16.to_le_bytes());
+        f.extend_from_slice(&bpp.to_le_bytes());
+        for v in [compression, (stride * rows) as u32, 0, 0, 0, 0] {
+            f.extend_from_slice(&v.to_le_bytes());
+        }
+        f.resize(at, 0xAA);
+        for _ in 0..rows {
+            let mut row: Vec<u8> = (0..w * bytes_pp)
+                .map(|x| 0x10u8.wrapping_add(x as u8))
+                .collect();
+            row.resize(stride, 0xEE);
+            f.extend(row);
+        }
+        f
+    }
+
+    #[test]
+    fn bmp_files_are_read_where_their_header_says() {
+        // Two 24-bit pixels, BGR on file: 10 11 12, 13 14 15.
+        let want = [0x12, 0x11, 0x10, 255, 0x15, 0x14, 0x13, 255];
+        let packed = bmp_file(2, 1, 24, 0, 0);
+        assert_eq!(bmp_to_image(&packed).unwrap().rgba, want);
+        // Pixels further on (after an ICC profile, padding or extra masks): read from
+        // where bfOffBits says, not from right after the header.
+        let gap = bmp_file(2, 1, 24, 0, 20);
+        assert_eq!(bmp_dimensions(&gap), Some((2, 1)));
+        assert_eq!(bmp_to_image(&gap).unwrap().rgba, want);
+        let offset = |f: &[u8], at: u32| {
+            let mut f = f.to_vec();
+            f[10..14].copy_from_slice(&at.to_le_bytes());
+            f
+        };
+        // bfOffBits inside the headers, past the end, too near the end for the rows,
+        // or wrapping: refused, before anything is decoded.
+        for at in [0, 14, 53, 75, 74 + 8 + 1, u32::MAX] {
+            let f = offset(&gap, at);
+            assert_eq!(bmp_dimensions(&f), None, "{at}");
+            assert!(!local_image_acceptable(&f), "{at}");
+            assert_eq!(bmp_to_image(&f), None, "{at}");
+        }
+        // A short last row.
+        assert_eq!(bmp_dimensions(&packed[..packed.len() - 1]), None);
+        // Variants Transom doesn't decode aren't read at all: palettes, RLE,
+        // BI_ALPHABITFIELDS, 16 bpp, BITMAPCOREHEADER.
+        for (bpp, compression) in [(8, 0), (8, 1), (4, 2), (32, 6), (16, 0)] {
+            let f = bmp_file(2, 1, bpp, compression, 0);
+            assert_eq!(bmp_dimensions(&f), None, "{bpp} bpp, {compression}");
+            assert!(!local_image_acceptable(&f), "{bpp} bpp, {compression}");
+        }
+        let mut core = b"BM".to_vec();
+        for v in [26u32 + 8, 0, 26, 12] {
+            core.extend_from_slice(&v.to_le_bytes());
+        }
+        core.extend_from_slice(&[2, 0, 1, 0, 1, 0, 24, 0]);
+        core.extend_from_slice(&[0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0, 0]);
+        assert_eq!(bmp_dimensions(&core), None);
+        assert!(!local_image_acceptable(&core));
     }
 
     #[test]
