@@ -84,6 +84,8 @@ impl RdpEngine for FreeRdpEngine {
             .to_str()
             .ok_or_else(|| EngineError::Init("config dir is not UTF-8".into()))?
             .to_owned();
+        // Machine-wide FreeRDP settings another account could have written (sysconfig).
+        crate::sysconfig::check().map_err(EngineError::Init)?;
 
         // SAFETY: plain WinPR call; null attributes/name are allowed. Manual-reset,
         // initially unsignalled.
@@ -930,6 +932,11 @@ unsafe extern "C" fn redirect(instance: *mut ffi::freerdp) -> ffi::BOOL {
         let Some(state) = state(ctx) else {
             return FALSE;
         };
+        // The new connection reads FreeRDP's system configuration again.
+        if let Err(why) = crate::sysconfig::check() {
+            refuse(ctx, state, why);
+            return FALSE;
+        }
         let s = (*ctx).settings;
         // A redirection may carry the target's certificate, which FreeRDP would then
         // accept without asking. It comes from the server doing the redirecting, so
@@ -993,6 +1000,14 @@ unsafe extern "C" fn pre_connect(instance: *mut ffi::freerdp) -> ffi::BOOL {
         // and before anything is sent.
         if state(ctx).is_some_and(|s| s.aborted()) {
             tracing::info!("cancelled before connecting");
+            return FALSE;
+        }
+        // Each attempt reads FreeRDP's system configuration again (sysconfig; checked
+        // again in `on_state_change`, which FreeRDP older than 3.27 doesn't call).
+        if let Err(why) = crate::sysconfig::check() {
+            if let Some(state) = state(ctx) {
+                refuse(ctx, state, why);
+            }
             return FALSE;
         }
         let ps = (*ctx).pubSub;
@@ -1082,6 +1097,16 @@ unsafe extern "C" fn on_state_change(ctx: *mut c_void, e: *const StateChangedArg
             ffi::CONNECTION_STATE_ACTIVE => return,
             _ => ConnectStage::Configuring,
         };
+        // Each attempt enters NEGO just before it contacts the server, FreeRDP's own
+        // retry after a failed connect included, which skips PreConnect (sysconfig).
+        // The abort can't undo the step: FreeRDP may still connect and send its first
+        // request, but stops before TLS.
+        if (*e).new_state == ffi::CONNECTION_STATE_NEGO
+            && let Err(why) = crate::sysconfig::check()
+        {
+            refuse(ctx.cast(), state, why);
+            return;
+        }
         report_stage(state, stage);
     }
 }

@@ -4,6 +4,8 @@
 ; beside the GTK, libadwaita, FreeRDP and FFmpeg DLLs, share\ and lib\ beside bin\,
 ; so GLib and GTK find their data from their own DLL location (no environment).
 ; Registers the rdp: URL scheme and .rdp files (Microsoft's connection files).
+; Installing for all users, locks down FreeRDP's machine-wide configuration folder
+; ([Code], LockFolder).
 ;
 ; Preprocessor defines (iscc /D…):
 ;   AppVersion        Cargo package version, e.g. "0.1.0"
@@ -120,6 +122,9 @@ Filename: "{app}\bin\transom.exe"; Description: "Launch Transom"; Flags: nowait 
 var
   UpgradeKnown, Upgrade: Boolean;
 
+function GetFileAttributesW(lpFileName: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
 // [InstallDelete]: an earlier Transom install in this folder. Inno evaluates each
 // entry's Check just before that entry, and the first entry deletes bin\transom.exe,
 // so decide once, on the first call (before anything is deleted), and keep the answer.
@@ -150,4 +155,80 @@ begin
   if RegQueryStringValue(RootKey, 'Software\Classes\rdp\shell\open\command', '', Command) and
      (Pos(Lowercase(Exe), Lowercase(Command)) = 1) then
     RegDeleteKeyIncludingSubkeys(RootKey, 'Software\Classes\rdp');
+end;
+
+// FreeRDP's machine-wide configuration (docs/security.md): Transom points FreeRDP at
+// {commonappdata}\Transom\FreeRDP and its WinPR subfolder, and refuses to connect while
+// another account could have changed them. Every account can create folders in
+// ProgramData, and a folder an administrator makes there inherits permissions that
+// let every account add files to it. So, installing for all users, make each of the
+// three folders belong to Administrators, inheriting nothing, with full control for
+// Administrators and SYSTEM and read access for Users. One that already exists
+// (another account may have made it first) gets the same owner and permissions; what
+// is in it keeps its own, so Transom still refuses a file another account put there.
+// A link in a folder's place is removed first, and icacls runs with /L: the
+// permissions never go to what a link points to.
+//
+// The uninstaller leaves the folders: an empty locked folder does no harm, and
+// removing it would let another account make it again, for a Transom installed per
+// user or run from the zip (which can't lock it; Transom's own check covers them).
+function Icacls(const Dir, Params: String): Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{sys}\icacls.exe'), '"' + Dir + '" ' + Params + ' /L /Q', '',
+    SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  if not Result then
+    Log(Format('icacls "%s" %s failed (%d)', [Dir, Params, Code]));
+end;
+
+function LockFolder(const Dir: String): Boolean;
+var
+  Attrs: Cardinal;
+begin
+  Result := False;
+  Attrs := GetFileAttributesW(Dir);
+  if Attrs <> $FFFFFFFF then  // INVALID_FILE_ATTRIBUTES: nothing there
+  begin
+    if (Attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+    begin
+      // RemoveDir removes a junction or folder link itself, DeleteFile a file link.
+      if not RemoveDir(Dir) and not DeleteFile(Dir) then
+      begin
+        Log('Could not remove the link ' + Dir);
+        Exit;
+      end;
+    end
+    else if ((Attrs and FILE_ATTRIBUTE_DIRECTORY) = 0) and not DeleteFile(Dir) then
+    begin
+      Log('Could not remove the file ' + Dir);
+      Exit;
+    end;
+  end;
+  if not DirExists(Dir) and not CreateDir(Dir) then
+  begin
+    Log('Could not create ' + Dir);
+    Exit;
+  end;
+  // Owner first, so that a previous owner loses its implicit right to change the
+  // permissions; /reset drops entries added to the folder itself.
+  Result := Icacls(Dir, '/setowner *S-1-5-32-544') and Icacls(Dir, '/reset') and
+    Icacls(Dir, '/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F ' +
+      '*S-1-5-32-545:(OI)(CI)RX');
+  if Result then
+    Log('Locked ' + Dir);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Base: String;
+begin
+  if (CurStep <> ssPostInstall) or not IsAdminInstallMode then
+    Exit;
+  Base := ExpandConstant('{commonappdata}\Transom');
+  if not (LockFolder(Base) and LockFolder(Base + '\FreeRDP') and
+          LockFolder(Base + '\FreeRDP\WinPR')) then
+    SuppressibleMsgBox('Setup couldn''t make ' + Base + ' changeable only by administrators ' +
+      '(the setup log says why). Until it is, Transom refuses to connect if another ' +
+      'account has changed FreeRDP''s settings there.', mbError, MB_OK, IDOK);
 end;

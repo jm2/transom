@@ -64,6 +64,8 @@ fn main() {
         .allowlist_function("ResetEvent")
         .allowlist_function("CloseHandle")
         .allowlist_function("WaitForMultipleObjects")
+        .allowlist_function("winpr_GetConfigFilePath")
+        .allowlist_function("GetKnownPath")
         .allowlist_type("rdpClientContext")
         .allowlist_type("RDP_CLIENT_ENTRY_POINTS")
         .allowlist_type("rdpGdi")
@@ -117,6 +119,22 @@ fn main() {
     bindings.write_to_file(&out).expect("writing bindings");
 
     hwdec_bindings();
+    app_details_cfg();
+}
+
+/// `freerdp_setApplicationDetails` (FreeRDP 3.23 and later) gives Transom its own
+/// system configuration folders (`sysconfig.rs`). Built against an older FreeRDP, the
+/// `transom_app_details` cfg stays off and the engine checks FreeRDP's shared ones.
+fn app_details_cfg() {
+    println!("cargo::rustc-check-cfg=cfg(transom_app_details)");
+    if pkg_config::Config::new()
+        .atleast_version("3.23")
+        .cargo_metadata(false)
+        .probe("freerdp3")
+        .is_ok()
+    {
+        println!("cargo:rustc-cfg=transom_app_details");
+    }
 }
 
 /// Zero-copy H.264 (ADR 0006): libavcodec + VA-API, Linux only. Optional at build

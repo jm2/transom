@@ -92,6 +92,71 @@ What Transom protects, from whom, and where it falls short. Report problems as
   the remote is reading the clipboard can slip through to it
   ([#21](https://github.com/jm2/transom/issues/21)).
 
+## FreeRDP's machine-wide settings
+
+FreeRDP reads settings for every account on the computer from a system configuration
+folder, and doesn't check who wrote them: `certificates.json` there can make it accept
+any server's certificate before Transom checks it, and other files change any setting,
+hold password hashes or name a program to run. Transom gives FreeRDP a folder of its
+own, so another FreeRDP client's machine-wide settings don't apply to it, and refuses
+to connect while another account could have changed that folder, saying which path is
+wrong and how to fix it. It checks before each connection, and again as each attempt
+starts (redirections included, and with FreeRDP 3.27 or later, FreeRDP's own retries):
+
+- the folder and each folder on the way to it;
+- each entry directly in it, and the files FreeRDP reads there by name even if Transom
+  can't list the folder (FreeRDP reads nothing in subfolders other than `WinPR`, which
+  is checked as a folder of its own);
+- each link on the way, and each folder on the way to what it points to.
+
+A missing folder is fine once what exists of the way to it is, and the folder it would
+be in lets no other account create things: otherwise another account could create it
+just after the check. Problems with the system configuration folder itself (`/etc`,
+`C:\ProgramData`) or those above it only count once the folder exists: who may create
+folders there is the platform's, as the table shows.
+
+| Package | The folder | Who can change it |
+|---|---|---|
+| .deb, .rpm, Arch, AppImage | `/etc/Transom/FreeRDP` | root |
+| Flatpak | `/app/etc/Transom/FreeRDP` | nobody (read-only) |
+| macOS | `etc/Transom/FreeRDP` in the Cellar folder of the Homebrew FreeRDP the package was built with (`/opt/homebrew/Cellar/freerdp/<version>`) | root, and if Homebrew is installed, whoever installed it and every administrator |
+| Windows | `C:\ProgramData\Transom\FreeRDP` | administrators, once Transom is installed for all users |
+
+WinPR's settings are in the folder's `WinPR` subfolder. Machine-wide settings an
+administrator put in FreeRDP's own folder (`/etc/FreeRDP`) no longer apply to Transom:
+put them in Transom's. (Built against FreeRDP older than 3.23, which can't be given
+another folder, Transom checks FreeRDP's own folders instead.)
+
+- On Linux and macOS, the folder and everything checked must belong to root or to you,
+  and neither its group nor other users may write to it (a sticky folder such as `/tmp`
+  doesn't count). macOS ACLs added with `chmod +a` aren't checked.
+- On Windows, they must belong to Administrators, SYSTEM, TrustedInstaller or you, and
+  no other account may be allowed to change them (or, for the folders above, to replace
+  what is in them). Every account can create folders in `C:\ProgramData`, and one an
+  administrator makes there lets every account add files and folders to it, and to
+  those made in it. So Transom refuses another account's `Transom` folder there, and an
+  administrator's unless the `FreeRDP` folder in it exists and is locked down too.
+  Installing Transom for all users creates `C:\ProgramData\Transom` and its
+  `FreeRDP` and `WinPR` folders, owned by Administrators and changeable only by them
+  and SYSTEM; if they already exist, it resets their owner and permissions, but not
+  those of what is in them, which Transom still refuses if another account put it
+  there. Uninstalling leaves the folders. An install for the current user only, or the
+  zip, can't do this: there, another account can create `C:\ProgramData\Transom` or the
+  folders in it, and Transom then refuses to connect until it's deleted.
+- On macOS, Homebrew's prefix belongs to whoever installed Homebrew, and its installer
+  lets every administrator change what is in its `Cellar` folder. So where Homebrew is
+  installed, Transom refuses the folder if it exists, and whoever installed Homebrew
+  can create it.
+- In the Flatpak, the folder would be in the app's own read-only files, which the
+  sandbox shows as belonging to an unknown user (ID 65534). Transom doesn't ship it,
+  and nothing can create it there.
+- Between the check and FreeRDP reading the files there is a moment in which a folder
+  another account can create (on Windows without an install for all users, or on a Mac
+  with another account's Homebrew) could appear and be read.
+- On FreeRDP's own retries, the check comes as FreeRDP starts to contact the server and
+  can't stop that: a refused retry may still connect and send its first request (which
+  names the user), but stops before TLS, so before FreeRDP reads anything there.
+
 ## Devices
 
 Folders, printers, smart cards, serial ports and USB devices are off by default, and

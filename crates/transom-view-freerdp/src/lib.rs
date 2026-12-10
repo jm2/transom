@@ -25,6 +25,7 @@ mod gfxvideo;
 mod gfxvideo;
 #[cfg(transom_hwdec)]
 mod hwdec;
+mod sysconfig;
 
 pub use engine::{FreeRdpEngine, h264_available};
 
