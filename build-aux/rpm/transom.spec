@@ -77,7 +77,7 @@ cargo test --release --locked --offline -p transom-view-core
 
 %files
 %license COPYING LICENSE-APACHE build-aux/packaging/RUST-CRATE-LICENSES.txt
-%doc README.md
+%doc README.md CHANGELOG.md
 %{_bindir}/transom
 %{_datadir}/applications/io.github.jm2.Transom.desktop
 %{_metainfodir}/io.github.jm2.Transom.metainfo.xml
