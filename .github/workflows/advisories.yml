@@ -21,10 +21,27 @@ permissions:
   contents: read
 
 jobs:
-  advisories:
-    name: cargo-deny advisories
+  # Two jobs, so that neither lockfile's check depends on the other: a failure to find
+  # the latest release can't skip main's, and an advisory in main's can't skip the
+  # release's.
+  main:
+    name: cargo-deny advisories (main)
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The version CI installs (ci.yml).
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.22.0
+      - name: main's Cargo.lock
+        run: cargo deny --locked check advisories
+
+  release:
+    name: cargo-deny advisories (latest release)
+    runs-on: ubuntu-24.04
+    steps:
+      # main's deny.toml (the policy) ...
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -39,18 +56,15 @@ jobs:
           [[ "$tag" =~ $SEMVER ]] || { echo "unexpected latest release tag '$tag'" >&2; exit 1; }
           echo "latest release: $tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      # ... over the release's tree and Cargo.lock.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ steps.release.outputs.tag }}
           path: release
           persist-credentials: false
-      # The version CI installs (ci.yml).
       - name: Install cargo-deny
         run: cargo install --locked cargo-deny --version 0.22.0
-      - name: main's Cargo.lock
-        run: cargo deny --locked check advisories
       - name: The latest release's Cargo.lock (${{ steps.release.outputs.tag }})
-        if: ${{ !cancelled() }}
         working-directory: release
         run: |
           cp ../deny.toml deny.toml

@@ -74,18 +74,23 @@ CNF
     echo 'not a library' | sudo tee "$BREW/lib/gio/modules/libtransomdecoy.so" > /dev/null
 fi
 
+# A HOME of its own: the launcher writes its GDK-Pixbuf loader cache under it, so the
+# check sees only a cache this run's gdk-pixbuf-query-loaders wrote (and leaves yours).
+mkdir -m 700 "$work/home"
+cache=$work/home/Library/Caches/io.github.jm2.Transom/loaders.cache
+
 echo "check-macos-bundle: OpenSSL, WinPR and GIO in the bundle's environment"
 status=0
-"$work/Transom.app/Contents/MacOS/Transom" "$crypto" "$winpr" "$gio" > "$work/out" 2>&1 || status=$?
+HOME=$work/home "$work/Transom.app/Contents/MacOS/Transom" "$crypto" "$winpr" "$gio" > "$work/out" 2>&1 || status=$?
 cat "$work/out"
 if grep -q transomdecoy "$work/out"; then fail "GIO tried a module in Homebrew's prefix"; fi
 (( status == 0 )) || fail "the bundle's checks failed (exit $status)"
-grep -q 'loaders/libpixbufloader' "$HOME/Library/Caches/io.github.jm2.Transom/loaders.cache" \
-    || fail "the launcher wrote no GDK-Pixbuf loader cache"
+grep -q 'loaders/libpixbufloader' "$cache" 2>/dev/null \
+    || fail "the launcher's gdk-pixbuf-query-loaders wrote no loader cache"
 
 echo "check-macos-bundle: Transom --help"
 status=0
-"$APP/Contents/MacOS/Transom" --help > "$work/out" 2>&1 || status=$?
+HOME=$work/home "$APP/Contents/MacOS/Transom" --help > "$work/out" 2>&1 || status=$?
 cat "$work/out"
 (( status == 0 )) && grep -q -- '--password-file' "$work/out" || fail "Transom --help failed (exit $status)"
 echo "check-macos-bundle: ok"

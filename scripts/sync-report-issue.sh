@@ -41,7 +41,9 @@ trap 'rm -f "$body" "$old" "$comment"' EXIT
 } > "$body"
 if [ -n "$number" ]; then
     rows() { tr -d '\r' | grep '^| `' || true; }
-    gh issue view "$number" --repo "$REPOSITORY" --json body --jq .body | rows > "$old"
+    # pipefail: a failed read stops here, rather than look like a changed list.
+    gh issue view "$number" --repo "$REPOSITORY" --json body --jq .body | rows > "$old" \
+        || { echo "couldn't read issue #$number" >&2; exit 1; }
     if ! rows < "$report" | cmp -s "$old" -; then
         { echo "The list changed (run ${GITHUB_RUN_ID}):"; echo; cat "$report"; } > "$comment"
         gh issue comment "$number" --repo "$REPOSITORY" --body-file "$comment" || exit 1

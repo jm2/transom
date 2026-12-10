@@ -287,8 +287,9 @@ if ($installerOnly) {
         if (-not (Test-Path (Join-Path $prefix 'lib\ossl-modules\legacy.dll'))) {
             Need-Package "OpenSSL's legacy provider ($prefix\lib\ossl-modules\legacy.dll)" 'openssl'
         }
-        # scripts/bundled-versions.py --closure, after bundling: CI must not skip it.
-        if ($env:GITHUB_ACTIONS -eq 'true' -and -not (Test-Path (Join-Path $prefixBin 'python.exe'))) {
+        # scripts/bundled-versions.py --closure, after bundling: no bundle without it.
+        # MSYS2's Python, not one found on PATH (which can be the Store's alias stub).
+        if (-not (Test-Path (Join-Path $prefixBin 'python.exe'))) {
             Need-Package "python.exe in $prefixBin, for scripts\bundled-versions.py --closure" 'python'
         }
     }
@@ -585,22 +586,15 @@ $count = Write-BundledPackages $dist $Msys2Root $msysEnv "Transom $version for W
 Info "recorded $count MSYS2 packages in BUNDLED-PACKAGES.txt"
 
 # Every library FreeRDP, WinPR and FFmpeg link must be one the daily Bundled libraries
-# check watches (or be listed there as deliberately not watched, with the reason). With
-# MSYS2's Python ($pkgPrefix-python), else one on PATH; CI requires MSYS2's.
+# check watches (or be listed there as deliberately not watched, with the reason), with
+# MSYS2's Python ($pkgPrefix-python, required by the dependency check above).
 $python = Join-Path $prefixBin 'python.exe'
-if (-not (Test-Path $python)) {
-    $python = Get-Command python3, python -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1 -ExpandProperty Source
-}
-if ($python) {
-    $ErrorActionPreference = 'Continue'   # PowerShell 5.1: redirected stderr is an error
-    & $python -I (Join-Path $repo 'scripts\bundled-versions.py') --closure msys2 $dist
-    $closure = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    if ($closure -ne 0) { Fail 'a library FreeRDP, WinPR or FFmpeg links isn''t tracked: see scripts\bundled-versions.py' }
-} else {
-    Write-Warning "no Python ($pkgPrefix-python): the check that FreeRDP's, WinPR's and FFmpeg's libraries are tracked was skipped"
-}
+if (-not (Test-Path $python)) { Fail "no ${python}: install $pkgPrefix-python" }
+$ErrorActionPreference = 'Continue'   # PowerShell 5.1: redirected stderr is an error
+& $python -I (Join-Path $repo 'scripts\bundled-versions.py') --closure msys2 $dist
+$closure = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($closure -ne 0) { Fail 'a library FreeRDP, WinPR or FFmpeg links isn''t tracked: see scripts\bundled-versions.py' }
 
 # ---- zip / installer -------------------------------------------------------------
 $zip = Join-Path $repo 'dist\transom-windows.zip'

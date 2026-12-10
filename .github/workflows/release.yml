@@ -89,8 +89,9 @@ jobs:
               exit 1
             fi
             # The tag object names itself, and points at the commit this run builds
-            # (a tag moved after the run started would not).
-            if [[ "$(git cat-file tag "refs/tags/${TAG}" | sed -n 's/^tag //p')" != "$TAG" ]]; then
+            # (a tag moved after the run started would not). Only its header lines,
+            # which end at the first blank line: the message may say "tag ..." too.
+            if [[ "$(git cat-file tag "refs/tags/${TAG}" | sed -n '/^$/q; s/^tag //p')" != "$TAG" ]]; then
               echo "the tag object at refs/tags/${TAG} names another tag" >&2
               exit 1
             fi
