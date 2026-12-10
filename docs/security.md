@@ -69,8 +69,22 @@ What Transom protects, from whom, and where it falls short. Report problems as
 - A saved or entered password is sent only with NLA, unless the connection's security
   is set to TLS Only or Allow Legacy RDP Security. When a server declines NLA, Transom
   asks first and says why: a server, or someone impersonating it, can decline it to
-  have the password sent directly. Legacy RDP security has no certificate at all, so
-  anyone on the network can read a connection that allows it.
+  have the password sent directly. That holds for every attempt in a session: when
+  FreeRDP connects again by itself (after a connection lost while connecting, or a
+  server redirection), a password given for NLA earlier doesn't go without it. Legacy
+  RDP security has no certificate at all, so anyone on the network can read a
+  connection that allows it.
+- NLA keeps the password from a server that can't prove it knows it, but with NTLM,
+  whoever completes the TLS handshake (after you accept its certificate) still gets an
+  NTLMv2 response computed from the password: enough to try guessing a weak password
+  offline, or to relay to another service that accepts NTLM without signing. The same
+  goes for an RD Gateway. So an unexpected certificate matters even with NLA, and
+  Kerberos, where you can use it, avoids this.
+- A Kerberos connection without a saved password uses Remote Credential Guard where
+  FreeRDP supports it: your password never reaches the server, but for as long as the
+  session lasts the server can ask your computer to use your Kerberos ticket on your
+  behalf (MS-RDPEAR), so a compromised server can act as you on the network during the
+  session. If the server refuses it, Transom says so and connects without it.
 - Connections require TLS 1.2 or later (and OpenSSL security level 2), for the RD
   Gateway too.
 - Passwords go to the system keyring (Secret Service, Keychain or Credential Manager)

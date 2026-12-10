@@ -710,7 +710,8 @@ unsafe fn apply_settings(
     // The password isn't put in the settings: FreeRDP would then send it however
     // the server chooses, including straight to it after TLS (a server, or whoever
     // answers for it, can decline NLA). Without it, FreeRDP asks `authenticate_ex`
-    // and says why.
+    // and says why. FreeRDP keeps what `authenticate_ex` gives it, so it's taken
+    // out again before every connection attempt (`on_state_change`).
     set_str(ffi::FreeRDP_ConfigPath, config_dir)?;
 
     if cfg.monitors.len() > 1 {
@@ -1073,17 +1074,53 @@ fn report_stage(state: &State, stage: ConnectStage) {
     }
 }
 
+/// Clears the server password FreeRDP holds from an earlier connection attempt (a
+/// saved one `authenticate_ex` gave it for NLA, or one the user typed). FreeRDP keeps
+/// it, and on the next attempt (its own retry after a connection lost while
+/// connecting, or a server redirection) skips asking `authenticate_ex` for TLS or
+/// legacy RDP security when it has one: it would send it straight to whoever answers,
+/// which can decline NLA, with no prompt. Cleared, FreeRDP asks again, and
+/// `authenticate_ex` decides for that attempt. A redirection's own password (the
+/// broker's cookie for the target) is a separate setting and stays. So does an empty
+/// one, Kerberos single sign-on's "use the ticket cache": it has nothing to give away,
+/// and without it a retry would ask for a password the ticket covers.
+///
+/// # Safety
+/// `ctx` is a live FreeRDP context, used on the thread that's connecting it.
+unsafe fn forget_server_password(ctx: *mut ffi::rdpContext) -> bool {
+    // SAFETY: per the contract, `ctx` and its settings are valid, and a string setting
+    // is null or NUL-terminated. Setting one to null frees it with `winpr_zfree`, which
+    // zeroes it first.
+    unsafe {
+        let s = (*ctx).settings;
+        if s.is_null() {
+            return false;
+        }
+        let current = ffi::freerdp_settings_get_string(s, ffi::FreeRDP_Password);
+        current.is_null()
+            || *current == 0
+            || ffi::freerdp_settings_set_string(s, ffi::FreeRDP_Password, ptr::null()) != 0
+    }
+}
+
 unsafe extern "C" fn on_state_change(ctx: *mut c_void, e: *const StateChangedArgs) {
     // SAFETY: FreeRDP passes our context and the event's arguments, whose recorded
     // size is checked before the fields past the header are read. It sends the event
     // before it switches state, so freerdp_get_state would still give the old one.
     unsafe {
-        let Some(state) = state(ctx.cast()) else {
-            return;
-        };
         if e.is_null() || ((*e).e.Size as usize) < std::mem::size_of::<StateChangedArgs>() {
             return;
         }
+        // Every connection attempt starts here: the first, FreeRDP's own retry after
+        // a connection lost while connecting, and each server redirection.
+        if (*e).new_state == ffi::CONNECTION_STATE_NEGO && !forget_server_password(ctx.cast()) {
+            tracing::error!("couldn't clear the password of an earlier attempt; stopping");
+            ffi::freerdp_abort_connect_context(ctx.cast());
+            return;
+        }
+        let Some(state) = state(ctx.cast()) else {
+            return;
+        };
         let stage = match (*e).new_state {
             ffi::CONNECTION_STATE_INITIAL | ffi::CONNECTION_STATE_NEGO => ConnectStage::Contacting,
             ffi::CONNECTION_STATE_NLA | ffi::CONNECTION_STATE_AAD => ConnectStage::Authenticating,
