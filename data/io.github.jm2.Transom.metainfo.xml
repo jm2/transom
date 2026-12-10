@@ -48,6 +48,21 @@
     <mediatype>application/x-rdp</mediatype>
   </provides>
   <releases>
+    <release version="0.1.4" date="2026-12-10">
+      <description>
+        <p>A security release.</p>
+        <ul>
+          <li>A saved password is no longer sent without NLA when FreeRDP connects again by itself during a session, unless the connection allows TLS Only or legacy RDP security</li>
+          <li>Transom refuses FreeRDP settings that another account on the computer could have changed, such as one accepting every certificate</li>
+          <li>Clipboard limits: a server can no longer exhaust memory, a paste of its files is refused if it is over 64 GiB or wouldn't leave 1 GiB free when it starts, and pasted images lose their metadata</li>
+          <li>Windows: the file and link handlers can no longer be given extra command-line options</li>
+          <li>The prompt for an unverified certificate defaults to Cancel, and a damaged list of trusted certificates is set aside safely</li>
+          <li>The Windows and macOS packages bring their own CA certificates; the macOS package no longer reads OpenSSL settings from Homebrew</li>
+          <li>Each release's build provenance names the release tag and its commit</li>
+          <li>Forget Saved Password in the connection editor</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.3" date="2026-12-07">
       <description>
         <p>A security release.</p>
