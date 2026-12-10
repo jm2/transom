@@ -77,7 +77,7 @@ msys2	dav1d	1.5.5-1
 msys2	ffmpeg	9.1-2
 msys2	freerdp	3.34.2-1
 msys2	gdk-pixbuf2	2.44.8-1
-msys2	glib2	2.90.2-1
+msys2	glib2	2.90.2-2
 msys2	gsm	1.0.24-1
 msys2	gtk4	4.24.2-1
 msys2	libiconv	1.19.1-1
@@ -102,6 +102,6 @@ msys2	opus	1.6.1-2
 msys2	speex	1.2.1-1
 msys2	uriparser	1.0.3-1
 msys2	xz	5.8.5-1
-msys2	zlib	1.4-2
+msys2	zlib	1.4-3
 msys2	zstd	1.6.0-1
 msys2	zvbi	0.2.46-1

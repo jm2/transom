@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "transom"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "apple-native-keyring-store",
  "embed-resource",
@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "transom-macos"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "objc2",
  "objc2-foundation",
@@ -1530,7 +1530,7 @@ dependencies = [
 
 [[package]]
 name = "transom-view"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "async-channel",
  "gdk4-win32",
@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "transom-view-capi"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "gtk4",
  "transom-view",
@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "transom-view-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "proptest",
  "secrecy",
@@ -1567,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "transom-view-freerdp"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "bindgen",
  "libc",
