@@ -39,7 +39,9 @@ What Transom protects, from whom, and where it falls short. Report problems as
   shorthands the system resolver also reads as addresses (`2130706433` or `0x7f.1` for
   127.0.0.1, `10.1` for 10.0.0.1) are refused, as the dialog would show one address and
   Transom connect to another; so are raw Unicode names, which can mix lookalike letters
-  from different scripts. Type an international name in its `xn--` form.
+  from different scripts. Type an international name in its `xn--` form. Saved
+  connections are checked when they connect: one saved with such a name before is
+  refused, and marked in the editor for you to correct.
 - Passwords and access tokens in a file (`password`, `gatewayaccesstoken`, …) are
   neither kept nor exported, and neither are settings that change where mstsc would
   connect or what it would run there without showing it (`alternate full address`,

@@ -394,6 +394,10 @@ fn name_and_host(name: &str, host: &str, port: u16) -> Option<(String, String, u
     (valid_host(&host) && typed != Some(0)).then(|| (name.to_string(), host, typed.unwrap_or(port)))
 }
 
+/// What the editor says about an address it can't save.
+const ADDRESS_RULE: &str = "Use letters, digits and hyphens (an international name in its \
+                            xn-- form), or an IP address written out in full";
+
 /// The editor's Gateway Address: `Ok(None)` when empty, the host and port when it's a
 /// valid address (as [`valid_host`] checks a connection's host), `Err` otherwise.
 fn gateway_field(text: &str) -> Result<Option<(String, Option<u16>)>, ()> {
@@ -599,15 +603,21 @@ pub fn profile_editor(
         #[weak]
         gw_host,
         move || {
+            // Marked from the start, for a connection saved before the rules for
+            // addresses were stricter (connecting to it fails until it's corrected).
+            let host_text = host.text();
+            let host_ok = host_text.trim().is_empty() || name_and_host("", &host_text, 0).is_some();
             let gateway_ok = gateway_field(&gw_host.text()).is_ok();
-            if gateway_ok {
-                gw_host.remove_css_class("error");
-            } else {
-                gw_host.add_css_class("error");
+            for (row, ok) in [(&host, host_ok), (&gw_host, gateway_ok)] {
+                if ok {
+                    row.remove_css_class("error");
+                    row.set_tooltip_text(None);
+                } else {
+                    row.add_css_class("error");
+                    row.set_tooltip_text(Some(ADDRESS_RULE));
+                }
             }
-            save.set_sensitive(
-                gateway_ok && name_and_host(&name.text(), &host.text(), 0).is_some(),
-            );
+            save.set_sensitive(gateway_ok && name_and_host(&name.text(), &host_text, 0).is_some());
         }
     );
     validate();

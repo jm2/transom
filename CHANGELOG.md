@@ -31,7 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the system resolver also reads as an address, such as `2130706433` or `0x7f.1` for
   127.0.0.1 and `10.1` for 10.0.0.1, are refused, so the dialog can't show one address
   while Transom connects to another; so are raw Unicode names, which can mix lookalike
-  letters from different scripts (type an international name in its `xn--` form).
+  letters from different scripts (type an international name in its `xn--` form). A
+  saved connection with an address written that way no longer connects, with a
+  message saying why, and the connection editor marks the address to correct.
 - Clipboard: a server can no longer make Transom hold gigabytes of memory by asking
   for many pieces of a copied file at once (it gets at most four reads at a time), nor
   fill your disk with a paste of its files, whose sizes it declares itself: a paste

@@ -96,15 +96,21 @@ impl RdpEngine for FreeRdpEngine {
         }
         // Host names come from files and links; FreeRDP reads some as Unix socket
         // paths or open file descriptors (`valid_host`).
+        // Saved connections from before the rules were stricter end here too: say
+        // what's allowed, so the user can correct the address.
+        const RULE: &str = "use letters, digits and hyphens (an international name in \
+                            its xn-- form), or an IP address written out in full";
         if !valid_host(&config.host) {
-            return Err(EngineError::Config("invalid host name".into()));
+            return Err(EngineError::Config(format!("invalid host name: {RULE}")));
         }
         if config
             .gateway
             .as_ref()
             .is_some_and(|g| !valid_host(&g.host))
         {
-            return Err(EngineError::Config("invalid RD Gateway host name".into()));
+            return Err(EngineError::Config(format!(
+                "invalid RD Gateway host name: {RULE}"
+            )));
         }
         std::fs::create_dir_all(&self.config_dir)
             .map_err(|e| EngineError::Init(format!("creating {:?}: {e}", self.config_dir)))?;
