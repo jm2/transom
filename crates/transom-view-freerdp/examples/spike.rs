@@ -16,6 +16,8 @@
 //! untrusted certificate is printed and rejected so you can compare the fingerprint
 //! (e.g. with `grdctl rdp show` or the Windows cert store) and re-run.
 
+mod common;
+
 use std::io::BufRead;
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -283,12 +285,15 @@ fn main() -> ExitCode {
         }),
     };
 
-    let cfg_dir = std::env::var_os("TMPDIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "/var/tmp".into())
-        .join("transom-spike-freerdp");
+    let Ok(dir) = common::PrivateDir::new("transom-spike-freerdp") else {
+        eprintln!(
+            "can't create a private directory for FreeRDP in {:?}",
+            std::env::temp_dir()
+        );
+        return ExitCode::FAILURE;
+    };
     let (tx, rx) = mpsc::channel();
-    let engine = FreeRdpEngine::new(cfg_dir);
+    let engine = FreeRdpEngine::new(dir.path());
     let handle = match engine.connect(config, Box::new(move |ev| drop(tx.send(ev)))) {
         Ok(h) => h,
         Err(e) => {

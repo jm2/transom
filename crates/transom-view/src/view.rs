@@ -729,10 +729,13 @@ mod imp {
                 }
                 EngineEvent::ClipboardDataRequest(f) => self.clipboard.data_requested(&obj, f),
                 EngineEvent::ClipboardFileRequest {
+                    read,
                     stream_id,
                     index,
                     range,
-                } => self.clipboard.file_requested(&obj, stream_id, index, range),
+                } => self
+                    .clipboard
+                    .file_requested(&obj, read, stream_id, index, range),
                 EngineEvent::ClipboardFileData { stream_id, data } => {
                     self.clipboard.file_data(stream_id, data)
                 }

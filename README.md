@@ -187,10 +187,11 @@ COPR, AUR, winget and Flathub packages are planned after v0.1.0.
 
 ## Building from source
 
-Requirements everywhere: Rust 1.98 or newer, GTK 4.16, libadwaita 1.6, FreeRDP 3.15,
-FFmpeg (libavcodec), and libclang for the bindings. Transom builds against FreeRDP 3.15, but
-use 3.33.1 or newer for anything you connect with: older releases have known security
-problems a hostile server can exploit, and the build warns about them.
+Requirements everywhere: Rust 1.98 or newer, GTK 4.16, libadwaita 1.6, FreeRDP 3.33.1,
+FFmpeg (libavcodec), and libclang for the bindings. Older FreeRDP releases have known
+security problems a hostile server can exploit, so Transom neither builds against them nor
+connects with them (Debian 13: take FreeRDP from trixie-backports; Ubuntu, up to 26.04 with
+3.32.2: build FreeRDP from source, as `build-aux/appimage/build-freerdp.sh` does).
 
 ### Linux
 

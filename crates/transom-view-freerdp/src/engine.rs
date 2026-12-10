@@ -61,21 +61,56 @@ impl FreeRdpEngine {
         // SAFETY: returns a pointer to a static NUL-terminated string.
         unsafe { cstr_lossy(ffi::freerdp_get_version_string()) }
     }
+
+    /// Whether the FreeRDP library in use at runtime is [`MIN_FREERDP`] or later. The
+    /// build requires that too, but the library loaded at runtime can be older than
+    /// the headers it was built against.
+    pub fn freerdp_supported() -> bool {
+        let (mut major, mut minor, mut revision) = (0, 0, 0);
+        // SAFETY: FreeRDP writes three ints through the pointers, which are valid.
+        unsafe { ffi::freerdp_get_version(&mut major, &mut minor, &mut revision) };
+        version_supported((major, minor, revision))
+    }
+}
+
+/// The oldest FreeRDP Transom connects with: older releases have known security
+/// problems a server can exploit. Among them, in 3.15 to 3.32 `gdi_ResetGraphics`
+/// resizes the desktop without the update lock, racing the engine's paint callbacks
+/// reading the primary buffer (a use-after-free); 3.33.0 added the lock. build.rs
+/// requires the same release.
+pub const MIN_FREERDP: (i32, i32, i32) = (3, 33, 1);
+
+fn version_supported(version: (i32, i32, i32)) -> bool {
+    version >= MIN_FREERDP
 }
 
 impl RdpEngine for FreeRdpEngine {
     fn connect(&self, config: SessionConfig, sink: EventSink) -> Result<EngineHandle, EngineError> {
+        if !Self::freerdp_supported() {
+            let (major, minor, revision) = MIN_FREERDP;
+            return Err(EngineError::Init(format!(
+                "FreeRDP {} is too old: Transom needs {major}.{minor}.{revision} or later, \
+                 as older releases have security problems a server can exploit",
+                Self::freerdp_version()
+            )));
+        }
         // Host names come from files and links; FreeRDP reads some as Unix socket
         // paths or open file descriptors (`valid_host`).
+        // Saved connections from before the rules were stricter end here too: say
+        // what's allowed, so the user can correct the address.
+        const RULE: &str = "use letters, digits and hyphens (an international name in \
+                            its xn-- form), or an IP address written out in full";
         if !valid_host(&config.host) {
-            return Err(EngineError::Config("invalid host name".into()));
+            return Err(EngineError::Config(format!("invalid host name: {RULE}")));
         }
         if config
             .gateway
             .as_ref()
             .is_some_and(|g| !valid_host(&g.host))
         {
-            return Err(EngineError::Config("invalid RD Gateway host name".into()));
+            return Err(EngineError::Config(format!(
+                "invalid RD Gateway host name: {RULE}"
+            )));
         }
         std::fs::create_dir_all(&self.config_dir)
             .map_err(|e| EngineError::Init(format!("creating {:?}: {e}", self.config_dir)))?;
@@ -84,6 +119,8 @@ impl RdpEngine for FreeRdpEngine {
             .to_str()
             .ok_or_else(|| EngineError::Init("config dir is not UTF-8".into()))?
             .to_owned();
+        // Machine-wide FreeRDP settings another account could have written (sysconfig).
+        crate::sysconfig::check().map_err(EngineError::Init)?;
 
         // SAFETY: plain WinPR call; null attributes/name are allowed. Manual-reset,
         // initially unsignalled.
@@ -487,8 +524,8 @@ unsafe fn event_loop(
                     index,
                     range,
                 }) => crate::cliprdr::file_request(state, stream_id, index, range),
-                Ok(EngineCommand::ClipboardFileReply { stream_id, data }) => {
-                    crate::cliprdr::file_reply(state, stream_id, data)
+                Ok(EngineCommand::ClipboardFileReply { read, data }) => {
+                    crate::cliprdr::file_reply(state, read, data)
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
             }
@@ -846,7 +883,7 @@ unsafe fn apply_settings(
 
     // TLS 1.2 or later, and OpenSSL security level 2 (112-bit keys) or higher, for the
     // server and the RD Gateway alike. FreeRDP's defaults have changed between versions
-    // (3.15 allowed TLS 1.0 and level 1), and since 3.33 an administrator's
+    // (3.15 allowed TLS 1.0 and level 1) and could again, and an administrator's
     // settings-defaults-client.json can set either. Transom only raises them: a
     // stricter value from that file (TLS 1.3 only, say) stays.
     const TLS1_2_VERSION: u16 = 0x0303; // OpenSSL's TLS1_2_VERSION
@@ -930,6 +967,11 @@ unsafe extern "C" fn redirect(instance: *mut ffi::freerdp) -> ffi::BOOL {
         let Some(state) = state(ctx) else {
             return FALSE;
         };
+        // The new connection reads FreeRDP's system configuration again.
+        if let Err(why) = crate::sysconfig::check() {
+            refuse(ctx, state, why);
+            return FALSE;
+        }
         let s = (*ctx).settings;
         // A redirection may carry the target's certificate, which FreeRDP would then
         // accept without asking. It comes from the server doing the redirecting, so
@@ -946,8 +988,9 @@ unsafe extern "C" fn redirect(instance: *mut ffi::freerdp) -> ffi::BOOL {
             s,
             ffi::FreeRDP_ServerHostname,
         ));
-        // The server chose this name. FreeRDP 3.33 validates it, older versions
-        // don't, and FreeRDP reads `/…` and `|N` as local sockets (`valid_host`).
+        // The server chose this name. FreeRDP validates it too; `valid_host` holds it
+        // to the rules for a host from a file or link: no `/…` or `|N`, which FreeRDP
+        // reads as local sockets, and no address disguised as another.
         if !valid_host(&target) {
             tracing::warn!("refusing a redirection to an invalid host name");
             return FALSE;
@@ -966,14 +1009,23 @@ type DisconnectedHandler =
     unsafe extern "C" fn(*mut c_void, *const ffi::ChannelDisconnectedEventArgs);
 type StateHandler = unsafe extern "C" fn(*mut c_void, *const StateChangedArgs);
 
-/// FreeRDP 3.27's `StateChangedEventArgs`, declared here because the oldest headers
-/// we build against lack its fields; libraries that old never send the event.
+/// FreeRDP's `StateChangedEventArgs` (3.27 and later, so every version Transom runs
+/// with), declared with the names the handler uses; checked against the headers'
+/// layout below.
 #[repr(C)]
 struct StateChangedArgs {
     e: ffi::wEventArgs,
     old_state: ffi::CONNECTION_STATE,
     new_state: ffi::CONNECTION_STATE,
 }
+
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    type Theirs = ffi::StateChangedEventArgs;
+    assert!(size_of::<StateChangedArgs>() == size_of::<Theirs>());
+    assert!(offset_of!(StateChangedArgs, old_state) == offset_of!(Theirs, oldState));
+    assert!(offset_of!(StateChangedArgs, new_state) == offset_of!(Theirs, newState));
+};
 
 /// Server Redirection PDU flags (MS-RDPBCGR 2.2.13.1): the redirection names the
 /// account to log in with.
@@ -995,6 +1047,14 @@ unsafe extern "C" fn pre_connect(instance: *mut ffi::freerdp) -> ffi::BOOL {
             tracing::info!("cancelled before connecting");
             return FALSE;
         }
+        // Each attempt reads FreeRDP's system configuration again (sysconfig; checked
+        // again in `on_state_change`, which FreeRDP older than 3.27 doesn't call).
+        if let Err(why) = crate::sysconfig::check() {
+            if let Some(state) = state(ctx) {
+                refuse(ctx, state, why);
+            }
+            return FALSE;
+        }
         let ps = (*ctx).pubSub;
         let on: EventHandler = on_channel_connected;
         let off: DisconnectedHandler = on_channel_disconnected;
@@ -1003,11 +1063,12 @@ unsafe extern "C" fn pre_connect(instance: *mut ffi::freerdp) -> ffi::BOOL {
         {
             return FALSE;
         }
-        // FreeRDP 3.27+ announces each step of the connection sequence; older
-        // versions don't, and the UI then shows fewer stages.
+        // FreeRDP announces each step of the connection sequence (since 3.27, older
+        // than any Transom runs with). Without it the UI only shows fewer stages, so
+        // failing to subscribe doesn't stop the connection.
         let progress: StateHandler = on_state_change;
         if ffi::PubSub_Subscribe(ps, c"StateChanged".as_ptr(), progress) < 0 {
-            tracing::debug!("no StateChanged event (FreeRDP < 3.27): fewer progress stages");
+            tracing::debug!("no StateChanged event: fewer progress stages");
         }
         // DNS, TCP and TLS happen before FreeRDP's first state change.
         if let Some(state) = state(ctx) {
@@ -1082,6 +1143,16 @@ unsafe extern "C" fn on_state_change(ctx: *mut c_void, e: *const StateChangedArg
             ffi::CONNECTION_STATE_ACTIVE => return,
             _ => ConnectStage::Configuring,
         };
+        // Each attempt enters NEGO just before it contacts the server, FreeRDP's own
+        // retry after a failed connect included, which skips PreConnect (sysconfig).
+        // The abort can't undo the step: FreeRDP may still connect and send its first
+        // request, but stops before TLS.
+        if (*e).new_state == ffi::CONNECTION_STATE_NEGO
+            && let Err(why) = crate::sysconfig::check()
+        {
+            refuse(ctx.cast(), state, why);
+            return;
+        }
         report_stage(state, stage);
     }
 }
@@ -1642,7 +1713,9 @@ unsafe fn primary_hwnd(gdi: *mut ffi::rdpGdi) -> *mut ffi::GDI_WND {
 
 /// Paint FreeRDP's primary buffer black. GDI starts it, and every resized one, white
 /// (0xFF), and the server paints over it only after a round trip: copied as is, the
-/// session would flash white on connecting and on every resize.
+/// session would flash white on connecting and on every resize. (GDI has written
+/// every page already, so this commits no memory of its own; the engine's copy is
+/// allocated zeroed, and not written here.)
 ///
 /// # Safety
 /// `gdi` must be valid.
@@ -2037,5 +2110,27 @@ unsafe fn send_ctrl_alt_del(input: *mut ffi::rdpInput) {
                 )
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freerdp_older_than_3_33_1_is_refused() {
+        // 3.15 to 3.32 race a desktop resize against painting (use-after-free).
+        for old in [(3, 15, 0), (3, 32, 2), (3, 33, 0), (2, 99, 99)] {
+            assert!(!version_supported(old), "{old:?}");
+        }
+        for ok in [(3, 33, 1), (3, 34, 0), (3, 34, 2), (4, 0, 0)] {
+            assert!(version_supported(ok), "{ok:?}");
+        }
+        // The library this was built and linked against passed build.rs's check.
+        assert!(
+            FreeRdpEngine::freerdp_supported(),
+            "{}",
+            FreeRdpEngine::freerdp_version()
+        );
     }
 }
