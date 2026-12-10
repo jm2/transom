@@ -237,7 +237,16 @@ fn main() -> ExitCode {
     let c = code.clone();
     app.connect_activate(move |app| build(app, args.clone(), c.clone()));
     app.run_with_args::<&str>(&[]);
+    // The remote could read the files until the session ended: only now are they done.
+    for dir in FILE_FIXTURES.take() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     ExitCode::from(code.get())
+}
+
+thread_local! {
+    /// Directories `--file-clip-test` put files on the clipboard from, removed at exit.
+    static FILE_FIXTURES: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
 fn build(app: &gtk::Application, args: Args, code: Rc<Cell<u8>>) {
@@ -894,6 +903,7 @@ fn install_file_clip_test(view: &TransomView) {
                 println!("LOCAL FILES SET: failed");
                 return;
             };
+            FILE_FIXTURES.with_borrow_mut(|f| f.push(dir.clone()));
             let _ = std::fs::create_dir(dir.join("sub"));
             let _ = std::fs::write(dir.join("hello.txt"), "hello from the local side\n");
             let blob: Vec<u8> = (0..(2 * 1024 * 1024 + 3) as u32)
