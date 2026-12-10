@@ -95,10 +95,11 @@ starts (redirections included, and with FreeRDP 3.27 or later, FreeRDP's own ret
   is checked as a folder of its own);
 - each link on the way, and each folder on the way to what it points to.
 
-A missing folder is fine once what exists of the way to it is: otherwise another
-account could create it just after the check. Problems with the system configuration
-folder itself (`/etc`, `C:\ProgramData`) or those above it only count once the folder
-exists: who may create folders there is the platform's, as the table shows.
+A missing folder is fine once what exists of the way to it is, and the folder it would
+be in lets no other account create things: otherwise another account could create it
+just after the check. Problems with the system configuration folder itself (`/etc`,
+`C:\ProgramData`) or those above it only count once the folder exists: who may create
+folders there is the platform's, as the table shows.
 
 | Package | The folder | Who can change it |
 |---|---|---|
@@ -118,8 +119,10 @@ another folder, Transom checks FreeRDP's own folders instead.)
 - On Windows, they must belong to Administrators, SYSTEM, TrustedInstaller or you, and
   no other account may be allowed to change them (or, for the folders above, to replace
   what is in them). Every account can create folders in `C:\ProgramData`, and one an
-  administrator makes there lets every account add files to it, so Transom refuses
-  both. Installing Transom for all users creates `C:\ProgramData\Transom` and its
+  administrator makes there lets every account add files and folders to it, and to
+  those made in it. So Transom refuses another account's `Transom` folder there, and an
+  administrator's unless the `FreeRDP` folder in it exists and is locked down too.
+  Installing Transom for all users creates `C:\ProgramData\Transom` and its
   `FreeRDP` and `WinPR` folders, owned by Administrators and changeable only by them
   and SYSTEM; if they already exist, it resets their owner and permissions, but not
   those of what is in them, which Transom still refuses if another account put it
@@ -136,6 +139,9 @@ another folder, Transom checks FreeRDP's own folders instead.)
 - Between the check and FreeRDP reading the files there is a moment in which a folder
   another account can create (on Windows without an install for all users, or on a Mac
   with another account's Homebrew) could appear and be read.
+- On FreeRDP's own retries, the check comes as FreeRDP starts to contact the server and
+  can't stop that: a refused retry may still connect and send its first request (which
+  names the user), but stops before TLS, so before FreeRDP reads anything there.
 
 ## Devices
 

@@ -1062,6 +1062,8 @@ unsafe extern "C" fn on_state_change(ctx: *mut c_void, e: *const StateChangedArg
         };
         // Each attempt enters NEGO just before it contacts the server, FreeRDP's own
         // retry after a failed connect included, which skips PreConnect (sysconfig).
+        // The abort can't undo the step: FreeRDP may still connect and send its first
+        // request, but stops before TLS.
         if (*e).new_state == ffi::CONNECTION_STATE_NEGO
             && let Err(why) = crate::sysconfig::check()
         {

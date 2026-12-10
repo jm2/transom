@@ -20,11 +20,12 @@
 //!
 //! Each folder is walked as the system resolves its path, from the top: every folder
 //! on the way, every link, and the way to what that points to, then each entry in the
-//! folder the same way. A missing folder is fine once what exists of the way to it is:
-//! otherwise another account could create it just after the check. The system
-//! configuration folder itself (`/etc`, `C:\ProgramData`) and those above it count
-//! only if the folder exists: whether other accounts may create folders there, as
-//! every account may in `C:\ProgramData`, is the platform's (docs/security.md).
+//! folder the same way. A missing folder is fine once what exists of the way to it is,
+//! and the folder it would be in lets no other account create things: otherwise
+//! another account could create it just after the check. The system configuration
+//! folder itself (`/etc`, `C:\ProgramData`) and those above it count only if the
+//! folder exists: whether other accounts may create folders there, as every account
+//! may in `C:\ProgramData`, is the platform's (docs/security.md).
 //!
 //! WinPR also reads `KeyboardMapping.json` from a data folder compiled in (MSYS2's:
 //! `\clang64\share\WinPR`, on the current drive), but only through
@@ -110,7 +111,6 @@ type Inspect<'a> = &'a dyn Fn(&Path) -> io::Result<Option<Inspected>>;
 /// Check FreeRDP's and WinPR's system configuration folders. The error says which
 /// path is wrong, what is wrong with it, and how to fix it.
 pub(crate) fn check() -> Result<(), String> {
-    use_own_folders();
     let (base, dirs) = folders()?;
     let me = platform::Me::current();
     let inspect = |path: &Path| platform::inspect(path, &me);
@@ -148,26 +148,33 @@ fn use_own_folders() {
     });
 }
 
-/// The system configuration folder (`/etc`, `C:\ProgramData`), if WinPR knows it, and
-/// the folders FreeRDP and WinPR read, as they report them.
+/// The system configuration folder (`/etc`, `C:\ProgramData`), if WinPR knows it.
+fn system_base() -> Option<PathBuf> {
+    // SAFETY: GetKnownPath takes a path ID and returns a NUL-terminated string allocated
+    // with malloc, or null, which `owned_path` frees. It doesn't read the application
+    // details `use_own_folders` sets.
+    unsafe { owned_path(ffi::GetKnownPath(SYSTEM_CONFIG_HOME)) }
+}
+
+/// The system configuration folder ([`system_base`]) and the folders FreeRDP and WinPR
+/// read, as they report them, once they are Transom's ([`use_own_folders`]).
 fn folders() -> Result<(Option<PathBuf>, Vec<PathBuf>), String> {
-    // SAFETY: GetKnownPath takes a path ID, the other two a NUL-terminated file name
-    // ("": the folder itself); each returns a NUL-terminated string allocated with
-    // malloc, or null, which `owned_path` frees.
-    let (base, found) = unsafe {
-        (
-            owned_path(ffi::GetKnownPath(SYSTEM_CONFIG_HOME)),
-            [
-                (
-                    "FreeRDP",
-                    owned_path(ffi::freerdp_GetConfigFilePath(TRUE, c"".as_ptr())),
-                ),
-                (
-                    "WinPR",
-                    owned_path(ffi::winpr_GetConfigFilePath(TRUE, c"".as_ptr())),
-                ),
-            ],
-        )
+    use_own_folders();
+    let base = system_base();
+    // SAFETY: both take a NUL-terminated file name ("": the folder itself) and return a
+    // NUL-terminated string allocated with malloc, or null, which `owned_path` frees.
+    // They read the application details, which `use_own_folders` has set by now.
+    let found = unsafe {
+        [
+            (
+                "FreeRDP",
+                owned_path(ffi::freerdp_GetConfigFilePath(TRUE, c"".as_ptr())),
+            ),
+            (
+                "WinPR",
+                owned_path(ffi::winpr_GetConfigFilePath(TRUE, c"".as_ptr())),
+            ),
+        ]
     };
     if base.is_none() {
         tracing::warn!("WinPR doesn't know the system configuration folder: checking above it");
@@ -257,12 +264,13 @@ enum Step {
     Up,
 }
 
-/// Walk `path` as the system resolves it, from `at` (a folder already checked, or
-/// nothing when `path` starts at the top), checking each part: each folder on the way,
-/// each link and from there what it points to, and where the path ends. Returns where
-/// it ends, or `None` if a part doesn't exist (those before it were checked). A
-/// problem with one of the first `lenient` parts of `path`, or on the way through a
-/// link among them, only counts if all of the path exists.
+/// Walk `path` as the system resolves it, from `at` (a folder already checked as where
+/// a walk ends, or nothing when `path` starts at the top), checking each part: each
+/// folder on the way, each link and from there what it points to, and where the path
+/// ends. Returns where it ends, or `None` if a part doesn't exist and no other account
+/// could create it (those before it were checked). A problem with one of the first
+/// `lenient` parts of `path`, or on the way through a link among them, only counts if
+/// all of the path exists; nor does it matter who may create things in them.
 fn walk(
     at: &Path,
     path: &Path,
@@ -275,20 +283,31 @@ fn walk(
     let mut links = 0;
     // Whether `at` was checked as where the walk ends rather than as a folder on it.
     let mut end_checked = false;
+    // What is wrong with `at` as configuration, if known (a folder to create in), and
+    // whether it is lenient.
+    let mut at_problem = (!at.as_os_str().is_empty()).then_some(None);
+    let mut at_lenient = false;
     while let Some((step, lenient)) = todo.pop() {
         let part = match step {
             Step::Up => {
                 at.pop();
+                at_problem = None;
+                at_lenient = lenient;
                 end_checked = false;
                 continue;
             }
-            Step::Top(top) => top,
+            Step::Top(top) => {
+                // Nothing holds the top, so nothing to create it in.
+                at = PathBuf::new();
+                at_problem = None;
+                top
+            }
             Step::Name(name) => at.join(name),
         };
         let found = match inspect(&part) {
             Ok(Some(found)) => found,
-            Ok(None) => return Ok(None),
-            Err(e) if missing(&e) => return Ok(None),
+            Ok(None) => return missing_in(&at, at_problem, at_lenient, inspect),
+            Err(e) if missing(&e) => return missing_in(&at, at_problem, at_lenient, inspect),
             // Taken as a plain folder: if all of the path exists, this is refused.
             Err(e) if lenient => {
                 later.get_or_insert(unreadable(&part, &e));
@@ -298,7 +317,7 @@ fn walk(
         };
         let end = todo.is_empty();
         let problem = if end || found.link.is_some() {
-            found.problem
+            found.problem.clone()
         } else {
             found.above
         };
@@ -327,6 +346,8 @@ fn walk(
             }
             None => {
                 at = part;
+                at_problem = Some(found.problem);
+                at_lenient = lenient;
                 end_checked = end;
             }
         }
@@ -338,6 +359,32 @@ fn walk(
         }
     }
     later.map_or(Ok(Some(at)), Err)
+}
+
+/// A part doesn't exist in folder `at`: fine, unless another account could create it
+/// there (`problem`: what is wrong with `at` as configuration, if known). A lenient
+/// folder is let off, as the system configuration folder is: every account may create
+/// folders in `C:\ProgramData`.
+fn missing_in(
+    at: &Path,
+    problem: Option<Option<Problem>>,
+    lenient: bool,
+    inspect: Inspect,
+) -> Result<Option<PathBuf>, Finding> {
+    if lenient || at.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let problem = match problem {
+        Some(problem) => problem,
+        None => look(at, inspect)?.and_then(|found| found.problem),
+    };
+    match problem {
+        Some(problem) => Err(Finding {
+            path: at.to_owned(),
+            problem,
+        }),
+        None => Ok(None),
+    }
 }
 
 /// `path` as the steps of a walk, the last first (a stack), each with `lenient(i)` for
@@ -1090,7 +1137,6 @@ mod tests {
 
     #[test]
     fn freerdp_and_winpr_use_transoms_folders() {
-        use_own_folders();
         let (base, dirs) = folders().unwrap();
         let base = base.expect("the system configuration folder");
         #[cfg(transom_app_details)]
@@ -1114,8 +1160,8 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_system_folders_here_pass() {
-        let (base, _) = folders().unwrap();
-        let base = base.expect("the system configuration folder");
+        // Not through `folders`, which sets FreeRDP's application details.
+        let base = system_base().expect("the system configuration folder");
         let me = platform::Me::current();
         for part in base.ancestors().filter(|p| !p.as_os_str().is_empty()) {
             let found = platform::inspect(part, &me).unwrap();
@@ -1244,12 +1290,40 @@ mod tests {
             fs.refused_at("etc/Transom/FreeRDP", fs.depth("etc")),
             fs.path("etc")
         );
-        // As in C:\ProgramData: creating a folder in a folder on the way is fine.
+        // As in C:\ProgramData: creating a folder in a folder on the way is fine once
+        // what is in it exists.
         let fs = Fake::new()
             .creatable("ProgramData")
             .folder("ProgramData/Transom");
         assert_eq!(fs.walk("ProgramData/Transom/FreeRDP", 0), Ok(None));
         assert_eq!(fs.refused_at("ProgramData", 0), fs.path("ProgramData"));
+        // Where something is missing, only in the system configuration folder.
+        let base = fs.depth("ProgramData");
+        let fs = Fake::new().creatable("ProgramData");
+        assert_eq!(fs.walk("ProgramData/Transom/FreeRDP", base), Ok(None));
+        assert_eq!(
+            fs.refused_at("ProgramData/Transom/FreeRDP", 0),
+            fs.path("ProgramData")
+        );
+        // Nor where a link points to a drive that doesn't exist.
+        #[cfg(windows)]
+        {
+            let fs = Fake::new()
+                .creatable("etc")
+                .link("etc/Transom", r"Z:\Transom", None);
+            assert_eq!(fs.walk("etc/Transom/FreeRDP", 0), Ok(None));
+        }
+        // A Transom folder an administrator made there, which lets every account add.
+        let fs = fs.creatable("ProgramData/Transom");
+        assert_eq!(
+            fs.refused_at("ProgramData/Transom/FreeRDP", base),
+            fs.path("ProgramData/Transom")
+        );
+        let fs = fs.folder("ProgramData/Transom/FreeRDP");
+        assert_eq!(
+            fs.walk("ProgramData/Transom/FreeRDP", base),
+            Ok(Some(fs.path("ProgramData/Transom/FreeRDP")))
+        );
     }
 
     #[test]
@@ -1512,11 +1586,14 @@ mod tests {
             let dir = s.0.join("FreeRDP");
             let me = platform::Me::current();
             let inspect = |path: &Path| platform::inspect(path, &me);
-            let refused = (tmp, Problem::Writable("its group and every user".into()));
+            let refused_at_tmp = |result| {
+                let (path, problem) = problem_at(result);
+                path == tmp && matches!(problem, Problem::Writable(_))
+            };
             // Before it exists too: anyone could create it.
-            assert_eq!(problem_at(check_folder(&dir, None, &inspect)), refused);
+            assert!(refused_at_tmp(check_folder(&dir, None, &inspect)));
             mkdir(&dir, 0o755);
-            assert_eq!(problem_at(check_folder(&dir, None, &inspect)), refused);
+            assert!(refused_at_tmp(check_folder(&dir, None, &inspect)));
         }
     }
 
@@ -1643,6 +1720,23 @@ mod tests {
             assert_eq!(problem_at(check(&dir, &s)), refused);
             std::fs::create_dir(&dir).unwrap();
             assert_eq!(problem_at(check(&dir, &s)), refused);
+        }
+
+        #[test]
+        fn folder_users_can_add_to_is_refused_until_what_is_in_it_exists() {
+            let s = Scratch::new();
+            let transom = s.0.join("Transom");
+            std::fs::create_dir(&transom).unwrap();
+            // Create folders in it, as an administrator's folder in ProgramData lets
+            // every account (not inherited: the folder made in it is locked).
+            icacls(&transom, &["/grant", "*S-1-5-32-545:(AD)"]);
+            let dir = transom.join("FreeRDP");
+            assert_eq!(
+                problem_at(check(&dir, &s)),
+                (transom.clone(), Problem::Writable("Users".into()))
+            );
+            std::fs::create_dir(&dir).unwrap();
+            assert_eq!(check(&dir, &s), Ok(()));
         }
 
         #[test]
