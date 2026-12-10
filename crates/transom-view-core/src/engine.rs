@@ -207,14 +207,17 @@ impl FrameData {
 pub struct FrameAllocError(pub Size);
 
 /// Stride and zeroed pixels for a BGRX frame of `size`, allocated fallibly.
+///
+/// The memory is allocated zeroed (`vec![0; n]`, calloc: fresh pages from the system,
+/// not written), so a frame commits memory only where something is drawn, not all of
+/// it when a server picks a large desktop. A probe allocation first makes a size that
+/// can't be had an error rather than an abort.
 fn zeroed_pixels(size: Size) -> Result<(usize, Vec<u8>), FrameAllocError> {
     let err = || FrameAllocError(size);
     let stride = (size.width as usize).checked_mul(4).ok_or_else(err)?;
     let len = stride.checked_mul(size.height as usize).ok_or_else(err)?;
-    let mut pixels = Vec::new();
-    pixels.try_reserve_exact(len).map_err(|_| err())?;
-    pixels.resize(len, 0);
-    Ok((stride, pixels))
+    Vec::<u8>::new().try_reserve_exact(len).map_err(|_| err())?;
+    Ok((stride, vec![0; len]))
 }
 
 /// Shared handle to the framebuffer.
@@ -808,6 +811,37 @@ mod tests {
         f.try_resize(Size::new(2, 2)).unwrap();
         assert_eq!((f.stride, f.pixels.len(), f.generation), (8, 16, 1));
         assert!(f.pixels.iter().all(|&b| b == 0));
+    }
+
+    /// Finding: a server could pick a 16384×16384 desktop, and the engine wrote over all
+    /// 1 GiB of its copy at connect. The largest desktop allowed now is half that, and
+    /// its frame is allocated zeroed: memory is committed only where it's drawn.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_largest_frame_a_server_may_pick_is_not_written_at_allocation() {
+        use crate::geometry::{MAX_REMOTE_DESKTOP_PIXELS, remote_desktop_size_ok};
+        fn rss_kib() -> u64 {
+            std::fs::read_to_string("/proc/self/status")
+                .unwrap()
+                .lines()
+                .find_map(|l| l.strip_prefix("VmRSS:"))
+                .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+                .unwrap()
+        }
+        let size = Size::new(16384, 8192);
+        assert!(remote_desktop_size_ok(size));
+        assert_eq!(
+            u64::from(size.width) * u64::from(size.height),
+            MAX_REMOTE_DESKTOP_PIXELS
+        );
+        let before = rss_kib();
+        let f = FrameData::try_new(size).unwrap();
+        let grown = rss_kib().saturating_sub(before);
+        assert_eq!(f.pixels.len(), 512 << 20);
+        assert_eq!((f.pixels[0], f.pixels[f.pixels.len() - 1]), (0, 0));
+        // Other tests run alongside: allow them some, far below the 512 MiB a written
+        // frame would take.
+        assert!(grown < 128 << 10, "resident memory grew by {grown} KiB");
     }
 
     #[test]

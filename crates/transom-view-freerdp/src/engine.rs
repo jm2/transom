@@ -1634,7 +1634,9 @@ unsafe fn primary_hwnd(gdi: *mut ffi::rdpGdi) -> *mut ffi::GDI_WND {
 
 /// Paint FreeRDP's primary buffer black. GDI starts it, and every resized one, white
 /// (0xFF), and the server paints over it only after a round trip: copied as is, the
-/// session would flash white on connecting and on every resize.
+/// session would flash white on connecting and on every resize. (GDI has written
+/// every page already, so this commits no memory of its own; the engine's copy is
+/// allocated zeroed, and not written here.)
 ///
 /// # Safety
 /// `gdi` must be valid.

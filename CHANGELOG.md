@@ -62,6 +62,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   among them, in 3.15 to 3.32, a use-after-free when the server resizes the desktop
   while the screen is being painted. The packages already required 3.33.1; this covers
   builds from source and a library replaced after installation.
+- A server can no longer make Transom commit about 2 GiB of memory as it connects by
+  choosing a huge desktop: the largest accepted is now 134 million pixels (512 MiB per
+  copy of the screen), which still covers a 3×3 wall of 4K monitors or three 8K ones
+  side by side, and Transom's own copy takes memory only as it's drawn.
 - Connections require TLS 1.2 or later and OpenSSL security level 2, set explicitly
   rather than left to FreeRDP's defaults.
 - Linux and macOS: Transom turns off core dumps, which would hold the session's
