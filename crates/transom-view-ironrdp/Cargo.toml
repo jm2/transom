@@ -33,6 +33,8 @@ tracing.workspace = true
 transom-view-core.workspace = true
 # x509-cert: the certificate's subject, issuer and public key (CredSSP binds to it).
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+# zeroize: wipes the secrets this crate owns (a redirection's password cookie).
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }

@@ -29,6 +29,8 @@ use transom_view_core::clipboard::{
 };
 use transom_view_core::engine::EngineEvent;
 
+use crate::limits::Dropped;
+
 /// The `cliprdr` static channel.
 #[derive(Default)]
 pub(crate) struct Clipboard {
@@ -301,6 +303,28 @@ impl Clipboard {
             _ => vec![message(ClipboardPdu::FileContentsResponse(
                 FileContentsResponse::new_error(r.stream_id),
             ))],
+        }
+    }
+
+    /// The engine dropped an answer too large to buffer (`limits`): fail the request.
+    pub(crate) fn dropped(&mut self, what: Dropped) {
+        match what {
+            Dropped::FormatData => {
+                if let Some(format) = self.pending.pop_front() {
+                    tracing::debug!(?format, "remote clipboard data too large; dropped");
+                    self.events
+                        .push(EngineEvent::ClipboardRemoteData { format, data: None });
+                }
+            }
+            Dropped::FileContents(stream_id) => {
+                if self.file_pending.remove(&stream_id).is_some() {
+                    tracing::debug!(stream = stream_id, "file contents too large; dropped");
+                    self.events.push(EngineEvent::ClipboardFileData {
+                        stream_id,
+                        data: None,
+                    });
+                }
+            }
         }
     }
 

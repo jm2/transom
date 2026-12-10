@@ -3635,6 +3635,7 @@ dependencies = [
  "tracing-subscriber",
  "transom-view-core",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]

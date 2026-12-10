@@ -3,15 +3,17 @@
 //!
 //! Spike scope (issue #20, step 1): connect with TLS or NLA, frames with damage
 //! (graphics pipeline without H.264, and legacy bitmaps), the pointer, Display Control
-//! layout with scale factors, keyboard and mouse input. Not yet: server redirection,
-//! clipboard, audio, devices, RD Gateway, Kerberos.
+//! layout with scale factors, keyboard and mouse input, clipboard, server redirection.
+//! Not yet: audio, devices, RD Gateway, Kerberos.
 
 use std::cell::RefCell;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use ironrdp_connector::connection_activation::ConnectionActivationFactory;
 use ironrdp_connector::{ClientConnector, ConnectionResult, ConnectorErrorKind, Credentials};
 use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
@@ -44,10 +46,14 @@ use transom_view_core::engine::{
 };
 use transom_view_core::geometry::{DesktopRequest, Size, remote_desktop_size_ok};
 use transom_view_core::monitors::RemoteMonitor;
+use transom_view_core::rdpfile::valid_host;
 use transom_view_core::text::for_display;
 use transom_view_core::trust::{self, CertInfo};
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::cliprdr::Clipboard;
+use crate::limits::{self, FrameGuard, Verdict};
+use crate::signin::{self, Account, Step};
 use crate::{input, tls};
 
 /// Connecting (TCP, then TLS) gives up after this long.
@@ -75,6 +81,10 @@ impl IronRdpEngine {
 
 impl RdpEngine for IronRdpEngine {
     fn connect(&self, config: SessionConfig, sink: EventSink) -> Result<EngineHandle, EngineError> {
+        // Host names come from files and links (as for the FreeRDP engine).
+        if !valid_host(&config.host) {
+            return Err(EngineError::Config("invalid host name".into()));
+        }
         if config.security == SecurityMode::Rdp {
             return Err(EngineError::Config(
                 "the IronRDP engine doesn't support legacy RDP security".into(),
@@ -111,9 +121,26 @@ impl RdpEngine for IronRdpEngine {
                     signal: thread_signal,
                     clip_local: RefCell::default(),
                 };
-                // `run` sends `Disconnected` itself.
-                let reason = runtime.block_on(session.run());
+                // A panic (a bug here or in IronRDP, which a server may be able to
+                // trigger) ends the session like any other error, rather than leaving
+                // the view waiting for a `Disconnected` that never comes.
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    runtime.block_on(session.connect_and_serve())
+                }));
+                let reason = match outcome {
+                    Ok(Ok(reason) | Err(reason)) => reason,
+                    Err(panic) => {
+                        tracing::error!(panic = panic_message(&*panic), "IronRDP engine panicked");
+                        DisconnectReason::Protocol(
+                            "the IronRDP engine stopped on an internal error".into(),
+                        )
+                    }
+                };
+                // Don't wait for a prompt the UI never answered (its reply is waited
+                // for on a blocking thread).
+                runtime.shutdown_background();
                 tracing::info!(%reason, "IronRDP session ended");
+                session.emit(EngineEvent::Disconnected(reason));
             })
             .map_err(|e| EngineError::Init(e.to_string()))?;
         Ok(EngineHandle::new(tx, signal, finished))
@@ -181,7 +208,7 @@ enum End {
 }
 
 /// Where a connection goes: the server the user chose, or a redirection's target.
-#[derive(Debug, Clone, Default)]
+#[derive(Default)]
 struct Hop {
     host: String,
     port: u16,
@@ -189,10 +216,37 @@ struct Hop {
     load_balance_info: Option<String>,
     /// The session to reconnect to (Client Cluster Data).
     session_id: Option<u32>,
-    /// Sent in place of the password.
-    password_cookie: Option<Vec<u8>>,
+    /// Sent in place of the password (a secret: zeroed when the hop is done).
+    password_cookie: Option<Zeroizing<Vec<u8>>>,
+    /// The account the redirection to this hop named (`LB_USERNAME`, `LB_DOMAIN`).
     username: Option<String>,
     domain: Option<String>,
+}
+
+// Not derived: the cookie stands in for the password.
+impl std::fmt::Debug for Hop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hop")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("session_id", &self.session_id)
+            .field(
+                "password_cookie",
+                &self.password_cookie.as_ref().map(|c| c.len()),
+            )
+            .field("username", &self.username)
+            .field("domain", &self.domain)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the connection knows for signing in, carried from one hop to the next.
+#[derive(Debug, Default)]
+struct SignIn {
+    /// The saved password, or the last credentials the user entered.
+    known: Option<UiCredentials>,
+    /// The account the next sign-in starts from.
+    account: Account,
 }
 
 impl Hop {
@@ -220,8 +274,17 @@ impl Hop {
                         .as_ref()
                         .and_then(|a| a.first().cloned())
                 })
-                .filter(|h| !h.trim().is_empty())
+                .map(|h| h.trim().to_owned())
+                .filter(|h| !h.is_empty())
         };
+        // The server chose this name: only a computer name or an IP address, as for
+        // the FreeRDP engine (`valid_host`).
+        if host.as_deref().is_some_and(|h| !valid_host(h)) {
+            tracing::warn!("refusing a redirection to an invalid host name");
+            return Err(DisconnectReason::Protocol(
+                "the server redirected the connection to an invalid host name".into(),
+            ));
+        }
         let load_balance_info = match &pdu.load_balance_info {
             Some(lb) => {
                 let token = lb.strip_suffix(b"\r\n").unwrap_or(lb);
@@ -232,13 +295,14 @@ impl Hop {
             None => None,
         };
         Ok(Self {
-            host: host.map_or_else(|| self.host.clone(), |h| h.trim().to_owned()),
+            host: host.unwrap_or_else(|| self.host.clone()),
             port: self.port,
             load_balance_info,
             session_id: Some(pdu.session_id),
-            password_cookie: pdu.password.clone(),
-            username: pdu.username.clone().or_else(|| self.username.clone()),
-            domain: pdu.domain.clone().or_else(|| self.domain.clone()),
+            password_cookie: pdu.password.clone().map(Zeroizing::new),
+            // Only this redirection's: the account it names is for its target.
+            username: pdu.username.clone().filter(|u| !u.is_empty()),
+            domain: pdu.domain.clone().filter(|d| !d.is_empty()),
         })
     }
 }
@@ -246,12 +310,6 @@ impl Hop {
 impl Session {
     fn emit(&self, ev: EngineEvent) {
         (self.sink)(ev);
-    }
-
-    async fn run(self) -> DisconnectReason {
-        let reason = self.connect_and_serve().await.unwrap_or_else(|r| r);
-        self.emit(EngineEvent::Disconnected(reason.clone()));
-        reason
     }
 
     /// Run `fut` unless the UI aborts first (`None`).
@@ -278,18 +336,40 @@ impl Session {
             port: self.cfg.port,
             ..Hop::default()
         };
-        // Asked for once, on the first connection that needs them, then reused.
-        let mut creds = None;
+        // Decided again for each hop (`signin`).
+        let mut signin = SignIn {
+            known: self.cfg.password.as_ref().map(|p| UiCredentials {
+                username: self.cfg.username.clone().unwrap_or_default(),
+                domain: self.cfg.domain.clone(),
+                password: p.clone(),
+            }),
+            account: Account {
+                username: self.cfg.username.clone().filter(|u| !u.is_empty()),
+                domain: self.cfg.domain.clone().filter(|d| !d.is_empty()),
+            },
+        };
         for redirections in 0.. {
-            match self.connect_once(&hop, &mut creds).await? {
+            match self.connect_once(&hop, &mut signin).await? {
                 End::Reason(r) => return Ok(r),
                 End::Redirect(_) if redirections == MAX_REDIRECTIONS => {
                     return Err(DisconnectReason::Protocol(format!(
                         "the server redirected the connection more than {MAX_REDIRECTIONS} times"
                     )));
                 }
-                End::Redirect(pdu) => {
-                    hop = hop.follow(&pdu)?;
+                End::Redirect(mut pdu) => {
+                    let next = hop.follow(&pdu);
+                    // The PDU's password (cookie) is ours to wipe; the hop has a copy.
+                    if let Some(p) = pdu.password.as_mut() {
+                        p.zeroize();
+                    }
+                    hop = next?;
+                    // As FreeRDP's settings: a named account replaces the session's.
+                    if let Some(u) = &hop.username {
+                        signin.account.username = Some(u.clone());
+                    }
+                    if let Some(d) = &hop.domain {
+                        signin.account.domain = Some(d.clone());
+                    }
                     tracing::info!(target = %hop.host, session = ?hop.session_id, "server redirection");
                     self.emit(EngineEvent::Redirecting {
                         target: for_display(&format!("{}:{}", hop.host, hop.port)),
@@ -300,11 +380,7 @@ impl Session {
         unreachable!("the loop returns")
     }
 
-    async fn connect_once(
-        &self,
-        hop: &Hop,
-        creds: &mut Option<Option<UiCredentials>>,
-    ) -> Result<End, DisconnectReason> {
+    async fn connect_once(&self, hop: &Hop, signin: &mut SignIn) -> Result<End, DisconnectReason> {
         let local = || DisconnectReason::Local;
         let host = hop.host.clone();
         let port = hop.port;
@@ -323,7 +399,8 @@ impl Session {
             .local_addr()
             .map_err(|e| DisconnectReason::Network(e.to_string()))?;
 
-        let mut connector = ClientConnector::new(self.connector_config(), client_addr)
+        let username = signin.account.username.clone().unwrap_or_default();
+        let mut connector = ClientConnector::new(self.connector_config(&username), client_addr)
             .with_static_channel(
                 DrdynvcClient::new()
                     .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
@@ -338,7 +415,7 @@ impl Session {
             connector = connector.with_load_balance_info(lb.clone());
         }
         if let Some(cookie) = &hop.password_cookie {
-            connector = connector.with_redirection_password_cookie(cookie.clone());
+            connector = connector.with_redirection_password_cookie(cookie.to_vec());
         }
 
         let mut framed = TokioFramed::new(tcp);
@@ -355,7 +432,14 @@ impl Session {
         };
         let nla = selected.intersects(SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX);
 
-        let tcp = framed.into_inner_no_leftover();
+        // Nothing may follow the X.224 Connection Confirm before the TLS handshake.
+        // (IronRDP's `into_inner_no_leftover` would only `debug_assert` this.)
+        let (tcp, leftover) = framed.into_inner();
+        if !leftover.is_empty() {
+            return Err(DisconnectReason::Protocol(
+                "the server sent unexpected data before the TLS handshake".into(),
+            ));
+        }
         let (tls_stream, cert) = self
             .abortable(tokio::time::timeout(
                 CONNECT_TIMEOUT,
@@ -368,29 +452,48 @@ impl Session {
         self.decide_certificate(&host, port, &cert).await?;
         let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
 
-        // Credentials only now, after the certificate is settled: with NLA they go
-        // into CredSSP, otherwise into the Client Info PDU inside TLS.
-        if creds.is_none() {
-            *creds = Some(self.credentials(&host, nla).await?);
-        }
-        let mut creds = creds.clone().flatten();
-        if let Some(c) = &mut creds {
-            // A redirection can name the account on the target.
-            if let Some(u) = &hop.username {
-                c.username.clone_from(u);
+        // Credentials only now, after the certificate is settled, and for this hop:
+        // with NLA they go into CredSSP, otherwise into the Client Info PDU inside TLS.
+        let server = signin::Server {
+            nla,
+            cookie: hop.password_cookie.is_some(),
+            named_username: hop.username.is_some(),
+            named_domain: hop.domain.is_some(),
+        };
+        let step = signin::step(
+            signin.known.as_ref(),
+            &signin.account,
+            self.cfg.security,
+            server,
+        );
+        let (username, domain, password) = match step {
+            Step::Send(c) => {
+                signin.account.remember(&c);
+                (c.username, c.domain, Some(c.password))
             }
-            if hop.domain.is_some() {
-                c.domain.clone_from(&hop.domain);
+            Step::Cookie { username, domain } => (username, domain, None),
+            Step::Ask { unprotected } => {
+                let c = self.ask(&host, &signin.account, unprotected).await?;
+                signin.account.remember(&c);
+                // What the user entered is what later servers get (over NLA).
+                signin.known = Some(c.clone());
+                (c.username, c.domain, Some(c.password))
             }
-        }
-        if let Some(c) = &creds {
-            connector.config.credentials = Credentials::UsernamePassword {
-                username: c.username.clone(),
-                password: c.password.expose_secret().to_owned(),
-            };
-            connector.config.domain = c.domain.clone();
-            connector.config.autologon = !nla;
-        }
+        };
+        // The hand-over: IronRDP's connector takes a plain `String`, and copies it
+        // (CredSSP, the Client Info PDU); those copies are IronRDP's, and aren't
+        // zeroed (see docs/security.md). The connector is consumed by `connect_finalize`.
+        connector.config.credentials = Credentials::UsernamePassword {
+            username,
+            password: password
+                .as_ref()
+                .map(|p| p.expose_secret().to_owned())
+                .unwrap_or_default(),
+        };
+        drop(password);
+        connector.config.domain = domain;
+        // Without NLA, the server logs on with these (or with the cookie).
+        connector.config.autologon = !nla;
 
         let mut framed: Framed = TokioFramed::new(tls_stream);
         self.emit(EngineEvent::Progress(if nla {
@@ -418,7 +521,9 @@ impl Session {
         self.serve(framed, result).await
     }
 
-    fn connector_config(&self) -> ironrdp_connector::Config {
+    /// IronRDP's configuration, without a password: `username` is for the X.224
+    /// routing cookie, as FreeRDP sends it.
+    fn connector_config(&self, username: &str) -> ironrdp_connector::Config {
         use ironrdp_pdu::gcc;
         use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
         use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
@@ -450,7 +555,7 @@ impl Session {
             enable_standard_rdp_security: false,
             // The X.224 cookie (before TLS) carries the user name, as FreeRDP's does.
             credentials: Credentials::UsernamePassword {
-                username: self.cfg.username.clone().unwrap_or_default(),
+                username: username.to_owned(),
                 password: String::new(),
             },
             domain: self.cfg.domain.clone(),
@@ -520,40 +625,32 @@ impl Session {
         }
     }
 
-    /// The credentials to sign in with. With NLA a password is required, so ask if
-    /// there's none. Without NLA the password would go to whoever answered TLS, so a
-    /// saved one is used only if the profile chose TLS explicitly; otherwise ask, and
-    /// if the user declines, connect to the server's own sign-in screen.
-    async fn credentials(
+    /// Ask the user to sign in to `host` (this hop's server), starting from `account`.
+    /// `unprotected`: the server declined NLA, which the prompt explains. Cancelling
+    /// ends the connection, as in the FreeRDP engine: the prompt's advice, when NLA
+    /// was declined unexpectedly, is to cancel.
+    async fn ask(
         &self,
         host: &str,
-        nla: bool,
-    ) -> Result<Option<UiCredentials>, DisconnectReason> {
-        let saved = self.cfg.password.as_ref().map(|p| UiCredentials {
-            username: self.cfg.username.clone().unwrap_or_default(),
-            domain: self.cfg.domain.clone(),
-            password: p.clone(),
-        });
-        let explicit_tls = self.cfg.security == SecurityMode::Tls;
-        if let Some(c) = saved
-            && (nla || explicit_tls)
-        {
-            return Ok(Some(c));
+        account: &Account,
+        unprotected: bool,
+    ) -> Result<UiCredentials, DisconnectReason> {
+        if unprotected {
+            tracing::warn!("the server doesn't use NLA; asking before sending a password");
         }
         let (tx, rx) = mpsc::sync_channel(1);
         self.emit(EngineEvent::AuthRequired(AuthRequest {
             kind: AuthKind::Server,
             host: host.to_owned(),
-            username: self.cfg.username.clone(),
-            domain: self.cfg.domain.clone(),
-            unprotected: !nla,
+            username: account.username.clone(),
+            domain: account.domain.clone(),
+            unprotected,
             reply: tx,
         }));
-        match self.reply(rx).await.flatten() {
-            Some(c) => Ok(Some(c)),
-            None if nla => Err(DisconnectReason::AuthenticationFailed),
-            None => Ok(None),
-        }
+        self.reply(rx)
+            .await
+            .flatten()
+            .ok_or(DisconnectReason::Local)
     }
 
     async fn serve(
@@ -566,13 +663,24 @@ impl Session {
             height: u32::from(result.desktop_size.height),
         };
         if !remote_desktop_size_ok(size) {
-            return Err(DisconnectReason::Protocol(format!(
-                "the server chose an unusable desktop size, {}×{}",
-                size.width, size.height
-            )));
+            return Err(oversized(size));
         }
         let frame =
             SharedFrame::try_new(size).map_err(|e| DisconnectReason::Protocol(describe(&e)))?;
+        let guard = FrameGuard::new(&result);
+        // IronRDP keeps a copy of the connector's configuration, password included, for
+        // reactivations, which don't use the password: replace it with one without.
+        // (Soft-Sync is only negotiated with multitransport, which isn't offered.)
+        let activation = if result.multitransport_soft_sync() {
+            result.activation_factory
+        } else {
+            drop(result.activation_factory);
+            ConnectionActivationFactory::new(
+                self.connector_config(""),
+                result.io_channel_id,
+                result.user_channel_id,
+            )
+        };
         let stage = ActiveStageBuilder {
             static_channels: result.static_channels,
             user_channel_id: result.user_channel_id,
@@ -594,9 +702,10 @@ impl Session {
             ),
             frame: frame.clone(),
             size,
-            activation: result.activation_factory,
+            activation,
+            guard,
             resize_announced: false,
-            closing: false,
+            closing: None,
         };
         self.emit(EngineEvent::Connected {
             desktop: size,
@@ -605,25 +714,46 @@ impl Session {
         });
 
         loop {
+            // Fixed when the disconnect is requested, however much the server sends.
+            let deadline = active.closing;
             tokio::select! {
                 biased;
                 () = self.signal.abort.notified() => {
-                    self.drain_commands(&mut active).await?;
-                    if !active.closing {
+                    if let Some(end) = self.drain_commands(&mut active).await? {
+                        return Ok(end);
+                    }
+                    if active.closing.is_none() {
                         return Ok(End::Reason(DisconnectReason::Local));
                     }
                 }
-                () = self.signal.wake.notified() => self.drain_commands(&mut active).await?,
+                () = self.signal.wake.notified() => {
+                    if let Some(end) = self.drain_commands(&mut active).await? {
+                        return Ok(end);
+                    }
+                }
                 pdu = active.framed.read_pdu() => {
                     let (action, payload) = match pdu {
                         Ok(p) => p,
-                        Err(_) if active.closing => return Ok(End::Reason(DisconnectReason::Local)),
+                        Err(_) if active.closing.is_some() => {
+                            return Ok(End::Reason(DisconnectReason::Local));
+                        }
                         Err(e) => return Err(DisconnectReason::Network(e.to_string())),
                     };
                     // When the frame arrived: without it, IronRDP answers the server's
                     // bandwidth probes with no measurement, which the server reads as 0 kbps
                     // (Windows then holds back parts of the session while it re-measures).
                     let received_at = active.framed.last_read_at();
+                    // Limits IronRDP doesn't enforce itself (`limits`).
+                    match active.guard.check(action, &payload) {
+                        Ok(Verdict::Pass) => {}
+                        Ok(Verdict::Drop(dropped)) => {
+                            if let Some(d) = dropped {
+                                self.clipboard_dropped(&mut active, d);
+                            }
+                            continue;
+                        }
+                        Err(why) => return Err(DisconnectReason::Protocol(why)),
+                    }
                     let outputs = active
                         .stage
                         .process(&mut active.image, action, &payload, received_at)
@@ -634,7 +764,7 @@ impl Session {
                         return Ok(end);
                     }
                 }
-                () = tokio::time::sleep(SHUTDOWN_GRACE), if active.closing => {
+                () = sleep_until_or_never(deadline) => {
                     return Ok(End::Reason(DisconnectReason::Local));
                 }
             }
@@ -654,7 +784,7 @@ impl Session {
         let mut graphics = false;
         for out in outputs {
             match out {
-                ActiveStageOutput::ResponseFrame(bytes) => a.write(&bytes).await?,
+                ActiveStageOutput::ResponseFrame(bytes) => self.write(a, &bytes).await?,
                 ActiveStageOutput::GraphicsUpdate(r) => {
                     graphics = true;
                     if damage.is_empty() {
@@ -714,10 +844,7 @@ impl Session {
         let resized = size != a.size;
         if resized {
             if !remote_desktop_size_ok(size) {
-                return Err(DisconnectReason::Protocol(format!(
-                    "the server chose an unusable desktop size, {}×{}",
-                    size.width, size.height
-                )));
+                return Err(oversized(size));
             }
             a.frame
                 .lock()
@@ -756,18 +883,24 @@ impl Session {
     }
 
     /// The Deactivation-Reactivation Sequence (a server-side resize without the
-    /// graphics pipeline, or a reconnection to another session).
+    /// graphics pipeline, or a reconnection to another session). The UI can abort it
+    /// while it waits for the server.
     async fn reactivate(&self, a: &mut Active) -> Result<Option<End>, DisconnectReason> {
         use ironrdp_connector::connection_activation::ConnectionActivationState;
         let mut seq = a.activation.create();
         let mut buf = WriteBuf::new();
         loop {
-            let written =
-                ironrdp_tokio::single_sequence_step_read(&mut a.framed, &mut seq, &mut buf)
-                    .await
-                    .map_err(connector_error)?;
+            let written = self
+                .abortable(ironrdp_tokio::single_sequence_step_read(
+                    &mut a.framed,
+                    &mut seq,
+                    &mut buf,
+                ))
+                .await
+                .ok_or(DisconnectReason::Local)?
+                .map_err(connector_error)?;
             if written.size().is_some() {
-                a.write(buf.filled()).await?;
+                self.write(a, buf.filled()).await?;
             }
             match seq.connection_activation_state() {
                 ConnectionActivationState::Finalized {
@@ -791,6 +924,15 @@ impl Session {
                         ));
                     }
                     tracing::debug!(?desktop_size, "reactivated");
+                    // The server chose this size: check it before allocating for it,
+                    // as on the first connection.
+                    let size = Size {
+                        width: u32::from(desktop_size.width),
+                        height: u32::from(desktop_size.height),
+                    };
+                    if !remote_desktop_size_ok(size) {
+                        return Err(oversized(size));
+                    }
                     a.image = DecodedImage::new(
                         PixelFormat::BgrX32,
                         desktop_size.width,
@@ -806,7 +948,8 @@ impl Session {
         }
     }
 
-    async fn drain_commands(&self, a: &mut Active) -> Result<(), DisconnectReason> {
+    /// Act on the UI's commands. `Some` ends the session.
+    async fn drain_commands(&self, a: &mut Active) -> Result<Option<End>, DisconnectReason> {
         while let Ok(cmd) = self.rx.try_recv() {
             match cmd {
                 EngineCommand::Layout(req) => self.send_layout(a, &[single_monitor(req)]).await?,
@@ -814,15 +957,10 @@ impl Session {
                 EngineCommand::Input(ev) => self.send_input(a, &input::to_fastpath(ev)).await?,
                 EngineCommand::CtrlAltDel => self.send_input(a, &input::ctrl_alt_del()).await?,
                 EngineCommand::Disconnect => {
-                    if !a.closing {
-                        a.closing = true;
-                        // Ask the server to end the session; it closes the connection.
-                        if let Ok(outputs) = a.stage.graceful_shutdown() {
-                            for out in outputs {
-                                if let ActiveStageOutput::ResponseFrame(bytes) = out {
-                                    a.write(&bytes).await?;
-                                }
-                            }
+                    if a.closing.is_none() {
+                        a.closing = Some(tokio::time::Instant::now() + SHUTDOWN_GRACE);
+                        if !self.request_shutdown(a).await {
+                            return Ok(Some(End::Reason(DisconnectReason::Local)));
                         }
                     }
                 }
@@ -860,7 +998,27 @@ impl Session {
                 }
             }
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// Ask the server to end the session (it then closes the connection). `false` if
+    /// the request couldn't be sent within the grace period: a server that stopped
+    /// reading doesn't hold the engine thread.
+    async fn request_shutdown(&self, a: &mut Active) -> bool {
+        let Ok(outputs) = a.stage.graceful_shutdown() else {
+            return false;
+        };
+        let deadline = a.closing.unwrap_or_else(tokio::time::Instant::now);
+        for out in outputs {
+            if let ActiveStageOutput::ResponseFrame(bytes) = out {
+                // Not `write`: the UI has already aborted, which is what asked for this.
+                let sent = tokio::time::timeout_at(deadline, a.framed.write_all(&bytes)).await;
+                if !matches!(sent, Ok(Ok(()))) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Run `f` on the clipboard channel and send what it produces. `false` if the
@@ -875,15 +1033,24 @@ impl Session {
         };
         let messages = f(c);
         self.clipboard_events(a);
-        if messages.is_empty() || a.closing {
+        if messages.is_empty() || a.closing.is_some() {
             return Ok(true);
         }
         let bytes = a
             .stage
             .process_svc_processor_messages(SvcProcessorMessages::<Clipboard>::new(messages))
             .map_err(|e| DisconnectReason::Protocol(describe(&e)))?;
-        a.write(&bytes).await?;
+        self.write(a, &bytes).await?;
         Ok(true)
+    }
+
+    /// The frame guard dropped a clipboard message that was too large: fail the
+    /// request it answered.
+    fn clipboard_dropped(&self, a: &mut Active, dropped: limits::Dropped) {
+        if let Some(c) = a.stage.get_svc_processor_mut::<Clipboard>() {
+            c.dropped(dropped);
+        }
+        self.clipboard_events(a);
     }
 
     /// Pass on what the clipboard channel has for the UI.
@@ -905,7 +1072,7 @@ impl Session {
         a: &mut Active,
         events: &[FastPathInputEvent],
     ) -> Result<(), DisconnectReason> {
-        if a.closing || events.is_empty() {
+        if a.closing.is_some() || events.is_empty() {
             return Ok(());
         }
         let outputs = a
@@ -914,7 +1081,7 @@ impl Session {
             .map_err(|e| DisconnectReason::Protocol(describe(&e)))?;
         for out in outputs {
             if let ActiveStageOutput::ResponseFrame(bytes) = out {
-                a.write(&bytes).await?;
+                self.write(a, &bytes).await?;
             }
         }
         Ok(())
@@ -925,7 +1092,7 @@ impl Session {
         a: &mut Active,
         monitors: &[RemoteMonitor],
     ) -> Result<(), DisconnectReason> {
-        if a.closing {
+        if a.closing.is_some() {
             return Ok(());
         }
         let entries: Result<Vec<_>, _> = monitors.iter().map(layout_entry).collect();
@@ -939,13 +1106,22 @@ impl Session {
         let ready = a.stage.display_control_ready();
         tracing::debug!(?monitors, ?ready, "monitor layout");
         match a.stage.encode_monitor_layout(&layout) {
-            Some(Ok(bytes)) => a.write(&bytes).await,
+            Some(Ok(bytes)) => self.write(a, &bytes).await,
             Some(Err(e)) => {
                 tracing::warn!(%e, "monitor layout not encoded");
                 Ok(())
             }
             None => Ok(()), // Display Control isn't ready; the UI resends after ResizeAvailable
         }
+    }
+
+    /// Send `bytes`, unless the UI aborts first: a server that stops reading would
+    /// otherwise hold the engine thread (and the socket) for good.
+    async fn write(&self, a: &mut Active, bytes: &[u8]) -> Result<(), DisconnectReason> {
+        self.abortable(a.framed.write_all(bytes))
+            .await
+            .ok_or(DisconnectReason::Local)?
+            .map_err(|e| DisconnectReason::Network(e.to_string()))
     }
 }
 
@@ -956,19 +1132,36 @@ struct Active {
     image: DecodedImage,
     frame: SharedFrame,
     size: Size,
-    activation: ironrdp_connector::connection_activation::ConnectionActivationFactory,
+    activation: ConnectionActivationFactory,
+    guard: FrameGuard,
     resize_announced: bool,
-    /// A disconnect was requested; waiting for the server to close.
-    closing: bool,
+    /// A disconnect was requested: when to stop waiting for the server to close.
+    closing: Option<tokio::time::Instant>,
 }
 
-impl Active {
-    async fn write(&mut self, bytes: &[u8]) -> Result<(), DisconnectReason> {
-        self.framed
-            .write_all(bytes)
-            .await
-            .map_err(|e| DisconnectReason::Network(e.to_string()))
+/// Sleep until `deadline`, or forever without one.
+async fn sleep_until_or_never(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(d) => tokio::time::sleep_until(d).await,
+        None => std::future::pending().await,
     }
+}
+
+/// The FreeRDP engine's reason for a desktop size it won't allocate.
+fn oversized(size: Size) -> DisconnectReason {
+    DisconnectReason::Protocol(format!(
+        "the server chose a {}×{} desktop, more than Transom supports",
+        size.width, size.height
+    ))
+}
+
+/// What a panic said, for the log.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(no message)")
 }
 
 fn connector_error(e: ironrdp_connector::ConnectorError) -> DisconnectReason {
@@ -1149,6 +1342,128 @@ mod tests {
             .unwrap();
         assert_eq!(next.host, "rds.example.org");
         assert!(next.load_balance_info.is_some());
+    }
+
+    #[test]
+    fn redirection_to_an_invalid_host_is_refused() {
+        // FreeRDP reads these as a Unix socket and an open file descriptor; whatever
+        // the engine does with them, a server mustn't choose them.
+        for bad in ["/run/user/1000/bus", "|3", "host name", "a..b"] {
+            let mut pdu = redirection(ServerRedirectionFlags::TARGET_FQDN);
+            pdu.target_fqdn = Some(bad.into());
+            let err = first_hop().follow(&pdu).unwrap_err();
+            assert!(
+                matches!(&err, DisconnectReason::Protocol(m) if m.contains("invalid host")),
+                "{bad}: {err:?}"
+            );
+        }
+        let mut pdu = redirection(ServerRedirectionFlags::TARGET_NET_ADDRESS);
+        pdu.target_fqdn = None;
+        pdu.target_net_address = Some("[2001:db8::1]".into());
+        assert_eq!(first_hop().follow(&pdu).unwrap().host, "[2001:db8::1]");
+    }
+
+    #[test]
+    fn the_named_account_is_only_for_the_redirections_own_target() {
+        let next = first_hop()
+            .follow(&redirection(ServerRedirectionFlags::TARGET_FQDN))
+            .unwrap();
+        assert_eq!(next.username.as_deref(), Some("alice"));
+        let mut anonymous = redirection(ServerRedirectionFlags::TARGET_FQDN);
+        anonymous.username = None;
+        assert_eq!(next.follow(&anonymous).unwrap().username, None);
+    }
+
+    #[test]
+    fn the_password_cookie_isnt_in_debug_output() {
+        let mut pdu = redirection(ServerRedirectionFlags::TARGET_FQDN);
+        pdu.password = Some(b"secret-cookie".to_vec());
+        let hop = first_hop().follow(&pdu).unwrap();
+        assert!(!format!("{hop:?}").contains("secret"));
+        assert_eq!(
+            hop.password_cookie.as_deref().map(Vec::as_slice),
+            Some(&b"secret-cookie"[..])
+        );
+    }
+
+    #[test]
+    fn an_oversized_desktop_gives_the_freerdp_engines_reason() {
+        let size = Size {
+            width: 65535,
+            height: 65535,
+        };
+        assert!(!remote_desktop_size_ok(size));
+        assert!(matches!(
+            oversized(size),
+            DisconnectReason::Protocol(m)
+                if m == "the server chose a 65535×65535 desktop, more than Transom supports"
+        ));
+    }
+
+    #[test]
+    fn panics_are_described_for_the_log() {
+        let p = catch_unwind(|| panic!("boom {}", 1)).unwrap_err();
+        assert_eq!(panic_message(&*p), "boom 1");
+        let p = catch_unwind(|| std::panic::panic_any(7u8)).unwrap_err();
+        assert_eq!(panic_message(&*p), "(no message)");
+    }
+
+    /// A server that answers the X.224 Connection Request with a Connection Confirm
+    /// and then, in the same write, bytes that don't belong there. IronRDP's
+    /// `into_inner_no_leftover` `debug_assert`s on these; the session must end with
+    /// an error (and a `Disconnected` event) instead.
+    #[test]
+    fn data_after_the_connection_confirm_ends_the_session_cleanly() {
+        use std::io::{Read as _, Write as _};
+
+        use ironrdp_pdu::nego::{ConnectionConfirm, ResponseFlags};
+        use ironrdp_pdu::x224::X224;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut tpkt = [0u8; 4];
+            s.read_exact(&mut tpkt).unwrap();
+            let len = usize::from(u16::from_be_bytes([tpkt[2], tpkt[3]]));
+            let mut request = vec![0; len - 4];
+            s.read_exact(&mut request).unwrap();
+            let mut reply = ironrdp_core::encode_vec(&X224(ConnectionConfirm::Response {
+                flags: ResponseFlags::empty(),
+                protocol: SecurityProtocol::SSL,
+            }))
+            .unwrap();
+            reply.extend_from_slice(b"stray bytes");
+            s.write_all(&reply).unwrap();
+            let _ = s.read(&mut [0; 64]); // until the client closes
+        });
+
+        let profile = transom_view_core::profile::Profile {
+            host: "127.0.0.1".into(),
+            port,
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let handle = IronRdpEngine::new()
+            .connect(
+                profile.session_config(None),
+                Box::new(move |ev| {
+                    let _ = tx.send(ev);
+                }),
+            )
+            .unwrap();
+        let reason = loop {
+            if let EngineEvent::Disconnected(r) = rx.recv_timeout(Duration::from_secs(20)).unwrap()
+            {
+                break r;
+            }
+        };
+        assert!(
+            matches!(&reason, DisconnectReason::Protocol(m) if m.contains("before the TLS handshake")),
+            "{reason:?}"
+        );
+        assert!(handle.shutdown(Duration::from_secs(5)));
+        server.join().unwrap();
     }
 
     #[test]
