@@ -48,8 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clipboard: a server can no longer make Transom hold gigabytes of memory by asking
   for many pieces of a copied file at once (it gets at most four reads at a time), nor
   fill your disk with a paste of its files, whose sizes it declares itself: a paste
-  that wouldn't leave 1 GiB free, or is over 64 GiB, is refused before anything is
-  written. Text, HTML and images copied on this computer are read only up to 64 MiB,
+  that wouldn't leave 1 GiB free, or is over 64 GiB, is refused (if the system can't
+  tell how much space is free, only the 64 GiB limit applies). When the server lists
+  every file's size, that happens before anything is written; a file listed without
+  one is checked when the server gives its size, before that file is written, and if
+  the paste is refused then, the files already written for it are removed. Text,
+  HTML and images copied on this computer are read only up to 64 MiB,
   and an image's size is checked from its header before it is decoded for the remote
   computer, so a small image that declares a huge size can't exhaust memory. Images
   are read as PNG, JPEG, TIFF or BMP files (Windows offers screenshots as BMP, read
