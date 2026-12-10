@@ -25,6 +25,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rather than left to FreeRDP's defaults.
 - Linux and macOS: Transom turns off core dumps, which would hold the session's
   password. Set `TRANSOM_CORE_DUMPS=1` to keep them when debugging a crash.
+- macOS: the app no longer reads OpenSSL's configuration, CA certificates or modules, or
+  GIO's modules, from Homebrew's prefix, where its libraries were built to look (an
+  OpenSSL configuration can load any library). It brings Mozilla's CA certificates and
+  OpenSSL's legacy provider, which NTLM logins need, so both now work on a Mac without
+  Homebrew; CI checks the app with Homebrew moved aside. A library's leftover search
+  path into Homebrew is removed too.
+- Windows: the packages bring Mozilla's CA certificates, so a server certificate from a
+  public CA verifies (before, none did, and every one went to the trust prompt), and
+  OpenSSL's legacy provider (RC4, for RDP licensing).
+- Releases: the release workflow runs on the release tag and refuses a tag that isn't
+  annotated or whose commit isn't on `main`, so each package's build provenance names
+  the tag and its commit (verify with `gh attestation verify … --source-ref
+  refs/tags/vX.Y.Z --source-digest <commit>`; SECURITY.md); it verifies every
+  attestation before publishing, and publishes exactly the expected files, checked
+  against `SHA256SUMS.txt`.
+- Build containers for CI and releases are pinned by digest, and a daily check opens
+  an issue when a pinned tag moves. Upstream FreeRDP and pcsc-lite tarballs are checked
+  against their projects' OpenPGP keys before a pin moves (`scripts/verify-upstream.sh`).
+- The daily Rust advisory check also covers the latest release's `Cargo.lock`, not only
+  `main`'s. Crates that run code at build time (build scripts, proc-macros) must be on
+  an allow-list, and packaged builds fail if FreeRDP, WinPR or FFmpeg links a bundled
+  library that the daily bundled-library check doesn't watch (48 more are watched now;
+  encoder-only libraries are listed as deliberately not watched).
+- Packages aren't signed yet: SECURITY.md says how to verify a download, and that the
+  Flatpak bundle isn't updated by `flatpak update`. docs/security.md says what the
+  Flatpak sandbox doesn't contain: other X11 windows in an X11 session, and the
+  microphone.
 
 ### Added
 

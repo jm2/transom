@@ -31,8 +31,46 @@ and get fixes from the distribution; they require FreeRDP 3.33.1 or later, as ol
 releases have known security problems a server can exploit (on Debian 13, the .deb
 takes it from trixie-backports).
 
+The macOS and Windows packages also carry Mozilla's CA certificates (as Homebrew and
+MSYS2 ship them), which FreeRDP checks server certificates against, and point OpenSSL at
+them and at the package's own configuration and modules, never at files elsewhere.
+
 The Rust crates Transom builds are checked against the RustSec advisory database on
-every change and daily ([Rust advisories](.github/workflows/advisories.yml)).
+every change and daily, both main's and the latest release's
+([Rust advisories](.github/workflows/advisories.yml)). Crates that run code at build
+time (build scripts, proc-macros) are on an allow-list (`deny.toml`,
+`scripts/build-time-crates.py`). Build containers are pinned by digest, and upstream
+source tarballs are checked against their projects' signing keys before their pins move
+(`scripts/verify-upstream.sh`).
+
+## Verifying a download
+
+Release packages aren't signed yet: no Developer ID or notarisation for macOS (the app is
+signed ad hoc, so macOS asks before its first launch), no Authenticode signature for
+Windows (SmartScreen may warn), no GPG signature for the `.deb`, `.rpm` or Arch packages,
+and no Flatpak repository. What each release has instead is a `SHA256SUMS.txt` over its
+exact assets and GitHub build provenance for each asset, which ties it to the release
+workflow, the release tag and its commit. Check a download against both:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS.txt
+gh attestation verify transom-amd64.deb --repo jm2/transom \
+    --signer-workflow jm2/transom/.github/workflows/release.yml \
+    --source-ref refs/tags/vX.Y.Z \
+    --source-digest "$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" \
+    --deny-self-hosted-runners
+```
+
+(v0.1.3 and earlier were built by a run on `main`: for those, use
+`--source-ref refs/heads/main`.) A `SHA256SUMS.txt` downloaded from the same page only
+proves the download wasn't damaged; the attestation, checked by `gh` against GitHub's
+signing service, is what shows that Transom's release workflow built the file from
+that tag.
+
+The Flatpak is a single-file bundle, not a repository: `flatpak update` updates its
+GNOME runtime but never Transom itself. Install each new release's bundle to update
+(watch the repository's releases to hear of them). The AppImage, the macOS and Windows
+packages and the `.deb`, `.rpm` and Arch files don't update themselves either.
 
 ## Security model
 
