@@ -206,8 +206,10 @@ struct State {
     /// Outstanding remote file requests by stream id.
     file_waiters: HashMap<u32, async_channel::Sender<Option<Vec<u8>>>>,
     next_stream: u32,
-    /// Where remote files are staged for this session (removed on stop).
+    /// Where remote files are staged for this session (removed on stop), each
+    /// download in a directory of its own, numbered.
     staging: Option<PathBuf>,
+    next_download: u32,
     /// The application's view of the system clipboard, and its change count when
     /// GDK last reported a change.
     probe: Option<Probe>,
@@ -821,9 +823,15 @@ impl ClipboardBridge {
                 return Err("the files were copied in an earlier remote session".into());
             }
             let base = s.staging.get_or_insert_with(new_staging_dir).clone();
-            base.join(format!("{}", s.next_stream))
+            s.next_download = s.next_download.wrapping_add(1);
+            base.join(format!("{}", s.next_download))
         };
-        create_private_dir(&root).map_err(|e| format!("couldn't stage the remote files: {e}"))?;
+        // A directory of its own, made here (never one an earlier paste uses), so a
+        // failed download removes only what it wrote.
+        root.parent()
+            .map_or(Ok(()), create_private_dir)
+            .and_then(|()| new_private_dir(&root))
+            .map_err(|e| format!("couldn't stage the remote files: {e}"))?;
         let result = self.download_into(view, files, session, &root).await;
         if result.is_err() {
             let _ = std::fs::remove_dir_all(&root);
@@ -949,6 +957,15 @@ fn new_staging_dir() -> PathBuf {
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(path)
+}
+
+/// A new directory readable by this user only; an error if `path` exists.
+fn new_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(false);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(path)
@@ -1650,6 +1667,23 @@ mod tests {
         assert_eq!(readable_len(100, u64::MAX, u32::MAX), 0);
         assert_eq!(readable_len(0, 0, 4096), 0, "a /proc file offered as empty");
         assert_eq!(readable_len(u64::MAX, 0, u32::MAX), MAX_FILE_CHUNK);
+    }
+
+    #[test]
+    fn a_download_never_stages_into_an_existing_directory() {
+        let base = std::env::temp_dir().join(format!(
+            "transom-staging-test-{}-{}",
+            std::process::id(),
+            glib::monotonic_time()
+        ));
+        create_private_dir(&base).unwrap();
+        let root = base.join("1");
+        new_private_dir(&root).unwrap();
+        // An earlier paste's directory (or anything else by that name) is refused,
+        // so a failed download can't remove it.
+        let again = new_private_dir(&root).unwrap_err();
+        assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
