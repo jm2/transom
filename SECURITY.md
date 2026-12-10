@@ -58,13 +58,14 @@ Windows (SmartScreen may warn), no GPG signature for the `.deb`, `.rpm` or Arch 
 and no Flatpak repository. What each release has instead is a `SHA256SUMS.txt` over its
 exact assets and GitHub build provenance for each asset, which ties it to the release
 workflow, the release tag and its commit. Check a download against both, with the
-[GitHub CLI](https://cli.github.com/) (`gh`). On Linux or macOS, in bash or zsh (on
-macOS, `shasum -a 256` in place of `sha256sum`):
+[GitHub CLI](https://cli.github.com/) (`gh`), setting `f` to the file you downloaded.
+On Linux or macOS, in bash or zsh (on macOS, `shasum -a 256` in place of `sha256sum`):
 
 ```sh
+f=transom-macos-aarch64.dmg
 sha256sum --check --ignore-missing SHA256SUMS.txt
 commit="$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" && [ -n "$commit" ] &&
-gh attestation verify transom-amd64.deb --repo jm2/transom \
+gh attestation verify "$f" --repo jm2/transom \
     --signer-workflow jm2/transom/.github/workflows/release.yml \
     --source-ref refs/tags/vX.Y.Z --source-digest "$commit" \
     --deny-self-hosted-runners
@@ -82,6 +83,7 @@ if ($commit) {
         --signer-workflow jm2/transom/.github/workflows/release.yml `
         --source-ref refs/tags/vX.Y.Z --source-digest $commit `
         --deny-self-hosted-runners
+    if ($LASTEXITCODE -ne 0) { throw "the provenance of $f doesn't verify" }
 } else { throw "couldn't look up the commit of vX.Y.Z" }
 ```
 

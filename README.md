@@ -121,14 +121,15 @@ and `.zip`) are on the [Releases](https://github.com/jm2/transom/releases) page.
 aren't signed yet (no Apple notarisation, Windows Authenticode or package-manager GPG
 key). Each release has a `SHA256SUMS.txt` and GitHub build provenance, which ties each
 file to the release workflow and the release tag's commit. Verify a download with the
-[GitHub CLI](https://cli.github.com/) (`gh`), on Linux or macOS in bash or zsh (on macOS,
-`shasum -a 256` in place of `sha256sum`; for Windows' PowerShell, see
-[SECURITY.md](SECURITY.md#verifying-a-download)):
+[GitHub CLI](https://cli.github.com/) (`gh`), setting `f` to the file you downloaded, on
+Linux or macOS in bash or zsh (on macOS, `shasum -a 256` in place of `sha256sum`; for
+Windows' PowerShell, see [SECURITY.md](SECURITY.md#verifying-a-download)):
 
 ```sh
+f=transom-macos-aarch64.dmg
 sha256sum --check --ignore-missing SHA256SUMS.txt
 commit="$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" && [ -n "$commit" ] &&
-gh attestation verify transom-amd64.deb --repo jm2/transom \
+gh attestation verify "$f" --repo jm2/transom \
     --signer-workflow jm2/transom/.github/workflows/release.yml \
     --source-ref refs/tags/vX.Y.Z --source-digest "$commit" \
     --deny-self-hosted-runners
