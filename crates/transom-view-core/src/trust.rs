@@ -202,11 +202,24 @@ fn move_aside(path: &Path) -> io::Result<PathBuf> {
             format!("-{n}")
         };
         let aside = path.with_file_name(format!("{name}.broken-{stamp}{suffix}"));
-        if aside.symlink_metadata().is_ok() {
-            continue;
+        // A hard link fails rather than replace a file that's there (a rename, on
+        // Windows too, would replace it, even one made a moment ago).
+        match std::fs::hard_link(path, &aside) {
+            Ok(()) => {
+                std::fs::remove_file(path)?;
+                return Ok(aside);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            // No hard links here (FAT, some network shares): rename, to a name that
+            // wasn't taken just before.
+            Err(_) => {
+                if aside.symlink_metadata().is_ok() {
+                    continue;
+                }
+                std::fs::rename(path, &aside)?;
+                return Ok(aside);
+            }
         }
-        std::fs::rename(path, &aside)?;
-        return Ok(aside);
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
