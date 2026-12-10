@@ -14,11 +14,15 @@ What Transom protects, from whom, and where it falls short. Report problems as
 
 - Opening a file or link asks before connecting, and shows where it goes (and through
   which RD Gateway). So does a link pasted into Quick Connect. The names it shows leave
-  out control, bidi and invisible characters, which could make them read as something
-  else.
+  out control, format (bidi among them) and other invisible characters, and line and
+  paragraph separators, which could make them read as something else or add lines of
+  their own; lines of a file or link that contain such characters are ignored.
 - `.rdp` files are read only up to 1 MiB, without blocking the window.
 - On Windows, the file and link handlers pass the file or link after `--`, so it can't
-  add command-line options such as `--password-file`.
+  add command-line options such as `--password-file`, and only the first argument
+  after `--` is opened: a link with quotes in it, which a careless launcher splits into
+  several arguments, can't add files to open, such as one on another computer's share
+  (reading it would send that computer your Windows sign-in response).
 - Such connections share neither the clipboard nor the microphone unless you turn them
   on in that dialog, and never devices: the settings that grant local resources
   (`drivestoredirect`, `redirectsmartcards`, `usbdevicestoredirect`, …) are not taken
@@ -29,8 +33,15 @@ What Transom protects, from whom, and where it falls short. Report problems as
 - A file can't turn off certificate checks. An RD Gateway the file names gets your
   credentials only when the file asks for that, and the dialog says so. (It signs you
   in with NTLM or Kerberos, so it doesn't receive the password itself.)
-- Computer and gateway names must be host names or IP addresses. (FreeRDP reads some
-  other strings as local socket paths or open file descriptors.)
+- Computer and gateway names, from a file, a link, a server's redirection or the
+  connection editor, must be ASCII host names or IP addresses in the usual form (FreeRDP
+  reads some other strings as local socket paths or open file descriptors). The
+  shorthands the system resolver also reads as addresses (`2130706433` or `0x7f.1` for
+  127.0.0.1, `10.1` for 10.0.0.1) are refused, as the dialog would show one address and
+  Transom connect to another; so are raw Unicode names, which can mix lookalike letters
+  from different scripts. Type an international name in its `xn--` form. Saved
+  connections are checked when they connect: one saved with such a name before is
+  refused, and marked in the editor for you to correct.
 - Passwords and access tokens in a file (`password`, `gatewayaccesstoken`, …) are
   neither kept nor exported, and neither are settings that change where mstsc would
   connect or what it would run there without showing it (`alternate full address`,
@@ -39,11 +50,22 @@ What Transom protects, from whom, and where it falls short. Report problems as
 ## Certificates and credentials
 
 - Certificates are checked against the system's certificate authorities. Any other
-  certificate needs your decision, which you can have Transom remember; a remembered
-  certificate that changes is refused unless you explicitly accept it: the warning's
-  default and close actions cancel, and accepting is styled as the dangerous choice.
-  A server that redirects the connection to another computer can't vouch for that
-  computer's certificate; it's checked like any other.
+  certificate needs your decision, which you can have Transom remember. The prompt's
+  default and close actions cancel: it can appear in the middle of a session (after a
+  redirection, or through an RD Gateway) while you're typing, so remembering a
+  certificate takes a click, not Enter. A remembered certificate that changes is
+  refused unless you explicitly accept it, and accepting is styled as the dangerous
+  choice. A server that redirects the connection to another computer can't vouch for
+  that computer's certificate; it's checked like any other.
+- Remembered certificates are kept in `known-hosts.toml` in Transom's configuration
+  folder, which Transom windows and processes share without dropping each other's
+  entries (each change re-reads the file). If it can't be used at startup, Transom says
+  so, as a server you trusted would then get the first-visit prompt instead of the
+  changed-certificate warning: a damaged file is moved aside, to
+  `known-hosts.toml.broken-` and the date (never over an earlier copy), and a new list
+  started; a file it can't read is left as it is, and nothing is remembered until
+  Transom restarts with it readable. An entry whose fingerprint it can't read is kept,
+  and counts as a different certificate.
 - A saved or entered password is sent only with NLA, unless the connection's security
   is set to TLS Only or Allow Legacy RDP Security. When a server declines NLA, Transom
   asks first and says why: a server, or someone impersonating it, can decline it to
@@ -91,6 +113,23 @@ What Transom protects, from whom, and where it falls short. Report problems as
 - On Windows, password managers' markers aren't recognised yet, and a copy made while
   the remote is reading the clipboard can slip through to it
   ([#21](https://github.com/jm2/transom/issues/21)).
+- Clipboard content is limited to 64 MiB each way, and images are checked by the size
+  their header gives before anything decodes them: a small file can declare a huge
+  image; so images from other applications are read only as PNG, JPEG, TIFF or BMP,
+  whose headers Transom reads, and BMP, in the 24- and 32-bit forms Windows produces,
+  is decoded by Transom's own code. An image you
+  copy is decoded and encoded again before the
+  remote computer gets it, so the file's metadata (comments, where a photo was taken)
+  isn't sent. The remote computer's files are pasted only if they fit: at most 64 GiB
+  at once, leaving 1 GiB free on the disk they're staged on when the paste starts
+  (free space is checked once, so other programs writing meanwhile can still use it
+  up; if the system can't tell how much space is free there, only the 64 GiB limit
+  applies). A paste refused partway, because the server gave a file's size only when
+  asked, has what it wrote deleted (a warning is logged if that fails). They're pasted
+  only under names that are
+  safe on Windows too: no device names (`CON`, `COM1`, `COM¹`, `CONIN$`, …) and no names
+  ending in a dot or a space, which Windows ignores. When it reads your files, it gets
+  at most four reads at a time, however many it asks for.
 
 ## FreeRDP's machine-wide settings
 
@@ -180,8 +219,8 @@ smart cards, USB, audio), FFmpeg's H.264 decoder and VA-API decoding run on a th
 inside the Transom process. So does GTK, though little of what a server sends reaches
 its parsers: a PNG a server puts on the clipboard is passed undecoded to the
 application you paste it into (bitmaps are converted by Transom's own Rust code), and
-reaches GDK's PNG loader (libpng) only on read-back, when Transom offers it to another
-session's server. A memory-safety bug a server can trigger in any of them runs with
+reaches GDK's PNG loader (libpng) only when another session's server asks for it, after
+its size is checked. A memory-safety bug a server can trigger in any of them runs with
 Transom's privileges, next to your saved passwords and certificate trust.
 
 | Package | What contains an exploited engine |

@@ -237,7 +237,16 @@ fn main() -> ExitCode {
     let c = code.clone();
     app.connect_activate(move |app| build(app, args.clone(), c.clone()));
     app.run_with_args::<&str>(&[]);
+    // The remote could read the files until the session ended: only now are they done.
+    for dir in FILE_FIXTURES.take() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     ExitCode::from(code.get())
+}
+
+thread_local! {
+    /// Directories `--file-clip-test` put files on the clipboard from, removed at exit.
+    static FILE_FIXTURES: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
 fn build(app: &gtk::Application, args: Args, code: Rc<Cell<u8>>) {
@@ -886,8 +895,16 @@ fn install_file_clip_test(view: &TransomView) {
     view.connect_connected(|v| {
         let v = v.clone();
         glib::timeout_add_local_once(Duration::from_secs(6), move || {
-            let dir = std::env::temp_dir().join("transom-demo-files");
-            let _ = std::fs::create_dir_all(dir.join("sub"));
+            // A new 0700 directory with a random name (mkdtemp), not a fixed name in
+            // the shared temporary directory that another user could create first,
+            // or link elsewhere, and so choose what's offered to the server.
+            let Some(dir) = glib::mkdtemp(std::env::temp_dir().join("transom-demo-files-XXXXXX"))
+            else {
+                println!("LOCAL FILES SET: failed");
+                return;
+            };
+            FILE_FIXTURES.with_borrow_mut(|f| f.push(dir.clone()));
+            let _ = std::fs::create_dir(dir.join("sub"));
             let _ = std::fs::write(dir.join("hello.txt"), "hello from the local side\n");
             let blob: Vec<u8> = (0..(2 * 1024 * 1024 + 3) as u32)
                 .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)

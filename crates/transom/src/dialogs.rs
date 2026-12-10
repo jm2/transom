@@ -2,6 +2,7 @@
 //! Certificate, credential and profile-editor dialogs.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -14,39 +15,50 @@ use transom_view::core::profile::{Gateway, Profile};
 use transom_view::core::rdpfile::{split_host_port, valid_host};
 use transom_view::core::secrecy::SecretString;
 use transom_view::core::text::for_display;
-use transom_view::core::trust::TrustStatus;
+use transom_view::core::trust::{TrustLoad, TrustStatus};
 
 /// Ask whether to trust a certificate the system CA couldn't validate.
 ///
-/// A *changed* certificate is the dangerous case: the default and close responses
-/// cancel, and trusting it is styled destructive.
+/// The default and close responses cancel: the prompt can appear in the middle of a
+/// session (after a redirection, or through a gateway) while the user is typing, and
+/// Enter must not trust a certificate for good. A *changed* certificate is the
+/// dangerous case: trusting it is styled destructive. `store_warning`: the trust store
+/// couldn't be read at startup (see `AppState`); `can_remember`: whether trusting it
+/// for good is offered at all.
 pub fn certificate(
     parent: &impl IsA<gtk::Widget>,
     prompt: &CertPrompt,
     status: &TrustStatus,
+    store_warning: Option<&str>,
+    can_remember: bool,
     done: impl FnOnce(CertDecision) + 'static,
 ) {
     let info = &prompt.info;
+    // The certificate's names come from the server: drop the characters that could
+    // make them read as something else, or add lines (a fake SHA-256 line, say).
+    let host = for_display(&info.host);
     let (heading, body) = match status {
         TrustStatus::Changed { .. } => (
             "Server Identity Changed".to_string(),
             format!(
-                "The certificate presented by {} is different from the one you trusted \
+                "The certificate presented by {host} is different from the one you trusted \
                  before. This can happen after a reinstall or certificate renewal, but it \
                  can also mean someone is intercepting the connection.\n\nOnly continue if \
                  you know why it changed.",
-                info.host
             ),
         ),
         _ => (
             "Unverified Server".to_string(),
             format!(
-                "The identity of {} can't be verified automatically. Compare the \
+                "The identity of {host} can't be verified automatically. Compare the \
                  fingerprint below with the one shown on the server (for GNOME Remote \
                  Desktop: Settings › System › Remote Desktop, or grdctl status).",
-                info.host
             ),
         ),
+    };
+    let body = match store_warning {
+        Some(w) => format!("{body}\n\n{w}"),
+        None => body,
     };
     let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
 
@@ -63,7 +75,7 @@ pub fn certificate(
         let label = gtk::Label::builder()
             .label(format!(
                 "<b>{k}</b>\n<tt>{}</tt>",
-                glib::markup_escape_text(&v)
+                glib::markup_escape_text(&for_display(&v))
             ))
             .use_markup(true)
             .wrap(true)
@@ -77,18 +89,18 @@ pub fn certificate(
 
     dialog.add_response("cancel", "_Cancel");
     dialog.add_response("once", "Connect _Once");
-    dialog.add_response("trust", "_Trust and Connect");
-    dialog.set_close_response("cancel");
-    match status {
-        TrustStatus::Changed { .. } => {
-            dialog.set_response_appearance("trust", adw::ResponseAppearance::Destructive);
-            dialog.set_default_response(Some("cancel"));
-        }
-        _ => {
-            dialog.set_response_appearance("trust", adw::ResponseAppearance::Suggested);
-            dialog.set_default_response(Some("trust"));
-        }
+    if can_remember {
+        dialog.add_response("trust", "_Trust and Connect");
+        dialog.set_response_appearance(
+            "trust",
+            match status {
+                TrustStatus::Changed { .. } => adw::ResponseAppearance::Destructive,
+                _ => adw::ResponseAppearance::Suggested,
+            },
+        );
     }
+    dialog.set_close_response("cancel");
+    dialog.set_default_response(Some("cancel"));
     let done = RefCell::new(Some(done));
     dialog.connect_response(None, move |_, response| {
         let d = match response {
@@ -100,6 +112,44 @@ pub fn certificate(
             f(d);
         }
     });
+    dialog.present(Some(parent));
+}
+
+/// Tell the user that the trust store at `path` couldn't be used at startup (see
+/// `TrustStore::open`).
+pub fn trust_store_problem(parent: &impl IsA<gtk::Widget>, path: &Path, load: &TrustLoad) {
+    let (heading, body) = match load {
+        TrustLoad::Loaded => return,
+        TrustLoad::Reset { moved_to, error } => (
+            "Trusted Certificates Set Aside",
+            format!(
+                "The list of server certificates you chose to trust couldn't be read, so \
+                 {} and a new list started.\n\nUntil you trust them again, servers you \
+                 trusted before are shown as unverified, and a changed certificate \
+                 looks like a new one: compare fingerprints carefully.\n\n{error}",
+                match moved_to {
+                    Some(to) => format!("it was moved to {}", to.display()),
+                    None => format!(
+                        "another Transom window moved it aside (a copy is kept in {})",
+                        path.parent().unwrap_or(path).display()
+                    ),
+                }
+            ),
+        ),
+        TrustLoad::Unavailable { error } => (
+            "Trusted Certificates Unavailable",
+            format!(
+                "The list of server certificates you chose to trust ({}) couldn't be \
+                 read: {error}\n\nUntil Transom is restarted with it readable, servers \
+                 you trusted before are shown as unverified, a changed certificate looks \
+                 like a new one, and certificates can't be remembered. The file is left \
+                 as it is.",
+                path.display()
+            ),
+        ),
+    };
+    let dialog = adw::AlertDialog::new(Some(heading), Some(&body));
+    dialog.add_response("close", "_Close");
     dialog.present(Some(parent));
 }
 
@@ -349,6 +399,22 @@ fn name_and_host(name: &str, host: &str, port: u16) -> Option<(String, String, u
     (valid_host(&host) && typed != Some(0)).then(|| (name.to_string(), host, typed.unwrap_or(port)))
 }
 
+/// What the editor says about an address it can't save.
+const ADDRESS_RULE: &str = "Use letters, digits and hyphens (an international name in its \
+                            xn-- form), or an IP address written out in full";
+
+/// The editor's Gateway Address: `Ok(None)` when empty, the host and port when it's a
+/// valid address (as [`valid_host`] checks a connection's host), `Err` otherwise.
+fn gateway_field(text: &str) -> Result<Option<(String, Option<u16>)>, ()> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    match split_host_port(text) {
+        Some((host, port)) if valid_host(&host) && port != Some(0) => Ok(Some((host, port))),
+        _ => Err(()),
+    }
+}
+
 /// Edit (or create) a profile.
 pub fn profile_editor(
     parent: &impl IsA<gtk::Widget>,
@@ -539,11 +605,31 @@ pub fn profile_editor(
         name,
         #[weak]
         host,
-        move || save.set_sensitive(name_and_host(&name.text(), &host.text(), 0).is_some())
+        #[weak]
+        gw_host,
+        move || {
+            // Marked from the start, for a connection saved before the rules for
+            // addresses were stricter (connecting to it fails until it's corrected).
+            let host_text = host.text();
+            let host_ok = host_text.trim().is_empty() || name_and_host("", &host_text, 0).is_some();
+            let gateway_ok = gateway_field(&gw_host.text()).is_ok();
+            for (row, ok) in [(&host, host_ok), (&gw_host, gateway_ok)] {
+                if ok {
+                    row.remove_css_class("error");
+                    row.set_tooltip_text(None);
+                } else {
+                    row.add_css_class("error");
+                    row.set_tooltip_text(Some(ADDRESS_RULE));
+                }
+            }
+            save.set_sensitive(gateway_ok && name_and_host(&name.text(), &host_text, 0).is_some());
+        }
     );
     validate();
     let v = validate.clone();
     name.connect_changed(move |_| v());
+    let v = validate.clone();
+    gw_host.connect_changed(move |_| v());
     host.connect_changed(move |_| validate());
 
     let done = Rc::new(done);
@@ -598,7 +684,11 @@ pub fn profile_editor(
             p.audio = AUDIO_CHOICES[audio.selected() as usize % AUDIO_CHOICES.len()].1;
             p.microphone = mic.is_active();
             p.redirections = redirections.borrow().clone();
-            p.gateway = split_host_port(&gw_host.text()).map(|(host, port)| Gateway {
+            // Save is insensitive while the address is invalid.
+            let Ok(gateway) = gateway_field(&gw_host.text()) else {
+                return;
+            };
+            p.gateway = gateway.map(|(host, port)| Gateway {
                 host,
                 port: port.filter(|&p| p != GatewayConfig::DEFAULT_PORT),
                 username: original.gateway.as_ref().and_then(|g| g.username.clone()),
@@ -662,7 +752,7 @@ fn gateway_address(g: &Gateway) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::name_and_host;
+    use super::{gateway_field, name_and_host};
 
     fn nh(name: &str, host: &str) -> Option<(String, String, u16)> {
         name_and_host(name, host, 3389)
@@ -695,6 +785,27 @@ mod tests {
         assert_eq!(nh("Office PC", ""), None);
         assert_eq!(nh("", "pc.example:port"), None);
         assert_eq!(nh("", "[]"), None);
+    }
+
+    #[test]
+    fn hosts_and_gateways_are_checked_like_files() {
+        // The numeric shorthands getaddrinfo reads as another address, and raw Unicode.
+        for h in ["2130706433", "0x7f.1", "10.1", "bücher.example", "|5"] {
+            assert_eq!(nh("Lab", h), None, "{h:?}");
+            assert_eq!(gateway_field(h), Err(()), "{h:?}");
+        }
+        assert_eq!(gateway_field(""), Ok(None));
+        assert_eq!(gateway_field("  "), Ok(None));
+        assert_eq!(
+            gateway_field("gw.example:8443"),
+            Ok(Some(("gw.example".into(), Some(8443))))
+        );
+        assert_eq!(
+            gateway_field("[2001:db8::1]"),
+            Ok(Some(("2001:db8::1".into(), None)))
+        );
+        assert_eq!(gateway_field("gw.example:0"), Err(()));
+        assert_eq!(gateway_field("gw.example:port"), Err(()));
     }
 
     #[test]

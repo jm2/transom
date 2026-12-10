@@ -140,12 +140,10 @@ if (( HOST || APPIMAGE )); then
     pc=${PKG_CONFIG:-pkg-config}
     if command -v "$pc" >/dev/null; then
         check_modules "$pc" "gtk4 4.16" "libadwaita-1 1.6" "libsecret-1"
-        if (( DEB || RPM )); then
-            # The packages require FreeRDP 3.33.1: older releases have known security
-            # problems a server can exploit.
+        if (( HOST )); then
+            # FreeRDP 3.33.1 or later (crates/transom-view-freerdp/build.rs): older
+            # releases have known security problems a server can exploit.
             check_modules "$pc" "freerdp3 3.33.1" "freerdp-client3 3.33.1" "winpr3 3.33.1"
-        elif (( HOST )); then
-            check_modules "$pc" "freerdp3 3.15" "freerdp-client3 3.15" "winpr3 3.15"
         fi
         if (( HOST )); then
             # Optional: without FFmpeg, hardware H.264 decoding is left out of the build.
@@ -166,8 +164,8 @@ if (( HOST || APPIMAGE )); then
     fi
     have_libclang || problem "libclang, for bindgen (set LIBCLANG_PATH if it is somewhere unusual)"
     lib_problems=$(( ${#PROBLEMS[@]} - before ))
-    if (( DEB && lib_problems )); then
-        hints+=("The .deb needs FreeRDP 3.33.1; on Debian 13 it is in trixie-backports (README.md, Installation):  sudo apt install -t trixie-backports freerdp3-dev libwinpr3-dev")
+    if (( HOST && lib_problems )); then
+        hints+=("Transom needs FreeRDP 3.33.1 or later; on Debian 13 it is in trixie-backports (README.md, Installation):  sudo apt install -t trixie-backports freerdp3-dev libwinpr3-dev")
     fi
 fi
 (( CLIPPY )) && check_component clippy clippy

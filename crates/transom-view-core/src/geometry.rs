@@ -19,10 +19,14 @@ pub const MAX_DESKTOP_DIM: u32 = 8192;
 /// monitors side by side; MS-RDPBCGR limits that virtual desktop to 32766 pixels per
 /// side, which is also the largest graphics-pipeline surface FreeRDP accepts.
 pub const MAX_REMOTE_DESKTOP_SIDE: u32 = 32766;
-/// Largest remote desktop area accepted from a server: 2^28 pixels, 1 GiB per
-/// 32-bit copy of the framebuffer (FreeRDP keeps one; the engine shares another with
-/// the renderer).
-pub const MAX_REMOTE_DESKTOP_PIXELS: u64 = 1 << 28;
+/// Largest remote desktop area accepted from a server: 2^27 pixels (134 million),
+/// 512 MiB per 32-bit copy of the framebuffer. FreeRDP keeps one, which it writes in
+/// full when it's created (so that much is committed as soon as a server picks the
+/// size), and the engine shares another with the renderer. The largest multi-monitor
+/// desktops in real use fit: a 3×3 wall of 4K monitors is 75 million pixels, three 8K
+/// monitors side by side 100 million. (FreeRDP's own graphics-pipeline limit,
+/// `MAX_SURFACE_SIZE`, is 32766 per side with no limit on the area: 4 GiB a surface.)
+pub const MAX_REMOTE_DESKTOP_PIXELS: u64 = 1 << 27;
 /// Range of `DesktopScaleFactor` accepted by MS-RDPBCGR / MS-RDPEDISP.
 pub const MIN_DESKTOP_SCALE: u32 = 100;
 pub const MAX_DESKTOP_SCALE: u32 = 500;
@@ -498,22 +502,29 @@ mod tests {
 
     #[test]
     fn remote_desktop_size_cap() {
-        // What the client can ask for: one monitor at the maximum, and wide
-        // multi-monitor spans (five 4K monitors in a row, two 8K ones).
+        // What the client can ask for: one monitor at the maximum, and large
+        // multi-monitor desktops (five 4K monitors in a row, two or three 8K ones side
+        // by side, a 3×3 wall of 4K monitors, sixteen 2K monitors in a row).
         assert!(remote_desktop_size_ok(Size::new(8192, 8192)));
         assert!(remote_desktop_size_ok(Size::new(5 * 3840, 2160)));
         assert!(remote_desktop_size_ok(Size::new(2 * 7680, 4320)));
-        assert!(remote_desktop_size_ok(Size::new(16384, 16384)));
-        assert!(remote_desktop_size_ok(Size::new(32766, 8192)));
+        assert!(remote_desktop_size_ok(Size::new(3 * 7680, 4320)));
+        assert!(remote_desktop_size_ok(Size::new(3 * 3840, 3 * 2160)));
+        assert!(remote_desktop_size_ok(Size::new(32766, 1440)));
+        assert!(remote_desktop_size_ok(Size::new(32766, 4096)));
+        assert!(remote_desktop_size_ok(Size::new(16384, 8192)));
         assert!(remote_desktop_size_ok(Size::new(1, 1)));
-        // Empty, a side past the protocol limit, the Demand Active maximum, and an
-        // area past 2^28 pixels with both sides in range.
+        // Empty, a side past the protocol limit, the Demand Active maximum, and areas
+        // past 2^27 pixels with both sides in range: a server forcing 1 GiB per copy
+        // of the framebuffer at connect.
         assert!(!remote_desktop_size_ok(Size::new(0, 768)));
         assert!(!remote_desktop_size_ok(Size::new(1024, 0)));
         assert!(!remote_desktop_size_ok(Size::new(32767, 200)));
         assert!(!remote_desktop_size_ok(Size::new(200, 32767)));
         assert!(!remote_desktop_size_ok(Size::new(65535, 65535)));
-        assert!(!remote_desktop_size_ok(Size::new(32766, 8193)));
+        assert!(!remote_desktop_size_ok(Size::new(16384, 16384)));
+        assert!(!remote_desktop_size_ok(Size::new(16384, 8193)));
+        assert!(!remote_desktop_size_ok(Size::new(32766, 8192)));
         assert!(!remote_desktop_size_ok(Size::new(u32::MAX, u32::MAX)));
     }
 

@@ -249,9 +249,9 @@ if ($installerOnly) {
         foreach ($m in @(
                 @{ mod = 'gtk4'; min = '4.16'; pkg = 'gtk4' },
                 @{ mod = 'libadwaita-1'; min = '1.6'; pkg = 'libadwaita' },
-                @{ mod = 'freerdp3'; min = '3.15'; pkg = 'freerdp' },
-                @{ mod = 'freerdp-client3'; min = '3.15'; pkg = 'freerdp' },
-                @{ mod = 'winpr3'; min = '3.15'; pkg = 'freerdp' })) {
+                @{ mod = 'freerdp3'; min = '3.33.1'; pkg = 'freerdp' },
+                @{ mod = 'freerdp-client3'; min = '3.33.1'; pkg = 'freerdp' },
+                @{ mod = 'winpr3'; min = '3.33.1'; pkg = 'freerdp' })) {
             $have = & $pkgConfig --modversion $m.mod 2>$null
             if ($LASTEXITCODE -ne 0) {
                 Need-Package "$($m.mod) >= $($m.min) (no $($m.mod).pc in $prefix\lib\pkgconfig)" $m.pkg

@@ -137,11 +137,17 @@ impl Session {
         self.view.set_cert_handler(move |view, prompt| {
             let Some(s) = weak.upgrade() else { return };
             let info = &prompt.info;
-            let status =
-                s.state
-                    .trust
-                    .borrow()
-                    .check(&info.host, info.port, &info.fingerprint_sha256);
+            let (status, can_remember) = {
+                let mut trust = s.state.trust.borrow_mut();
+                // What another Transom process trusted since this one started.
+                if let Err(e) = trust.reload() {
+                    tracing::warn!("re-reading trusted certificates: {e}");
+                }
+                (
+                    trust.check(&info.host, info.port, &info.fingerprint_sha256),
+                    trust.saves(),
+                )
+            };
             if status == TrustStatus::Trusted {
                 let _ = prompt.reply.send(CertDecision::AcceptOnce);
                 return;
@@ -153,14 +159,32 @@ impl Session {
             );
             let s2 = s.clone();
             let reply = prompt.reply.clone();
-            dialogs::certificate(view, &prompt, &status, move |decision| {
-                if decision == CertDecision::AcceptAndRemember
-                    && let Err(e) = s2.state.trust.borrow_mut().remember(&host, port, &fp)
-                {
-                    tracing::warn!("could not save trusted certificate: {e}");
-                }
-                let _ = reply.send(decision);
-            });
+            // Only a certificate that looks new can be one the user trusted before.
+            let warning = s
+                .state
+                .trust_warning
+                .filter(|_| status == TrustStatus::Unknown);
+            dialogs::certificate(
+                view,
+                &prompt,
+                &status,
+                warning,
+                can_remember,
+                move |decision| {
+                    if decision == CertDecision::AcceptAndRemember
+                        && let Err(e) = s2.state.trust.borrow_mut().remember(&host, port, &fp)
+                    {
+                        tracing::warn!("could not save trusted certificate: {e}");
+                        s2.notice(
+                            &format!(
+                                "the certificate is trusted for now, but couldn't be saved: {e}"
+                            ),
+                            None,
+                        );
+                    }
+                    let _ = reply.send(decision);
+                },
+            );
             drop(prompt);
         });
 

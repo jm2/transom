@@ -4,6 +4,9 @@
 //! The toolkit side speaks MIME types; the wire speaks Windows clipboard formats.
 //! These conversions are pure so they're tested on every platform.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 /// Clipboard content kinds Transom exchanges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClipFormat {
@@ -35,8 +38,113 @@ pub const LOCAL_HTML_ID: u32 = 0xD010;
 pub const LOCAL_PNG_ID: u32 = 0xD011;
 pub const LOCAL_FILES_ID: u32 = 0xD012;
 /// Upper bound for any clipboard payload read locally or accepted from the remote
-/// (bytes). Remote data over it is dropped before it is copied.
+/// (bytes), before and after conversion. Remote data over it is dropped before it is
+/// copied; a local read stops once it is reached.
 pub const MAX_CLIP_BYTES: usize = 64 * 1024 * 1024;
+
+/// Most of the remote's reads of local files in progress at once. Each one holds up to
+/// a chunk of a file in memory until its answer is sent, and the remote picks the
+/// stream ids (one read per id), so without a limit a few kilobytes of requests could
+/// tie up gigabytes. Requests past it are answered with a failure; a real server reads
+/// a file one request at a time.
+pub const MAX_FILE_READS: usize = 4;
+
+/// The remote's reads of local files, from its request until the answer is handed to
+/// the RDP stack, up to [`MAX_FILE_READS`].
+///
+/// Each read gets a number that its answer brings back. After a [`reset`](Self::reset)
+/// (the channel went away, as on a redirection) the numbers of earlier reads match
+/// nothing, so a late answer neither frees a newer read's place nor reaches the new
+/// channel.
+#[derive(Debug, Default)]
+pub struct FileReads(Mutex<OpenReads>);
+
+#[derive(Debug, Default)]
+struct OpenReads {
+    next: u64,
+    /// Read number → the remote's stream id.
+    open: HashMap<u64, u32>,
+}
+
+impl FileReads {
+    fn lock(&self) -> std::sync::MutexGuard<'_, OpenReads> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Start a read for the remote's stream `stream_id`: its number, or `None` when
+    /// [`MAX_FILE_READS`] are in progress and the request is to be answered with a
+    /// failure.
+    pub fn start(&self, stream_id: u32) -> Option<u64> {
+        let mut r = self.lock();
+        if r.open.len() >= MAX_FILE_READS {
+            return None;
+        }
+        r.next += 1;
+        let read = r.next;
+        r.open.insert(read, stream_id);
+        Some(read)
+    }
+
+    /// The answer to read `read` is here: the stream id it answers, or `None` if that
+    /// read isn't in progress (answered already, or started before a reset), when the
+    /// answer is dropped.
+    pub fn finish(&self, read: u64) -> Option<u32> {
+        self.lock().open.remove(&read)
+    }
+
+    /// The channel went away: no read is in progress any more.
+    pub fn reset(&self) {
+        self.lock().open.clear();
+    }
+
+    /// Reads in progress.
+    pub fn in_progress(&self) -> usize {
+        self.lock().open.len()
+    }
+}
+
+/// Most bytes of remote files one paste may stage on this computer (the sizes the
+/// remote declares, which also bound what is written), however much space is free.
+pub const MAX_DOWNLOAD_BYTES: u64 = 64 << 30;
+/// Space a paste of remote files leaves free on the disk they are staged on.
+pub const DOWNLOAD_FREE_RESERVE: u64 = 1 << 30;
+
+/// How many more bytes of remote files a paste may stage: at most
+/// [`MAX_DOWNLOAD_BYTES`], and no more than leaves [`DOWNLOAD_FREE_RESERVE`] free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadBudget {
+    left: u64,
+}
+
+impl DownloadBudget {
+    /// For a paste staged where `free` bytes are free (`None`: unknown).
+    pub fn new(free: Option<u64>) -> Self {
+        let room = free.map_or(u64::MAX, |f| f.saturating_sub(DOWNLOAD_FREE_RESERVE));
+        Self {
+            left: room.min(MAX_DOWNLOAD_BYTES),
+        }
+    }
+
+    /// Whether files of these sizes fit, all together.
+    pub fn fits(&self, sizes: impl IntoIterator<Item = u64>) -> bool {
+        sizes
+            .into_iter()
+            .try_fold(0u64, u64::checked_add)
+            .is_some_and(|total| total <= self.left)
+    }
+
+    /// Take `size` bytes for one file: `false` (and nothing taken) if they don't fit in
+    /// what is left.
+    pub fn take(&mut self, size: u64) -> bool {
+        match self.left.checked_sub(size) {
+            Some(left) => {
+                self.left = left;
+                true
+            }
+            None => false,
+        }
+    }
+}
 
 impl ClipFormat {
     /// `(id, name)` to announce in a client format list.
@@ -154,9 +262,26 @@ fn u16le(d: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(d.get(at..at + 2)?.try_into().ok()?))
 }
 
-/// `CF_DIB` / `CF_DIBV5` → RGBA. Supports uncompressed 24/32 bpp and 32 bpp
-/// BI_BITFIELDS with the standard masks (what Windows actually produces).
-pub fn dib_to_image(d: &[u8]) -> Option<Image> {
+/// How to read a DIB's pixels, worked out (and checked against its length) before
+/// any is decoded.
+struct DibLayout {
+    width: u32,
+    height: u32,
+    bottom_up: bool,
+    compression: u32,
+    masks: [u32; 4],
+    bytes_pp: usize,
+    stride: usize,
+    pixels: std::ops::Range<usize>,
+}
+
+/// The layout of the DIB `d` (header first), if Transom decodes it: a header of at
+/// least 40 bytes, 24 or 32 bpp, uncompressed or 32 bpp BI_BITFIELDS with contiguous
+/// masks (what Windows actually produces), at most [`MAX_IMAGE_PIXELS`], and all its
+/// pixel rows in `d`. `pixels_at`: where the pixels start, as a BMP file's header
+/// says (after an ICC profile or padding, say), which must be past the header, masks
+/// and palette; `None` for a packed `CF_DIB`, where they follow those directly.
+fn dib_layout(d: &[u8], pixels_at: Option<usize>) -> Option<DibLayout> {
     let header_size = u32le(d, 0)? as usize;
     let width = i32le(d, 4)?;
     let height = i32le(d, 8)?;
@@ -170,16 +295,15 @@ pub fn dib_to_image(d: &[u8]) -> Option<Image> {
     if (w as u64) * (h as u64) > MAX_IMAGE_PIXELS {
         return None;
     }
-    let bottom_up = height > 0;
     // Masks: in the V4/V5 header, or right after a 40-byte header for BI_BITFIELDS.
-    let mut offset = header_size;
-    let (rmask, gmask, bmask, amask) = match compression {
-        0 => (0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0),
-        3 if header_size >= 56 => (u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, u32le(d, 52)?),
-        3 if header_size >= 52 => (u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, 0),
+    let mut after_headers = header_size;
+    let masks = match compression {
+        0 => [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
+        3 if header_size >= 56 => [u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, u32le(d, 52)?],
+        3 if header_size >= 52 => [u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, 0],
         3 => {
-            offset += 12;
-            (u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, 0)
+            after_headers += 12;
+            [u32le(d, 40)?, u32le(d, 44)?, u32le(d, 48)?, 0]
         }
         _ => return None,
     };
@@ -188,17 +312,53 @@ pub fn dib_to_image(d: &[u8]) -> Option<Image> {
     }
     // A mask with a gap (0x8000_0001) would overflow the channel scaling below.
     let contiguous = |m: u32| m == 0 || (m >> m.trailing_zeros()).wrapping_add(1).is_power_of_two();
-    if ![rmask, gmask, bmask, amask].into_iter().all(contiguous) {
+    if !masks.into_iter().all(contiguous) {
         return None;
     }
-    offset += colors_used * 4;
+    let after_headers = after_headers.checked_add(colors_used.checked_mul(4)?)?;
+    let start = match pixels_at {
+        None => after_headers,
+        Some(at) if at >= after_headers => at,
+        Some(_) => return None,
+    };
     let bytes_pp = match bpp {
         24 => 3,
         32 => 4,
         _ => return None,
     };
-    let stride = (w as usize * bytes_pp).div_ceil(4) * 4;
-    let pixels = d.get(offset..offset + stride * h as usize)?;
+    let stride = (w as usize)
+        .checked_mul(bytes_pp)?
+        .div_ceil(4)
+        .checked_mul(4)?;
+    let end = start.checked_add(stride.checked_mul(h as usize)?)?;
+    if end > d.len() {
+        return None;
+    }
+    Some(DibLayout {
+        width: w,
+        height: h,
+        bottom_up: height > 0,
+        compression,
+        masks,
+        bytes_pp,
+        stride,
+        pixels: start..end,
+    })
+}
+
+/// The pixels of the DIB `d`, as `layout` (from [`dib_layout`] for `d`) says.
+fn decode_dib(d: &[u8], layout: &DibLayout) -> Image {
+    let DibLayout {
+        width: w,
+        height: h,
+        bottom_up,
+        compression,
+        masks: [rmask, gmask, bmask, amask],
+        bytes_pp,
+        stride,
+        ..
+    } = *layout;
+    let pixels = &d[layout.pixels.clone()];
     let chan = |px: u32, mask: u32| -> u8 {
         if mask == 0 {
             return 255;
@@ -206,7 +366,7 @@ pub fn dib_to_image(d: &[u8]) -> Option<Image> {
         let shift = mask.trailing_zeros();
         let bits = (mask >> shift).count_ones();
         let v = (px & mask) >> shift;
-        // Masks must be contiguous (checked below); `v` then fits in `bits` bits.
+        // Masks are contiguous (checked by dib_layout); `v` then fits in `bits` bits.
         if bits >= 8 {
             (v >> (bits - 8)) as u8
         } else {
@@ -239,11 +399,37 @@ pub fn dib_to_image(d: &[u8]) -> Option<Image> {
             px[3] = 255;
         }
     }
-    Some(Image {
+    Image {
         width: w,
         height: h,
         rgba,
-    })
+    }
+}
+
+/// `CF_DIB` / `CF_DIBV5` → RGBA. Supports uncompressed 24/32 bpp and 32 bpp
+/// BI_BITFIELDS with the standard masks (what Windows actually produces).
+pub fn dib_to_image(d: &[u8]) -> Option<Image> {
+    let layout = dib_layout(d, None)?;
+    Some(decode_dib(d, &layout))
+}
+
+/// A BMP file's DIB (all after the 14-byte file header) and where in it the pixels
+/// start, by the header's `bfOffBits`.
+fn bmp_dib(data: &[u8]) -> Option<(&[u8], usize)> {
+    if !data.starts_with(b"BM") {
+        return None;
+    }
+    let pixels_at = usize::try_from(u32le(data, 10)?).ok()?.checked_sub(14)?;
+    Some((data.get(14..)?, pixels_at))
+}
+
+/// A BMP file → RGBA, if it's one Transom decodes (as [`dib_to_image`] does, with the
+/// pixels where the file header says): what GDK on Windows offers for a `CF_DIB`
+/// (Windows screenshots, Paint).
+pub fn bmp_to_image(data: &[u8]) -> Option<Image> {
+    let (dib, pixels_at) = bmp_dib(data)?;
+    let layout = dib_layout(dib, Some(pixels_at))?;
+    Some(decode_dib(dib, &layout))
 }
 
 /// RGBA → `CF_DIB`: 32 bpp BI_RGB, bottom-up (the most compatible form).
@@ -298,7 +484,8 @@ pub const MAX_FILES: usize = 100_000;
 
 /// Make a remote-supplied relative path safe to create under a staging directory:
 /// `/` separators, no empty, `.` or `..` components, no drive letters, no NUL or
-/// control characters. Returns `None` if nothing usable remains.
+/// control characters, no Windows device names, no name ending in a dot or a space.
+/// Returns `None` if nothing usable remains.
 pub fn sanitize_relative_path(raw: &str) -> Option<String> {
     let parts: Vec<&str> = raw
         .split(['\\', '/'])
@@ -310,14 +497,19 @@ pub fn sanitize_relative_path(raw: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// One path component from the remote: no drive or stream colon, no control or bidi
-/// override characters (which can disguise `exe.txt` as `txt.exe`), and not a Windows
-/// device name (`CON`, `COM1.txt`, …), which opens a device instead of a file there.
+/// One path component from the remote: no drive or stream colon, no control, bidi
+/// override or line separator characters (which can disguise `exe.txt` as `txt.exe`,
+/// or break the name over lines), not a Windows device name (`CON`, `COM1.txt`,
+/// `CONIN$`, …), which opens a device instead of a file there, and not ending in a dot
+/// or a space, which Windows drops (`CON.` is `CON`, `a.txt ` another name for
+/// `a.txt`).
 fn safe_component(p: &str) -> bool {
     use crate::text::BIDI_CONTROLS;
     if p.contains(':')
-        || p.chars()
-            .any(|c| c.is_control() || BIDI_CONTROLS.contains(&c))
+        || p.ends_with(['.', ' '])
+        || p.chars().any(|c| {
+            c.is_control() || BIDI_CONTROLS.contains(&c) || matches!(c, '\u{2028}' | '\u{2029}')
+        })
     {
         return false;
     }
@@ -327,11 +519,25 @@ fn safe_component(p: &str) -> bool {
         .unwrap_or(p)
         .trim_end()
         .to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit());
-    !device
+    !windows_device(&stem)
+}
+
+/// Whether `stem` (a name up to its first dot, upper-cased) names a Windows device:
+/// `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, and `COM` or `LPT` followed by a
+/// digit or a superscript ¹, ² or ³ (which Windows counts as digits there).
+fn windows_device(stem: &str) -> bool {
+    if matches!(stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    stem.strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            let mut chars = n.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'), None)
+            )
+        })
 }
 
 /// Width and height from a PNG's IHDR, if `data` starts like a PNG.
@@ -346,11 +552,138 @@ pub fn png_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     Some((be(16)?, be(20)?))
 }
 
-/// Whether a PNG from the remote is small enough to put on the local clipboard
-/// (applications that paste it decode it; Transom doesn't).
+/// Whether a PNG is small enough to pass on, from the remote to the local clipboard or
+/// back: at most [`MAX_CLIP_BYTES`], and an image of at most [`MAX_IMAGE_PIXELS`]
+/// (applications that paste it decode it; Transom doesn't). The size comes from the
+/// header, before anything decodes it: a small file can declare a huge image.
 pub fn png_acceptable(data: &[u8]) -> bool {
+    data.len() <= MAX_CLIP_BYTES
+        && png_dimensions(data)
+            .is_some_and(|(w, h)| w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS)
+}
+
+/// Width and height from a JPEG's frame header (the first SOF marker, found by
+/// following segment lengths as libjpeg does), if `data` starts like a JPEG. `None`
+/// for anything else in the way, rather than search on for a marker.
+pub fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    if !data.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let be = |at: usize| -> Option<u16> {
+        Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?))
+    };
+    let mut at = 2;
+    loop {
+        // Fill bytes (0xFF) may precede a marker.
+        while *data.get(at)? == 0xFF && *data.get(at + 1)? == 0xFF {
+            at += 1;
+        }
+        if *data.get(at)? != 0xFF {
+            return None;
+        }
+        let marker = *data.get(at + 1)?;
+        at += 2;
+        match marker {
+            // Markers without a segment: TEM, RSTn.
+            0x01 | 0xD0..=0xD7 => continue,
+            // SOI again, EOI, or the scan's start, before any frame header.
+            0xD8..=0xDA => return None,
+            // SOF0–SOF15, less DHT, JPG and DAC: precision, height, width.
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
+                return Some((u32::from(be(at + 5)?), u32::from(be(at + 3)?)));
+            }
+            _ => {}
+        }
+        let len = usize::from(be(at)?);
+        if len < 2 {
+            return None;
+        }
+        at += len;
+    }
+}
+
+/// Width and height from the first image of a TIFF (its first directory, the one
+/// GDK loads), if `data` starts like a classic TIFF. `None` if either is missing,
+/// given twice, or not a single SHORT or LONG.
+pub fn tiff_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    let le = match data.get(..4)? {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let u16_at = |at: usize| -> Option<u16> {
+        let b: [u8; 2] = data.get(at..at + 2)?.try_into().ok()?;
+        Some(if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
+    };
+    let u32_at = |at: usize| -> Option<u32> {
+        let b: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+        Some(if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
+    };
+    let ifd = usize::try_from(u32_at(4)?).ok()?;
+    let (mut width, mut height) = (None, None);
+    for entry in 0..usize::from(u16_at(ifd)?) {
+        let e = ifd.checked_add(2 + 12 * entry)?;
+        let slot = match u16_at(e)? {
+            256 => &mut width,
+            257 => &mut height,
+            _ => continue,
+        };
+        if slot.is_some() || u32_at(e + 4)? != 1 {
+            return None;
+        }
+        *slot = Some(match u16_at(e + 2)? {
+            3 => u32::from(u16_at(e + 8)?),
+            4 => u32_at(e + 8)?,
+            _ => return None,
+        });
+    }
+    Some((width?, height?))
+}
+
+/// Width and height of a BMP file [`bmp_to_image`] decodes, from its headers (all of
+/// them checked, and the pixel rows' length, before anything is decoded). Others
+/// (BITMAPCOREHEADER, palettes, RLE, …) give `None`: they aren't read.
+pub fn bmp_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    let (dib, pixels_at) = bmp_dib(data)?;
+    dib_layout(dib, Some(pixels_at)).map(|l| (l.width, l.height))
+}
+
+/// Width and height from the header of a PNG, JPEG, TIFF or BMP file (by its first
+/// bytes, as GDK picks its decoder), before anything decodes it.
+pub fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     png_dimensions(data)
-        .is_some_and(|(w, h)| w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS)
+        .or_else(|| jpeg_dimensions(data))
+        .or_else(|| tiff_dimensions(data))
+        .or_else(|| bmp_dimensions(data))
+}
+
+/// Whether an image copied on this computer may be decoded for the remote: a PNG,
+/// JPEG, TIFF or BMP file of at most [`MAX_CLIP_BYTES`], whose header gives an image
+/// of at most [`MAX_IMAGE_PIXELS`] (a small file can declare a huge image).
+pub fn local_image_acceptable(data: &[u8]) -> bool {
+    data.len() <= MAX_CLIP_BYTES
+        && image_dimensions(data)
+            .is_some_and(|(w, h)| w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS)
+}
+
+/// Whether a `width × height` image fits in a `CF_DIB` (32 bits per pixel, as
+/// [`image_to_dib`] writes it) of at most [`MAX_CLIP_BYTES`]: checked before a local
+/// image is decoded to make one.
+pub fn dib_fits(width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && (u64::from(width) * u64::from(height))
+            .saturating_mul(4)
+            .saturating_add(40)
+            <= MAX_CLIP_BYTES as u64
 }
 
 /// Encode a `FileGroupDescriptorW` (MS-RDPECLIP 2.2.5.2.3.1).
@@ -612,6 +945,269 @@ mod tests {
         }
         assert!(sanitize_relative_path("COM10").is_some()); // only COM1–COM9 are devices
         assert!(sanitize_relative_path("console.txt").is_some());
+    }
+
+    #[test]
+    fn superscript_device_names_and_trailing_dots_are_refused() {
+        // Finding: the device check counted bytes, and ¹ ² ³ are two bytes each.
+        for bad in [
+            "COM\u{00B9}",
+            "com\u{00B2}.txt",
+            "COM\u{00B3}",
+            "LPT\u{00B9}",
+            "lpt\u{00B2}",
+            "LPT\u{00B3}.log",
+            "CONIN$",
+            "conout$.txt",
+            "dir/CONIN$",
+            "COM0",
+            "LPT0.txt",
+            "NUL .txt",
+            // Windows drops a trailing dot or space: these are CON, a.txt and dir.
+            "CON.",
+            "a.txt ",
+            "dir./x",
+            "dir /x",
+            "name...",
+            "line\u{2028}break",
+        ] {
+            assert_eq!(sanitize_relative_path(bad), None, "{bad:?}");
+        }
+        for ok in [
+            "COM\u{00B9}0",
+            "COMX",
+            "LPT\u{2074}", // superscript four isn't a device digit
+            "CONINX$",
+            ".hidden",
+            "a. b",
+            "dir/.config/x",
+            "räksmörgås.txt",
+        ] {
+            assert!(sanitize_relative_path(ok).is_some(), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn file_reads_are_limited() {
+        let reads = FileReads::default();
+        let first: Vec<u64> = (0..MAX_FILE_READS as u32)
+            .map(|id| reads.start(id).unwrap())
+            .collect();
+        // Thousands of requests with fresh stream ids get no more than the limit.
+        assert!((0..10_000).all(|id| reads.start(id).is_none()));
+        assert_eq!(reads.in_progress(), MAX_FILE_READS);
+        // An answer frees its place once, for the stream it was started for.
+        assert_eq!(reads.finish(first[1]), Some(1));
+        assert_eq!(reads.finish(first[1]), None);
+        let again = reads.start(77).unwrap();
+        assert!(reads.start(78).is_none());
+        // The channel went away (a redirection): answers to its reads match nothing,
+        // so they free no place of the new channel's reads and aren't sent to it.
+        reads.reset();
+        assert_eq!(reads.in_progress(), 0);
+        let new: Vec<u64> = (0..MAX_FILE_READS as u32)
+            .map(|id| reads.start(id).unwrap())
+            .collect();
+        for old in first.iter().chain([&again]) {
+            assert_eq!(reads.finish(*old), None);
+        }
+        assert!(reads.start(99).is_none());
+        assert!(new.iter().all(|n| !first.contains(n) && *n != again));
+    }
+
+    #[test]
+    fn image_headers_are_read_before_decoding() {
+        // JPEG: APP0, then SOF0 (8-bit, 300 high, 400 wide), with fill bytes.
+        let mut jpeg = vec![
+            0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xFF, 0xC0, 0, 11, 8,
+        ];
+        jpeg.extend_from_slice(&[0x01, 0x2C, 0x01, 0x90, 3, 0, 0, 0]);
+        assert_eq!(jpeg_dimensions(&jpeg), Some((400, 300)));
+        assert_eq!(image_dimensions(&jpeg), Some((400, 300)));
+        assert!(local_image_acceptable(&jpeg));
+        // A DHT segment isn't a frame header; a scan before any frame header, or
+        // garbage between segments, is refused rather than searched past.
+        let mut dht = vec![0xFF, 0xD8, 0xFF, 0xC4, 0, 4, 0, 0];
+        dht.extend_from_slice(&jpeg[8..]);
+        assert_eq!(jpeg_dimensions(&dht), Some((400, 300)));
+        assert_eq!(jpeg_dimensions(&[0xFF, 0xD8, 0xFF, 0xDA, 0, 2]), None);
+        assert_eq!(jpeg_dimensions(&[0xFF, 0xD8, 0x00, 0xFF, 0xC0]), None);
+        assert_eq!(jpeg_dimensions(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 1]), None);
+        // 65535 × 65535 in a few bytes.
+        let mut huge = jpeg.clone();
+        huge[14..18].copy_from_slice(&[0xFF; 4]);
+        assert_eq!(jpeg_dimensions(&huge), Some((65535, 65535)));
+        assert!(!local_image_acceptable(&huge));
+        // A height left to a later DNL marker (0) isn't accepted.
+        let mut dnl = jpeg.clone();
+        dnl[14..16].copy_from_slice(&[0, 0]);
+        assert!(!local_image_acceptable(&dnl));
+
+        // TIFF, both byte orders: width as a SHORT, height as a LONG.
+        let tiff_le: Vec<u8> = [
+            &b"II*\0"[..],
+            &8u32.to_le_bytes(),
+            &2u16.to_le_bytes(),
+            &[0, 1, 3, 0, 1, 0, 0, 0, 0x90, 0x01, 0, 0],
+            &[1, 1, 4, 0, 1, 0, 0, 0, 0x2C, 0x01, 0, 0],
+        ]
+        .concat();
+        assert_eq!(tiff_dimensions(&tiff_le), Some((400, 300)));
+        let tiff_be: Vec<u8> = [
+            &b"MM\0*"[..],
+            &8u32.to_be_bytes(),
+            &2u16.to_be_bytes(),
+            &[1, 0, 0, 3, 0, 0, 0, 1, 0x01, 0x90, 0, 0],
+            &[1, 1, 0, 4, 0, 0, 0, 1, 0, 0, 0x01, 0x2C],
+        ]
+        .concat();
+        assert_eq!(image_dimensions(&tiff_be), Some((400, 300)));
+        // A size given twice, missing, or past the end isn't trusted.
+        let mut twice = tiff_le.clone();
+        twice[22..24].copy_from_slice(&256u16.to_le_bytes());
+        assert_eq!(tiff_dimensions(&twice), None);
+        assert_eq!(tiff_dimensions(&tiff_le[..20]), None);
+        let mut far = tiff_le.clone();
+        far[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(tiff_dimensions(&far), None);
+
+        // BMP: only those Transom decodes, with all their pixel rows (see
+        // bmp_files_are_read_where_their_header_says).
+        let mut bmp = bmp_file(400, -300, 24, 0, 0);
+        assert_eq!(bmp_dimensions(&bmp), Some((400, 300)));
+        assert_eq!(image_dimensions(&bmp), Some((400, 300)));
+        assert!(local_image_acceptable(&bmp));
+        bmp[22..26].copy_from_slice(&i32::MIN.to_le_bytes());
+        assert!(!local_image_acceptable(&bmp));
+        bmp[22..26].copy_from_slice(&300i32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&(-1i32).to_le_bytes());
+        assert_eq!(bmp_dimensions(&bmp), None);
+
+        // Other formats (GIF, WebP, …) aren't read at all.
+        assert_eq!(image_dimensions(b"GIF89a\x01\0\x01\0"), None);
+        assert!(!local_image_acceptable(b"RIFF\0\0\0\0WEBPVP8 "));
+    }
+
+    /// A BMP file: `width` × `height` (negative: top-down), `bpp` bits per pixel
+    /// (each pixel's bytes `0x10 + x`, rows padded with 0xEE), `compression`, and a
+    /// gap of `gap` bytes (0xAA) between the headers and the pixels.
+    fn bmp_file(width: i32, height: i32, bpp: u16, compression: u32, gap: usize) -> Vec<u8> {
+        let bytes_pp = usize::from(bpp / 8).max(1);
+        let w = width.unsigned_abs() as usize;
+        let stride = (w * bytes_pp).div_ceil(4) * 4;
+        let rows = height.unsigned_abs() as usize;
+        let at = 54 + gap;
+        let mut f = b"BM".to_vec();
+        for v in [(at + stride * rows) as u32, 0, at as u32, 40] {
+            f.extend_from_slice(&v.to_le_bytes());
+        }
+        f.extend_from_slice(&width.to_le_bytes());
+        f.extend_from_slice(&height.to_le_bytes());
+        f.extend_from_slice(&1u16.to_le_bytes());
+        f.extend_from_slice(&bpp.to_le_bytes());
+        for v in [compression, (stride * rows) as u32, 0, 0, 0, 0] {
+            f.extend_from_slice(&v.to_le_bytes());
+        }
+        f.resize(at, 0xAA);
+        for _ in 0..rows {
+            let mut row: Vec<u8> = (0..w * bytes_pp)
+                .map(|x| 0x10u8.wrapping_add(x as u8))
+                .collect();
+            row.resize(stride, 0xEE);
+            f.extend(row);
+        }
+        f
+    }
+
+    #[test]
+    fn bmp_files_are_read_where_their_header_says() {
+        // Two 24-bit pixels, BGR on file: 10 11 12, 13 14 15.
+        let want = [0x12, 0x11, 0x10, 255, 0x15, 0x14, 0x13, 255];
+        let packed = bmp_file(2, 1, 24, 0, 0);
+        assert_eq!(bmp_to_image(&packed).unwrap().rgba, want);
+        // Pixels further on (after an ICC profile, padding or extra masks): read from
+        // where bfOffBits says, not from right after the header.
+        let gap = bmp_file(2, 1, 24, 0, 20);
+        assert_eq!(bmp_dimensions(&gap), Some((2, 1)));
+        assert_eq!(bmp_to_image(&gap).unwrap().rgba, want);
+        let offset = |f: &[u8], at: u32| {
+            let mut f = f.to_vec();
+            f[10..14].copy_from_slice(&at.to_le_bytes());
+            f
+        };
+        // bfOffBits inside the headers, past the end, too near the end for the rows,
+        // or wrapping: refused, before anything is decoded.
+        for at in [0, 14, 53, 75, 74 + 8 + 1, u32::MAX] {
+            let f = offset(&gap, at);
+            assert_eq!(bmp_dimensions(&f), None, "{at}");
+            assert!(!local_image_acceptable(&f), "{at}");
+            assert_eq!(bmp_to_image(&f), None, "{at}");
+        }
+        // A short last row.
+        assert_eq!(bmp_dimensions(&packed[..packed.len() - 1]), None);
+        // Variants Transom doesn't decode aren't read at all: palettes, RLE,
+        // BI_ALPHABITFIELDS, 16 bpp, BITMAPCOREHEADER.
+        for (bpp, compression) in [(8, 0), (8, 1), (4, 2), (32, 6), (16, 0)] {
+            let f = bmp_file(2, 1, bpp, compression, 0);
+            assert_eq!(bmp_dimensions(&f), None, "{bpp} bpp, {compression}");
+            assert!(!local_image_acceptable(&f), "{bpp} bpp, {compression}");
+        }
+        let mut core = b"BM".to_vec();
+        for v in [26u32 + 8, 0, 26, 12] {
+            core.extend_from_slice(&v.to_le_bytes());
+        }
+        core.extend_from_slice(&[2, 0, 1, 0, 1, 0, 24, 0]);
+        core.extend_from_slice(&[0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0, 0]);
+        assert_eq!(bmp_dimensions(&core), None);
+        assert!(!local_image_acceptable(&core));
+    }
+
+    #[test]
+    fn downloads_are_bounded() {
+        const GIB: u64 = 1 << 30;
+        // A declared size of u64::MAX, or sizes that overflow together, never fit.
+        let b = DownloadBudget::new(None);
+        assert!(!b.fits([u64::MAX]));
+        assert!(!b.fits([u64::MAX / 2 + 1, u64::MAX / 2 + 1]));
+        assert!(!b.fits([MAX_DOWNLOAD_BYTES + 1]));
+        assert!(b.fits([MAX_DOWNLOAD_BYTES]));
+        // The free space, less the reserve.
+        let b = DownloadBudget::new(Some(10 * GIB));
+        assert!(b.fits([4 * GIB, 5 * GIB]));
+        assert!(!b.fits([4 * GIB, 5 * GIB, 1]));
+        assert!(!DownloadBudget::new(Some(GIB / 2)).fits([1]));
+        assert!(DownloadBudget::new(Some(GIB / 2)).fits([0, 0]));
+        // A huge disk is still capped.
+        assert!(!DownloadBudget::new(Some(u64::MAX)).fits([MAX_DOWNLOAD_BYTES + 1]));
+        // Taking, file by file (sizes the remote reports only when asked).
+        let mut b = DownloadBudget::new(Some(3 * GIB));
+        assert!(b.take(GIB));
+        assert!(!b.take(GIB + 1));
+        assert!(b.take(GIB));
+        assert!(!b.take(1));
+        assert!(b.take(0));
+    }
+
+    #[test]
+    fn local_images_are_checked_before_decoding() {
+        let png = |w: u32, h: u32| {
+            let mut p = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            p.extend_from_slice(&w.to_be_bytes());
+            p.extend_from_slice(&h.to_be_bytes());
+            p
+        };
+        // A few bytes that declare 65535 × 65535 pixels.
+        assert!(!png_acceptable(&png(65535, 65535)));
+        assert!(png_acceptable(&png(8192, 8192)));
+        let mut big = png(16, 16);
+        big.resize(MAX_CLIP_BYTES + 1, 0);
+        assert!(!png_acceptable(&big));
+        // A DIB of a decoded image must fit the same limit: 4 bytes a pixel.
+        assert!(dib_fits(4096, 4095));
+        assert!(!dib_fits(4096, 4096));
+        assert!(!dib_fits(8192, 8192));
+        assert!(!dib_fits(0, 10));
+        assert!(!dib_fits(u32::MAX, u32::MAX));
     }
 
     #[test]

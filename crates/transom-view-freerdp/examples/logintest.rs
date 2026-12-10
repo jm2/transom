@@ -6,6 +6,8 @@
 //! `logintest HOST[:PORT] RDPUSER --password-file F --trust SHA256
 //!            --login-password-file F --out session.png`
 
+mod common;
+
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -123,7 +125,14 @@ fn main() -> ExitCode {
     };
     let login_pw = read_pw(&lpf);
     let (tx, rx) = mpsc::channel();
-    let engine = FreeRdpEngine::new(std::env::temp_dir().join("transom-logintest-freerdp"));
+    let Ok(dir) = common::PrivateDir::new("transom-logintest-freerdp") else {
+        eprintln!(
+            "can't create a private directory for FreeRDP in {:?}",
+            std::env::temp_dir()
+        );
+        return ExitCode::FAILURE;
+    };
+    let engine = FreeRdpEngine::new(dir.path());
     let handle = match engine.connect(config, Box::new(move |e| drop(tx.send(e)))) {
         Ok(h) => h,
         Err(e) => {

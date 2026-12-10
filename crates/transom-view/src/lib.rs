@@ -22,3 +22,30 @@ mod winkeys;
 pub use clipboard::PlatformClipboard;
 pub use transom_view_core as core;
 pub use view::{PlatformKeyboard, TransomView};
+
+#[cfg(test)]
+mod tests {
+    /// `core::text::is_deceptive` carries its own table of format characters (the core
+    /// crate has no Unicode database): it must cover every control, format, line and
+    /// paragraph separator character GLib knows. Fails when a Unicode update adds
+    /// format characters the table lacks.
+    #[test]
+    fn the_display_filter_covers_glibs_format_characters() {
+        use gtk::glib::{Unichar, UnicodeType};
+        let missed: Vec<String> = (0..=u32::from(char::MAX))
+            .filter_map(char::from_u32)
+            .filter(|c| {
+                matches!(
+                    c.unicode_type(),
+                    UnicodeType::Control
+                        | UnicodeType::Format
+                        | UnicodeType::LineSeparator
+                        | UnicodeType::ParagraphSeparator
+                )
+            })
+            .filter(|&c| !crate::core::text::is_deceptive(c))
+            .map(|c| format!("U+{:04X}", u32::from(c)))
+            .collect();
+        assert!(missed.is_empty(), "not in text::HIDDEN: {missed:?}");
+    }
+}
