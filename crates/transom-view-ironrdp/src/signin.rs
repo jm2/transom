@@ -13,11 +13,17 @@
 //!   user wasn't asked (or entered nothing) for an earlier one.
 //! - A redirection can name the account to use on its target (`LB_USERNAME`,
 //!   `LB_DOMAIN`); it replaces the session's own for that target.
-//! - A redirection's password cookie replaces the password in the Client Info PDU,
-//!   so a target without NLA gets the cookie and the account, never the password.
+//! - A redirection's password cookie, which the broker issued for its target, takes
+//!   the password's place without asking, with the account the session has (or the
+//!   one the redirection named), as in FreeRDP: there `utils_authenticate` doesn't
+//!   prompt when a cookie is set, and `nla_client_setup_identity` makes it CredSSP's
+//!   password. Over NLA it goes only to a server that proves it knows it already;
+//!   without NLA it goes in the Client Info PDU, so the target gets the cookie and the
+//!   account, never the password.
 
 use transom_view_core::config::SecurityMode;
 use transom_view_core::engine::Credentials;
+use zeroize::Zeroizing;
 
 /// The account the next sign-in starts from, as FreeRDP keeps it in its settings:
 /// the profile's, then what a redirection named or what was last sent or entered.
@@ -41,7 +47,9 @@ impl Account {
 pub(crate) struct Server {
     /// It negotiated NLA (CredSSP).
     pub nla: bool,
-    /// The redirection that led here gave a password cookie.
+    /// The redirection that led here gave a password cookie this server can take:
+    /// without NLA any cookie (the Client Info PDU carries its bytes), over NLA one
+    /// that reads as a password ([`cookie_password`]).
     pub cookie: bool,
     /// The redirection that led here named the user name (`LB_USERNAME`) or the
     /// domain (`LB_DOMAIN`), now in the [`Account`].
@@ -54,7 +62,8 @@ pub(crate) struct Server {
 pub(crate) enum Step {
     /// These credentials, without asking.
     Send(Credentials),
-    /// No password: the redirection's cookie goes in its place, with this account.
+    /// The redirection's cookie in the password's place, with this account: as
+    /// CredSSP's password over NLA, in the Client Info PDU without it.
     Cookie {
         username: String,
         domain: Option<String>,
@@ -72,8 +81,9 @@ pub(crate) fn step(
     security: SecurityMode,
     server: Server,
 ) -> Step {
-    if !server.nla && server.cookie {
-        // FreeRDP doesn't ask either: the cookie is all the target needs.
+    if server.cookie {
+        // FreeRDP doesn't ask either (with NLA or without): the cookie is what the
+        // broker issued for this target. Without a user name, it asks.
         if let Some(username) = account.username.clone().filter(|u| !u.is_empty()) {
             return Step::Cookie {
                 username,
@@ -91,6 +101,24 @@ pub(crate) fn step(
             unprotected: !server.nla,
         },
     }
+}
+
+/// A redirection's password cookie as CredSSP's password, read as FreeRDP reads it:
+/// UTF-16LE up to the first NUL (`nla_client_setup_identity`). `None` if it isn't
+/// text (an unpaired surrogate), or is empty.
+pub(crate) fn cookie_password(cookie: &[u8]) -> Option<Zeroizing<String>> {
+    let (units, _odd_byte) = cookie.as_chunks::<2>();
+    let units = units
+        .iter()
+        .map(|&b| u16::from_le_bytes(b))
+        .take_while(|&u| u != 0);
+    // Room for the worst case (3 bytes of UTF-8 per unit), so the secret is never
+    // reallocated and left behind unzeroed.
+    let mut password = Zeroizing::new(String::with_capacity(cookie.len() / 2 * 3));
+    for c in char::decode_utf16(units) {
+        password.push(c.ok()?);
+    }
+    (!password.is_empty()).then_some(password)
 }
 
 /// `c` with the user name and domain a redirection named, as the FreeRDP engine
@@ -202,33 +230,67 @@ mod tests {
         assert!(asked(step(None, &account(), SecurityMode::Tls, TLS)));
     }
 
-    #[test]
-    fn a_redirection_cookie_replaces_the_password_without_nla() {
-        let server = Server {
-            cookie: true,
-            ..TLS
-        };
-        match step(Some(&saved()), &account(), SecurityMode::Negotiate, server) {
-            Step::Cookie { username, domain } => {
-                assert_eq!(username, "alice");
-                assert_eq!(domain.as_deref(), Some("CORP"));
-            }
+    fn cookie(s: Step) -> (String, Option<String>) {
+        match s {
+            Step::Cookie { username, domain } => (username, domain),
             other => panic!("expected Cookie, got {other:?}"),
         }
-        // Without a user name to go with it, ask (as FreeRDP does).
-        let nameless = Account::default();
-        assert!(asked(step(
-            None,
-            &nameless,
-            SecurityMode::Negotiate,
-            server
-        )));
-        // Over NLA the cookie doesn't help CredSSP: the password is needed.
-        let nla = Server {
+    }
+
+    #[test]
+    fn a_redirection_cookie_replaces_the_password_with_nla_or_without() {
+        for base in [NLA, TLS] {
+            let server = Server {
+                cookie: true,
+                ..base
+            };
+            // Whatever the session knows, and whatever the profile chose: the cookie,
+            // without asking.
+            for known in [Some(saved()), None] {
+                for security in [SecurityMode::Negotiate, SecurityMode::Tls] {
+                    let (user, domain) = cookie(step(known.as_ref(), &account(), security, server));
+                    assert_eq!((user.as_str(), domain.as_deref()), ("alice", Some("CORP")));
+                }
+            }
+            // Without a user name to go with it, ask (as FreeRDP does).
+            let nameless = Account::default();
+            let s = step(None, &nameless, SecurityMode::Negotiate, server);
+            assert_eq!(asked(s), !base.nla);
+        }
+    }
+
+    #[test]
+    fn the_cookie_goes_with_the_account_the_redirection_named() {
+        let broker = Account {
+            username: Some("bob".into()),
+            domain: Some("BRANCH".into()),
+        };
+        let server = Server {
             cookie: true,
+            named_username: true,
+            named_domain: true,
             ..NLA
         };
-        assert!(!asked(step(None, &account(), SecurityMode::Negotiate, nla)));
+        let (user, domain) = cookie(step(Some(&saved()), &broker, SecurityMode::Nla, server));
+        assert_eq!((user.as_str(), domain.as_deref()), ("bob", Some("BRANCH")));
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn a_cookie_reads_as_a_password_as_freerdp_reads_it() {
+        let read = |c: &[u8]| cookie_password(c).map(|p| p.as_str().to_owned());
+        assert_eq!(read(&utf16("c00kie-é-𝄞")).as_deref(), Some("c00kie-é-𝄞"));
+        // Up to the first NUL, and whole UTF-16 units only.
+        let mut c = utf16("abc\0rest");
+        c.push(b'x');
+        assert_eq!(read(&c).as_deref(), Some("abc"));
+        // Not text, or nothing: no password (the user is asked instead).
+        assert_eq!(read(&[0x00, 0xd8, b'a', 0]), None);
+        assert_eq!(read(&utf16("\0abc")), None);
+        assert_eq!(read(&[]), None);
     }
 
     #[test]

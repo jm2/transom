@@ -169,7 +169,10 @@ cookie are zeroed.
 Credentials are decided for each server a connection reaches, as the FreeRDP engine
 does: saved or entered ones go without asking only over NLA, or over TLS when the
 connection's security is TLS Only. A redirection target that declines NLA gets them only
-after you're asked again, with the reason. A redirection must name a valid host.
+after you're asked again, with the reason. A password cookie a redirection carries (which
+a connection broker issues for its target) goes in the password's place without asking,
+as in the FreeRDP engine: over NLA only to a server that proves it knows it, and without
+NLA instead of the password, never with it. A redirection must name a valid host.
 
 IronRDP accepts larger messages than it advertises. The engine checks each frame before
 IronRDP reassembles it: a fast-path update over 8 MiB (what it advertises), a pointer

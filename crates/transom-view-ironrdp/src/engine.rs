@@ -454,9 +454,20 @@ impl Session {
 
         // Credentials only now, after the certificate is settled, and for this hop:
         // with NLA they go into CredSSP, otherwise into the Client Info PDU inside TLS.
+        // Over NLA a redirection's cookie is CredSSP's password, read as text as
+        // FreeRDP reads it; without NLA IronRDP sends its bytes in the Client Info PDU.
+        let nla_cookie = hop
+            .password_cookie
+            .as_deref()
+            .filter(|_| nla)
+            .and_then(|c| signin::cookie_password(c));
         let server = signin::Server {
             nla,
-            cookie: hop.password_cookie.is_some(),
+            cookie: if nla {
+                nla_cookie.is_some()
+            } else {
+                hop.password_cookie.is_some()
+            },
             named_username: hop.username.is_some(),
             named_domain: hop.domain.is_some(),
         };
@@ -483,14 +494,17 @@ impl Session {
         // The hand-over: IronRDP's connector takes a plain `String`, and copies it
         // (CredSSP, the Client Info PDU); those copies are IronRDP's, and aren't
         // zeroed (see docs/security.md). The connector is consumed by `connect_finalize`.
+        // `Step::Cookie` has no password: over NLA the cookie is CredSSP's.
         connector.config.credentials = Credentials::UsernamePassword {
             username,
             password: password
                 .as_ref()
                 .map(|p| p.expose_secret().to_owned())
+                .or_else(|| nla_cookie.as_ref().map(|c| c.as_str().to_owned()))
                 .unwrap_or_default(),
         };
         drop(password);
+        drop(nla_cookie);
         connector.config.domain = domain;
         // Without NLA, the server logs on with these (or with the cookie).
         connector.config.autologon = !nla;
