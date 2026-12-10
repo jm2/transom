@@ -410,7 +410,9 @@ pub enum EngineEvent {
     /// [`EngineCommand::ClipboardReply`] (always, even on failure).
     ClipboardDataRequest(ClipFormat),
     /// The remote wants (part of) file `index` of the file list we offered. Answer
-    /// with [`EngineCommand::ClipboardFileReply`] using the same `stream_id`.
+    /// with [`EngineCommand::ClipboardFileReply`] using the same `stream_id` (always,
+    /// even on failure): at most [`MAX_FILE_READS`](crate::clipboard::MAX_FILE_READS)
+    /// requests are passed on unanswered, and the engine refuses the rest itself.
     ClipboardFileRequest {
         stream_id: u32,
         index: u32,

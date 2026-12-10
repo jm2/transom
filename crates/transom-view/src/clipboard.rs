@@ -30,7 +30,8 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use transom_view_core::clipboard::{
-    self, ClipFormat, FileDescriptor, FileRange, Image, MAX_CLIP_BYTES,
+    self, ClipFormat, DownloadBudget, FileDescriptor, FileRange, Image, MAX_CLIP_BYTES,
+    MAX_FILE_READS,
 };
 use transom_view_core::config::ClipboardMode;
 use transom_view_core::engine::EngineCommand;
@@ -199,7 +200,7 @@ struct State {
     /// sent). Cleared whenever the clipboard content changes.
     local_files: Vec<LocalFile>,
     /// Remote reads in progress: of the local clipboard (one per format), and of
-    /// local files (one per stream).
+    /// local files (one per stream, at most `MAX_FILE_READS`).
     reading: HashSet<ClipFormat>,
     reading_files: HashSet<u32>,
     /// Outstanding remote file requests by stream id.
@@ -683,14 +684,18 @@ impl ClipboardBridge {
     /// The remote asks for (part of) one of the local files we offered.
     pub fn file_requested(&self, view: &TransomView, stream_id: u32, index: u32, range: FileRange) {
         // Only files from the list sent for the current clipboard content (it's
-        // cleared when that changes), and one read per stream at a time. Focus isn't
-        // needed: the list was read and sent while the session had focus, these are
-        // files the user offered, and a paste in progress may continue while the user
-        // is elsewhere.
+        // cleared when that changes), one read per stream at a time, and only a few
+        // streams at once: the remote picks the ids, and each read holds a chunk of a
+        // file in memory (the engine limits them the same way, until each answer is
+        // sent). Focus isn't needed: the list was read and sent while the session had
+        // focus, these are files the user offered, and a paste in progress may
+        // continue while the user is elsewhere.
         let (entry, session) = {
             let mut s = self.0.borrow_mut();
             let entry = s.local_files.get(index as usize).cloned();
-            let entry = entry.filter(|_| s.reading_files.insert(stream_id));
+            let entry = entry.filter(|_| {
+                s.reading_files.len() < MAX_FILE_READS && s.reading_files.insert(stream_id)
+            });
             (entry, s.session)
         };
         let Some(entry) = entry else {
@@ -785,7 +790,9 @@ impl ClipboardBridge {
         let fetch: remote_files::Fetch = Rc::new(move || {
             let (bridge, view, files) = (bridge.clone(), view.clone(), files.clone());
             Box::pin(async move {
-                let view = view.upgrade()?;
+                let view = view
+                    .upgrade()
+                    .ok_or_else(|| "the remote session has ended".to_string())?;
                 bridge.download(&view, &files, session).await
             })
         });
@@ -793,24 +800,55 @@ impl ClipboardBridge {
     }
 
     /// Download the remote files into this session's staging directory and return
-    /// the top-level paths. Only from the session that offered them.
+    /// the top-level paths. Only from the session that offered them, and only what
+    /// fits a [`DownloadBudget`]: sizes past it (the remote declares them, up to
+    /// `u64::MAX`) are refused before anything is written, or as soon as the remote
+    /// reports a size it didn't declare. What a failed download wrote is removed.
     async fn download(
         &self,
         view: &TransomView,
         files: &[(u32, FileDescriptor)],
         session: u64,
-    ) -> Option<Vec<PathBuf>> {
-        const CHUNK: u32 = 4 * 1024 * 1024;
+    ) -> Result<Vec<PathBuf>, String> {
         let root = {
             let mut s = self.0.borrow_mut();
             if s.session != session {
                 tracing::warn!("files copied in an earlier session can't be fetched");
-                return None;
+                return Err("the files were copied in an earlier remote session".into());
             }
             let base = s.staging.get_or_insert_with(new_staging_dir).clone();
             base.join(format!("{}", s.next_stream))
         };
-        create_private_dir(&root).ok()?;
+        create_private_dir(&root).map_err(|e| format!("couldn't stage the remote files: {e}"))?;
+        let result = self.download_into(view, files, session, &root).await;
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        result
+    }
+
+    async fn download_into(
+        &self,
+        view: &TransomView,
+        files: &[(u32, FileDescriptor)],
+        session: u64,
+        root: &Path,
+    ) -> Result<Vec<PathBuf>, String> {
+        const CHUNK: u32 = 4 * 1024 * 1024;
+        let failed = || "remote file transfer failed".to_string();
+        let too_large = || {
+            format!(
+                "the remote files are too large to paste here: at most {} GiB at once, \
+                 leaving at least {} GiB free on the disk",
+                clipboard::MAX_DOWNLOAD_BYTES >> 30,
+                clipboard::DOWNLOAD_FREE_RESERVE >> 30
+            )
+        };
+        let mut budget = DownloadBudget::new(free_space(root));
+        if !budget.fits(files.iter().filter(|(_, d)| !d.is_dir).map(|(_, d)| d.size)) {
+            tracing::warn!(count = files.len(), "remote files too large to stage");
+            return Err(too_large());
+        }
         let mut top = Vec::new();
         for &(i, ref d) in files {
             let path = root.join(&d.path);
@@ -819,39 +857,63 @@ impl ClipboardBridge {
                 top.push(first);
             }
             if d.is_dir {
-                create_private_dir(&path).ok()?;
+                create_private_dir(&path).map_err(|_| failed())?;
                 continue;
             }
             if let Some(parent) = path.parent() {
-                create_private_dir(parent).ok()?;
+                create_private_dir(parent).map_err(|_| failed())?;
             }
             let size = if d.size > 0 {
                 d.size
             } else {
-                let b = self.request_file(view, session, i, FileRange::Size).await?;
-                u64::from_le_bytes(b.get(..8)?.try_into().ok()?)
+                let b = self
+                    .request_file(view, session, i, FileRange::Size)
+                    .await
+                    .ok_or_else(failed)?;
+                u64::from_le_bytes(
+                    b.get(..8)
+                        .and_then(|b| b.try_into().ok())
+                        .ok_or_else(failed)?,
+                )
             };
-            let mut out = std::fs::File::create(&path).ok()?;
+            // Declared sizes were checked above; a size reported only now is taken
+            // from what is left.
+            if !budget.take(size) {
+                tracing::warn!(path = %d.path, size, "remote file too large to stage");
+                return Err(too_large());
+            }
+            let mut out = std::fs::File::create(&path).map_err(|_| failed())?;
             let mut offset = 0u64;
             while offset < size {
                 // In u64 first: (size - offset) as u32 wraps for files over 4 GiB.
                 let len = u64::from(CHUNK).min(size - offset) as u32;
                 let chunk = self
                     .request_file(view, session, i, FileRange::Bytes { offset, len })
-                    .await?;
+                    .await
+                    .ok_or_else(failed)?;
                 // Short, empty or oversized answers are errors, not the end of the file:
                 // a truncated file must not look like a successful paste.
                 if chunk.is_empty() || chunk.len() > len as usize {
                     tracing::warn!(path = %d.path, offset, "remote file transfer failed");
-                    return None;
+                    return Err(failed());
                 }
-                std::io::Write::write_all(&mut out, &chunk).ok()?;
+                std::io::Write::write_all(&mut out, &chunk).map_err(|_| failed())?;
                 offset += chunk.len() as u64;
             }
         }
         tracing::debug!(root = %root.display(), "remote files staged");
-        Some(top)
+        Ok(top)
     }
+}
+
+/// Bytes free on the filesystem holding `path`, if the system says.
+fn free_space(path: &Path) -> Option<u64> {
+    let attr = gio::FILE_ATTRIBUTE_FILESYSTEM_FREE.as_str();
+    let info = gio::File::for_path(path)
+        .query_filesystem_info(attr, gio::Cancellable::NONE)
+        .ok()?;
+    info.has_attribute(attr)
+        .then(|| info.attribute_uint64(attr))
 }
 
 /// A new staging directory for this session's remote files, 0700. Leftovers of
@@ -1197,7 +1259,8 @@ mod remote_files {
     use gtk::subclass::prelude::*;
     use gtk::{gdk, gio, glib};
 
-    pub type Fetch = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Vec<PathBuf>>>>>>;
+    /// Download the files; `Err` says why it failed, for the application pasting them.
+    pub type Fetch = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Vec<PathBuf>, String>>>>>;
 
     mod imp {
         use super::*;
@@ -1236,9 +1299,10 @@ mod remote_files {
                 let obj = self.obj().clone();
                 let (mime, stream) = (mime_type.to_string(), stream.clone());
                 Box::pin(async move {
-                    let paths = obj.ensure().await.ok_or_else(|| {
-                        glib::Error::new(gio::IOErrorEnum::Failed, "remote file transfer failed")
-                    })?;
+                    let paths = obj
+                        .ensure()
+                        .await
+                        .map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &e))?;
                     let uris: Vec<String> = paths
                         .iter()
                         .map(|p| gio::File::for_path(p).uri().to_string())
@@ -1270,14 +1334,19 @@ mod remote_files {
         }
 
         /// Download once; later pastes reuse the staged copy.
-        async fn ensure(&self) -> Option<Vec<PathBuf>> {
+        async fn ensure(&self) -> Result<Vec<PathBuf>, String> {
             if let Some(done) = self.imp().done.borrow().clone() {
-                return Some(done);
+                return Ok(done);
             }
-            let fetch = self.imp().fetch.borrow().clone()?;
+            let fetch = self
+                .imp()
+                .fetch
+                .borrow()
+                .clone()
+                .ok_or_else(|| "remote file transfer failed".to_string())?;
             let paths = fetch().await?;
             *self.imp().done.borrow_mut() = Some(paths.clone());
-            Some(paths)
+            Ok(paths)
         }
     }
 }
@@ -1315,6 +1384,8 @@ fn provider_for(format: ClipFormat, data: Vec<u8>) -> Option<gdk::ContentProvide
     })
 }
 
+/// Read `stream` to the end, or `None` once it holds more than [`MAX_CLIP_BYTES`]
+/// (the rest isn't read).
 async fn read_stream(stream: gio::InputStream) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     loop {
@@ -1327,16 +1398,94 @@ async fn read_stream(stream: gio::InputStream) -> Option<Vec<u8>> {
         }
         out.extend_from_slice(&chunk);
         if out.len() > MAX_CLIP_BYTES {
+            tracing::debug!("local clipboard content too large; not sent");
             return None;
         }
     }
 }
 
+/// `data`, if it's within [`MAX_CLIP_BYTES`].
+fn within_limit(data: Vec<u8>) -> Option<Vec<u8>> {
+    (data.len() <= MAX_CLIP_BYTES).then_some(data)
+}
+
+/// Text read as `mime`: UTF-8, or for plain `text/plain` the locale's character set
+/// (as GDK writes it).
+fn decode_local_text(bytes: &[u8], mime: &str) -> String {
+    if mime == "text/plain" {
+        let (utf8, charset) = glib::charset();
+        if !utf8
+            && let Some(charset) = charset
+            && let Ok((converted, _)) = glib::convert(bytes, "UTF-8", charset.as_str())
+        {
+            return String::from_utf8_lossy(&converted).into_owned();
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The local clipboard's image as a PNG, read without decoding it: at most
+/// [`MAX_CLIP_BYTES`], and of at most `MAX_IMAGE_PIXELS` by its header (a small file
+/// can declare a huge image). An image GDK holds only decoded is encoded by it.
+async fn read_local_png(cb: &gdk::Clipboard) -> Option<Vec<u8>> {
+    let (stream, _) = cb
+        .read_future(&["image/png"], glib::Priority::DEFAULT)
+        .await
+        .ok()?;
+    let png = read_stream(stream).await?;
+    let ok = clipboard::png_acceptable(&png);
+    if !ok {
+        tracing::debug!("local clipboard image too large or not a PNG; not sent");
+    }
+    ok.then_some(png)
+}
+
+/// A PNG checked by [`read_local_png`] as a `CF_DIB`, if that fits in
+/// [`MAX_CLIP_BYTES`] (checked before decoding). Run off the main thread.
+fn png_to_dib(png: Vec<u8>) -> Option<Vec<u8>> {
+    let (w, h) = clipboard::png_dimensions(&png)?;
+    if !clipboard::dib_fits(w, h) {
+        tracing::debug!(
+            w,
+            h,
+            "local clipboard image too large for a bitmap; not sent"
+        );
+        return None;
+    }
+    let tex = gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)).ok()?;
+    if (tex.width(), tex.height()) != (w as i32, h as i32) {
+        return None;
+    }
+    let mut dl = gdk::TextureDownloader::new(&tex);
+    dl.set_format(gdk::MemoryFormat::R8g8b8a8);
+    let (bytes, stride) = dl.download_bytes();
+    let (w, h) = (w as usize, h as usize);
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for row in 0..h {
+        rgba.extend_from_slice(bytes.get(row * stride..)?.get(..w * 4)?);
+    }
+    Some(clipboard::image_to_dib(&Image {
+        width: w as u32,
+        height: h as u32,
+        rgba,
+    }))
+}
+
+/// Read the local clipboard in `format`, within [`MAX_CLIP_BYTES`] before and after
+/// converting it: text and HTML are read as bytes up to the limit, and images as PNG
+/// bytes whose size is checked before anything decodes them.
 async fn read_local(cb: &gdk::Clipboard, format: ClipFormat) -> Option<Vec<u8>> {
     match format {
         ClipFormat::Text => {
-            let text = cb.read_text_future().await.ok()??;
-            Some(clipboard::encode_text(&text))
+            let (stream, mime) = cb
+                .read_future(
+                    &["text/plain;charset=utf-8", "text/plain"],
+                    glib::Priority::DEFAULT,
+                )
+                .await
+                .ok()?;
+            let bytes = read_stream(stream).await?;
+            within_limit(clipboard::encode_text(&decode_local_text(&bytes, &mime)))
         }
         ClipFormat::Html => {
             let (stream, _) = cb
@@ -1356,28 +1505,17 @@ async fn read_local(cb: &gdk::Clipboard, format: ClipFormat) -> Option<Vec<u8>> 
             } else {
                 String::from_utf8_lossy(&bytes).into_owned()
             };
-            Some(clipboard::encode_html(&html))
+            within_limit(clipboard::encode_html(&html))
         }
-        ClipFormat::Png => {
-            let tex = cb.read_texture_future().await.ok()??;
-            Some(tex.save_to_png_bytes().to_vec())
-        }
+        // Passed on as it is: Transom doesn't decode it.
+        ClipFormat::Png => read_local_png(cb).await,
         ClipFormat::Files => None, // handled by read_local_files
         ClipFormat::Dib => {
-            let tex = cb.read_texture_future().await.ok()??;
-            let mut dl = gdk::TextureDownloader::new(&tex);
-            dl.set_format(gdk::MemoryFormat::R8g8b8a8);
-            let (bytes, stride) = dl.download_bytes();
-            let (w, h) = (tex.width() as usize, tex.height() as usize);
-            let mut rgba = Vec::with_capacity(w * h * 4);
-            for row in 0..h {
-                rgba.extend_from_slice(&bytes[row * stride..][..w * 4]);
-            }
-            Some(clipboard::image_to_dib(&Image {
-                width: w as u32,
-                height: h as u32,
-                rgba,
-            }))
+            let png = read_local_png(cb).await?;
+            gio::spawn_blocking(move || png_to_dib(png))
+                .await
+                .ok()
+                .flatten()
         }
     }
 }
@@ -1486,6 +1624,45 @@ mod tests {
         assert_eq!(readable_len(100, u64::MAX, u32::MAX), 0);
         assert_eq!(readable_len(0, 0, 4096), 0, "a /proc file offered as empty");
         assert_eq!(readable_len(u64::MAX, 0, u32::MAX), MAX_FILE_CHUNK);
+    }
+
+    #[test]
+    fn local_images_are_size_checked_before_decoding() {
+        let tex = gdk::MemoryTexture::new(
+            2,
+            1,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_owned(vec![255u8, 0, 0, 255, 0, 0, 255, 128]),
+            8,
+        );
+        let png = tex.save_to_png_bytes().to_vec();
+        assert!(clipboard::png_acceptable(&png));
+        let dib = png_to_dib(png.clone()).expect("a small image converts");
+        let img = clipboard::dib_to_image(&dib).unwrap();
+        assert_eq!((img.width, img.height), (2, 1));
+        assert_eq!(img.rgba, [255, 0, 0, 255, 0, 0, 255, 128]);
+        // A header that claims an image too large for a bitmap within the limit isn't
+        // decoded, nor passed on when it's past the pixel limit.
+        let mut forged = png;
+        forged[16..20].copy_from_slice(&8192u32.to_be_bytes());
+        forged[20..24].copy_from_slice(&8192u32.to_be_bytes());
+        assert_eq!(png_to_dib(forged.clone()), None);
+        forged[16..20].copy_from_slice(&65535u32.to_be_bytes());
+        assert!(!clipboard::png_acceptable(&forged));
+    }
+
+    #[test]
+    fn local_text_stays_within_the_limit() {
+        assert_eq!(
+            decode_local_text("grüß".as_bytes(), "text/plain;charset=utf-8"),
+            "grüß"
+        );
+        // Encoding doubles ASCII text (UTF-16): what passed the read can still be too
+        // large to send.
+        let text = "a".repeat(MAX_CLIP_BYTES / 2);
+        assert_eq!(within_limit(clipboard::encode_text(&text)), None);
+        let text = "a".repeat(MAX_CLIP_BYTES / 2 - 1);
+        assert!(within_limit(clipboard::encode_text(&text)).is_some());
     }
 
     /// A scratch directory under the system temp dir, removed on drop.

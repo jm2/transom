@@ -27,6 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   127.0.0.1 and `10.1` for 10.0.0.1, are refused, so the dialog can't show one address
   while Transom connects to another; so are raw Unicode names, which can mix lookalike
   letters from different scripts (type an international name in its `xn--` form).
+- Clipboard: a server can no longer make Transom hold gigabytes of memory by asking
+  for many pieces of a copied file at once (it gets at most four reads at a time), nor
+  fill your disk with a paste of its files, whose sizes it declares itself: a paste
+  that wouldn't leave 1 GiB free, or is over 64 GiB, is refused before anything is
+  written. Text, HTML and images copied on this computer are read only up to 64 MiB,
+  and an image's size is checked from its header before it is decoded for the remote
+  computer, so a small image that declares a huge size can't exhaust memory.
+- Clipboard: files from the remote computer named after a Windows device with a
+  superscript digit (`COM¹`, `LPT³`) or after the console (`CONIN$`, `CONOUT$`), or
+  whose name ends in a dot or a space, which Windows ignores, are no longer pasted.
 - `.rdp` files are read without blocking the window and only up to the 1 MiB an `.rdp`
   file may be, so opening a FIFO, a device or a huge file can't hang Transom or fill its
   memory.

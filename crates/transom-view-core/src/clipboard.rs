@@ -4,6 +4,8 @@
 //! The toolkit side speaks MIME types; the wire speaks Windows clipboard formats.
 //! These conversions are pure so they're tested on every platform.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 /// Clipboard content kinds Transom exchanges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClipFormat {
@@ -35,8 +37,93 @@ pub const LOCAL_HTML_ID: u32 = 0xD010;
 pub const LOCAL_PNG_ID: u32 = 0xD011;
 pub const LOCAL_FILES_ID: u32 = 0xD012;
 /// Upper bound for any clipboard payload read locally or accepted from the remote
-/// (bytes). Remote data over it is dropped before it is copied.
+/// (bytes), before and after conversion. Remote data over it is dropped before it is
+/// copied; a local read stops once it is reached.
 pub const MAX_CLIP_BYTES: usize = 64 * 1024 * 1024;
+
+/// Most of the remote's reads of local files in progress at once. Each one holds up to
+/// a chunk of a file in memory until its answer is sent, and the remote picks the
+/// stream ids (one read per id), so without a limit a few kilobytes of requests could
+/// tie up gigabytes. Requests past it are answered with a failure; a real server reads
+/// a file one request at a time.
+pub const MAX_FILE_READS: usize = 4;
+
+/// Counts the remote's reads of local files from its request until the answer is
+/// handed to the RDP stack, up to [`MAX_FILE_READS`].
+#[derive(Debug, Default)]
+pub struct FileReadSlots(AtomicUsize);
+
+impl FileReadSlots {
+    /// Take a slot for a new read: `false` when [`MAX_FILE_READS`] are in progress, and
+    /// the request is to be answered with a failure.
+    pub fn try_acquire(&self) -> bool {
+        self.0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_FILE_READS).then_some(n + 1)
+            })
+            .is_ok()
+    }
+
+    /// A read [`try_acquire`](Self::try_acquire) let through was answered.
+    pub fn release(&self) {
+        let _ = self
+            .0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    }
+
+    /// The channel went away: no read is in progress any more.
+    pub fn reset(&self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
+
+    /// Reads in progress.
+    pub fn in_use(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Most bytes of remote files one paste may stage on this computer (the sizes the
+/// remote declares, which also bound what is written), however much space is free.
+pub const MAX_DOWNLOAD_BYTES: u64 = 64 << 30;
+/// Space a paste of remote files leaves free on the disk they are staged on.
+pub const DOWNLOAD_FREE_RESERVE: u64 = 1 << 30;
+
+/// How many more bytes of remote files a paste may stage: at most
+/// [`MAX_DOWNLOAD_BYTES`], and no more than leaves [`DOWNLOAD_FREE_RESERVE`] free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadBudget {
+    left: u64,
+}
+
+impl DownloadBudget {
+    /// For a paste staged where `free` bytes are free (`None`: unknown).
+    pub fn new(free: Option<u64>) -> Self {
+        let room = free.map_or(u64::MAX, |f| f.saturating_sub(DOWNLOAD_FREE_RESERVE));
+        Self {
+            left: room.min(MAX_DOWNLOAD_BYTES),
+        }
+    }
+
+    /// Whether files of these sizes fit, all together.
+    pub fn fits(&self, sizes: impl IntoIterator<Item = u64>) -> bool {
+        sizes
+            .into_iter()
+            .try_fold(0u64, u64::checked_add)
+            .is_some_and(|total| total <= self.left)
+    }
+
+    /// Take `size` bytes for one file: `false` (and nothing taken) if they don't fit in
+    /// what is left.
+    pub fn take(&mut self, size: u64) -> bool {
+        match self.left.checked_sub(size) {
+            Some(left) => {
+                self.left = left;
+                true
+            }
+            None => false,
+        }
+    }
+}
 
 impl ClipFormat {
     /// `(id, name)` to announce in a client format list.
@@ -298,7 +385,8 @@ pub const MAX_FILES: usize = 100_000;
 
 /// Make a remote-supplied relative path safe to create under a staging directory:
 /// `/` separators, no empty, `.` or `..` components, no drive letters, no NUL or
-/// control characters. Returns `None` if nothing usable remains.
+/// control characters, no Windows device names, no name ending in a dot or a space.
+/// Returns `None` if nothing usable remains.
 pub fn sanitize_relative_path(raw: &str) -> Option<String> {
     let parts: Vec<&str> = raw
         .split(['\\', '/'])
@@ -310,14 +398,19 @@ pub fn sanitize_relative_path(raw: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// One path component from the remote: no drive or stream colon, no control or bidi
-/// override characters (which can disguise `exe.txt` as `txt.exe`), and not a Windows
-/// device name (`CON`, `COM1.txt`, …), which opens a device instead of a file there.
+/// One path component from the remote: no drive or stream colon, no control, bidi
+/// override or line separator characters (which can disguise `exe.txt` as `txt.exe`,
+/// or break the name over lines), not a Windows device name (`CON`, `COM1.txt`,
+/// `CONIN$`, …), which opens a device instead of a file there, and not ending in a dot
+/// or a space, which Windows drops (`CON.` is `CON`, `a.txt ` another name for
+/// `a.txt`).
 fn safe_component(p: &str) -> bool {
     use crate::text::BIDI_CONTROLS;
     if p.contains(':')
-        || p.chars()
-            .any(|c| c.is_control() || BIDI_CONTROLS.contains(&c))
+        || p.ends_with(['.', ' '])
+        || p.chars().any(|c| {
+            c.is_control() || BIDI_CONTROLS.contains(&c) || matches!(c, '\u{2028}' | '\u{2029}')
+        })
     {
         return false;
     }
@@ -327,11 +420,25 @@ fn safe_component(p: &str) -> bool {
         .unwrap_or(p)
         .trim_end()
         .to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit());
-    !device
+    !windows_device(&stem)
+}
+
+/// Whether `stem` (a name up to its first dot, upper-cased) names a Windows device:
+/// `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, and `COM` or `LPT` followed by a
+/// digit or a superscript ¹, ² or ³ (which Windows counts as digits there).
+fn windows_device(stem: &str) -> bool {
+    if matches!(stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    stem.strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            let mut chars = n.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'), None)
+            )
+        })
 }
 
 /// Width and height from a PNG's IHDR, if `data` starts like a PNG.
@@ -346,11 +453,26 @@ pub fn png_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     Some((be(16)?, be(20)?))
 }
 
-/// Whether a PNG from the remote is small enough to put on the local clipboard
-/// (applications that paste it decode it; Transom doesn't).
+/// Whether a PNG is small enough to pass on, from the remote to the local clipboard or
+/// back: at most [`MAX_CLIP_BYTES`], and an image of at most [`MAX_IMAGE_PIXELS`]
+/// (applications that paste it decode it; Transom doesn't). The size comes from the
+/// header, before anything decodes it: a small file can declare a huge image.
 pub fn png_acceptable(data: &[u8]) -> bool {
-    png_dimensions(data)
-        .is_some_and(|(w, h)| w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS)
+    data.len() <= MAX_CLIP_BYTES
+        && png_dimensions(data)
+            .is_some_and(|(w, h)| w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS)
+}
+
+/// Whether a `width × height` image fits in a `CF_DIB` (32 bits per pixel, as
+/// [`image_to_dib`] writes it) of at most [`MAX_CLIP_BYTES`]: checked before a local
+/// image is decoded to make one.
+pub fn dib_fits(width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && (u64::from(width) * u64::from(height))
+            .saturating_mul(4)
+            .saturating_add(40)
+            <= MAX_CLIP_BYTES as u64
 }
 
 /// Encode a `FileGroupDescriptorW` (MS-RDPECLIP 2.2.5.2.3.1).
@@ -612,6 +734,115 @@ mod tests {
         }
         assert!(sanitize_relative_path("COM10").is_some()); // only COM1–COM9 are devices
         assert!(sanitize_relative_path("console.txt").is_some());
+    }
+
+    #[test]
+    fn superscript_device_names_and_trailing_dots_are_refused() {
+        // Finding: the device check counted bytes, and ¹ ² ³ are two bytes each.
+        for bad in [
+            "COM\u{00B9}",
+            "com\u{00B2}.txt",
+            "COM\u{00B3}",
+            "LPT\u{00B9}",
+            "lpt\u{00B2}",
+            "LPT\u{00B3}.log",
+            "CONIN$",
+            "conout$.txt",
+            "dir/CONIN$",
+            "COM0",
+            "LPT0.txt",
+            "NUL .txt",
+            // Windows drops a trailing dot or space: these are CON, a.txt and dir.
+            "CON.",
+            "a.txt ",
+            "dir./x",
+            "dir /x",
+            "name...",
+            "line\u{2028}break",
+        ] {
+            assert_eq!(sanitize_relative_path(bad), None, "{bad:?}");
+        }
+        for ok in [
+            "COM\u{00B9}0",
+            "COMX",
+            "LPT\u{2074}", // superscript four isn't a device digit
+            "CONINX$",
+            ".hidden",
+            "a. b",
+            "dir/.config/x",
+            "räksmörgås.txt",
+        ] {
+            assert!(sanitize_relative_path(ok).is_some(), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn file_reads_are_limited() {
+        let slots = FileReadSlots::default();
+        for _ in 0..MAX_FILE_READS {
+            assert!(slots.try_acquire());
+        }
+        // Thousands of requests with fresh stream ids get no more than the limit.
+        assert!((0..10_000).all(|_| !slots.try_acquire()));
+        assert_eq!(slots.in_use(), MAX_FILE_READS);
+        slots.release();
+        assert!(slots.try_acquire());
+        assert!(!slots.try_acquire());
+        slots.reset();
+        assert_eq!(slots.in_use(), 0);
+        // A late answer after a reset doesn't make room for more than the limit.
+        slots.release();
+        assert_eq!(slots.in_use(), 0);
+        assert!((0..MAX_FILE_READS).all(|_| slots.try_acquire()));
+        assert!(!slots.try_acquire());
+    }
+
+    #[test]
+    fn downloads_are_bounded() {
+        const GIB: u64 = 1 << 30;
+        // A declared size of u64::MAX, or sizes that overflow together, never fit.
+        let b = DownloadBudget::new(None);
+        assert!(!b.fits([u64::MAX]));
+        assert!(!b.fits([u64::MAX / 2 + 1, u64::MAX / 2 + 1]));
+        assert!(!b.fits([MAX_DOWNLOAD_BYTES + 1]));
+        assert!(b.fits([MAX_DOWNLOAD_BYTES]));
+        // The free space, less the reserve.
+        let b = DownloadBudget::new(Some(10 * GIB));
+        assert!(b.fits([4 * GIB, 5 * GIB]));
+        assert!(!b.fits([4 * GIB, 5 * GIB, 1]));
+        assert!(!DownloadBudget::new(Some(GIB / 2)).fits([1]));
+        assert!(DownloadBudget::new(Some(GIB / 2)).fits([0, 0]));
+        // A huge disk is still capped.
+        assert!(!DownloadBudget::new(Some(u64::MAX)).fits([MAX_DOWNLOAD_BYTES + 1]));
+        // Taking, file by file (sizes the remote reports only when asked).
+        let mut b = DownloadBudget::new(Some(3 * GIB));
+        assert!(b.take(GIB));
+        assert!(!b.take(GIB + 1));
+        assert!(b.take(GIB));
+        assert!(!b.take(1));
+        assert!(b.take(0));
+    }
+
+    #[test]
+    fn local_images_are_checked_before_decoding() {
+        let png = |w: u32, h: u32| {
+            let mut p = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            p.extend_from_slice(&w.to_be_bytes());
+            p.extend_from_slice(&h.to_be_bytes());
+            p
+        };
+        // A few bytes that declare 65535 × 65535 pixels.
+        assert!(!png_acceptable(&png(65535, 65535)));
+        assert!(png_acceptable(&png(8192, 8192)));
+        let mut big = png(16, 16);
+        big.resize(MAX_CLIP_BYTES + 1, 0);
+        assert!(!png_acceptable(&big));
+        // A DIB of a decoded image must fit the same limit: 4 bytes a pixel.
+        assert!(dib_fits(4096, 4095));
+        assert!(!dib_fits(4096, 4096));
+        assert!(!dib_fits(8192, 8192));
+        assert!(!dib_fits(0, 10));
+        assert!(!dib_fits(u32::MAX, u32::MAX));
     }
 
     #[test]
