@@ -37,6 +37,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clipboard: files from the remote computer named after a Windows device with a
   superscript digit (`COM¹`, `LPT³`) or after the console (`CONIN$`, `CONOUT$`), or
   whose name ends in a dot or a space, which Windows ignores, are no longer pasted.
+- The prompt for a certificate Transom can't verify now defaults to Cancel. It can
+  appear in the middle of a session, after a redirection or through an RD Gateway, and
+  pressing Enter while typing trusted the certificate for good; remembering it now
+  takes a click.
+- A list of trusted certificates (`known-hosts.toml`) that can't be used is no longer
+  silently replaced with an empty one, after which an attacker's certificate would get
+  the mild first-visit prompt instead of the "Server Identity Changed" warning.
+  Transom now tells you at startup: a damaged file is moved aside without overwriting
+  an earlier copy, and one it can't read is left alone and nothing is remembered until
+  it's readable again. Entries it can't read are kept and count as a changed
+  certificate, and two Transom processes no longer drop each other's certificates.
 - `.rdp` files are read without blocking the window and only up to the 1 MiB an `.rdp`
   file may be, so opening a FIFO, a device or a huge file can't hang Transom or fill its
   memory.

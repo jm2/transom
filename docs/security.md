@@ -45,11 +45,22 @@ What Transom protects, from whom, and where it falls short. Report problems as
 ## Certificates and credentials
 
 - Certificates are checked against the system's certificate authorities. Any other
-  certificate needs your decision, which you can have Transom remember; a remembered
-  certificate that changes is refused unless you explicitly accept it: the warning's
-  default and close actions cancel, and accepting is styled as the dangerous choice.
-  A server that redirects the connection to another computer can't vouch for that
-  computer's certificate; it's checked like any other.
+  certificate needs your decision, which you can have Transom remember. The prompt's
+  default and close actions cancel: it can appear in the middle of a session (after a
+  redirection, or through an RD Gateway) while you're typing, so remembering a
+  certificate takes a click, not Enter. A remembered certificate that changes is
+  refused unless you explicitly accept it, and accepting is styled as the dangerous
+  choice. A server that redirects the connection to another computer can't vouch for
+  that computer's certificate; it's checked like any other.
+- Remembered certificates are kept in `known-hosts.toml` in Transom's configuration
+  folder, which Transom windows and processes share without dropping each other's
+  entries (each change re-reads the file). If it can't be used at startup, Transom says
+  so, as a server you trusted would then get the first-visit prompt instead of the
+  changed-certificate warning: a damaged file is moved aside, to
+  `known-hosts.toml.broken-` and the date (never over an earlier copy), and a new list
+  started; a file it can't read is left as it is, and nothing is remembered until
+  Transom restarts with it readable. An entry whose fingerprint it can't read is kept,
+  and counts as a different certificate.
 - A saved or entered password is sent only with NLA, unless the connection's security
   is set to TLS Only or Allow Legacy RDP Security. When a server declines NLA, Transom
   asks first and says why: a server, or someone impersonating it, can decline it to

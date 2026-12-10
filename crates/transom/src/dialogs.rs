@@ -2,6 +2,7 @@
 //! Certificate, credential and profile-editor dialogs.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -14,16 +15,22 @@ use transom_view::core::profile::{Gateway, Profile};
 use transom_view::core::rdpfile::{split_host_port, valid_host};
 use transom_view::core::secrecy::SecretString;
 use transom_view::core::text::for_display;
-use transom_view::core::trust::TrustStatus;
+use transom_view::core::trust::{TrustLoad, TrustStatus};
 
 /// Ask whether to trust a certificate the system CA couldn't validate.
 ///
-/// A *changed* certificate is the dangerous case: the default and close responses
-/// cancel, and trusting it is styled destructive.
+/// The default and close responses cancel: the prompt can appear in the middle of a
+/// session (after a redirection, or through a gateway) while the user is typing, and
+/// Enter must not trust a certificate for good. A *changed* certificate is the
+/// dangerous case: trusting it is styled destructive. `store_warning`: the trust store
+/// couldn't be read at startup (see `AppState`); `can_remember`: whether trusting it
+/// for good is offered at all.
 pub fn certificate(
     parent: &impl IsA<gtk::Widget>,
     prompt: &CertPrompt,
     status: &TrustStatus,
+    store_warning: Option<&str>,
+    can_remember: bool,
     done: impl FnOnce(CertDecision) + 'static,
 ) {
     let info = &prompt.info;
@@ -48,6 +55,10 @@ pub fn certificate(
                  Desktop: Settings › System › Remote Desktop, or grdctl status).",
             ),
         ),
+    };
+    let body = match store_warning {
+        Some(w) => format!("{body}\n\n{w}"),
+        None => body,
     };
     let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
 
@@ -78,18 +89,18 @@ pub fn certificate(
 
     dialog.add_response("cancel", "_Cancel");
     dialog.add_response("once", "Connect _Once");
-    dialog.add_response("trust", "_Trust and Connect");
-    dialog.set_close_response("cancel");
-    match status {
-        TrustStatus::Changed { .. } => {
-            dialog.set_response_appearance("trust", adw::ResponseAppearance::Destructive);
-            dialog.set_default_response(Some("cancel"));
-        }
-        _ => {
-            dialog.set_response_appearance("trust", adw::ResponseAppearance::Suggested);
-            dialog.set_default_response(Some("trust"));
-        }
+    if can_remember {
+        dialog.add_response("trust", "_Trust and Connect");
+        dialog.set_response_appearance(
+            "trust",
+            match status {
+                TrustStatus::Changed { .. } => adw::ResponseAppearance::Destructive,
+                _ => adw::ResponseAppearance::Suggested,
+            },
+        );
     }
+    dialog.set_close_response("cancel");
+    dialog.set_default_response(Some("cancel"));
     let done = RefCell::new(Some(done));
     dialog.connect_response(None, move |_, response| {
         let d = match response {
@@ -101,6 +112,39 @@ pub fn certificate(
             f(d);
         }
     });
+    dialog.present(Some(parent));
+}
+
+/// Tell the user that the trust store at `path` couldn't be used at startup (see
+/// `TrustStore::open`).
+pub fn trust_store_problem(parent: &impl IsA<gtk::Widget>, path: &Path, load: &TrustLoad) {
+    let (heading, body) = match load {
+        TrustLoad::Loaded => return,
+        TrustLoad::Reset { moved_to, error } => (
+            "Trusted Certificates Set Aside",
+            format!(
+                "The list of server certificates you chose to trust couldn't be read, so \
+                 it was moved to {} and a new list started.\n\nUntil you trust them \
+                 again, servers you trusted before are shown as unverified, and a \
+                 changed certificate looks like a new one: compare fingerprints \
+                 carefully.\n\n{error}",
+                moved_to.display()
+            ),
+        ),
+        TrustLoad::Unavailable { error } => (
+            "Trusted Certificates Unavailable",
+            format!(
+                "The list of server certificates you chose to trust ({}) couldn't be \
+                 read: {error}\n\nUntil Transom is restarted with it readable, servers \
+                 you trusted before are shown as unverified, a changed certificate looks \
+                 like a new one, and certificates can't be remembered. The file is left \
+                 as it is.",
+                path.display()
+            ),
+        ),
+    };
+    let dialog = adw::AlertDialog::new(Some(heading), Some(&body));
+    dialog.add_response("close", "_Close");
     dialog.present(Some(parent));
 }
 

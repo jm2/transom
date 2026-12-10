@@ -12,7 +12,7 @@ use transom_view::core::engine::Finished;
 use transom_view::core::profile::ProfileStore;
 use transom_view::core::secrecy::SecretString;
 use transom_view::core::text::for_display;
-use transom_view::core::trust::TrustStore;
+use transom_view::core::trust::{TrustLoad, TrustStore};
 use transom_view_freerdp::FreeRdpEngine;
 
 use crate::session::Session;
@@ -64,6 +64,10 @@ pub const SHORTCUTS_STAY_LOCAL: bool = cfg!(target_os = "macos");
 pub struct AppState {
     pub profiles: ProfileStore,
     pub trust: RefCell<TrustStore>,
+    /// The trust store couldn't be read at startup: the notice the first window shows
+    /// (taken when shown), and what every certificate prompt adds for this run.
+    trust_notice: RefCell<Option<TrustLoad>>,
+    pub trust_warning: Option<&'static str>,
     pub engine: FreeRdpEngine,
     /// Engines still shutting down after their tab closed; awaited at exit.
     pub draining: RefCell<Vec<Finished>>,
@@ -103,28 +107,41 @@ impl AppState {
     fn new() -> Self {
         let config = glib::user_config_dir().join("transom");
         let trust_path = config.join("known-hosts.toml");
-        let trust = TrustStore::load(&trust_path).unwrap_or_else(|e| {
-            // Keep the unreadable file for the user to inspect; never overwrite it.
-            let aside = trust_path.with_extension("toml.broken");
-            tracing::error!(
-                "{}: {e}; moved to {}",
-                trust_path.display(),
-                aside.display()
-            );
-            match std::fs::rename(&trust_path, &aside) {
-                Ok(()) => TrustStore::load(&trust_path),
-                // Can't move it (read-only directory?): keep going with a separate,
-                // empty store rather than overwriting the original.
-                Err(_) => TrustStore::load(config.join("known-hosts.recovered.toml")),
+        // A file that can't be parsed is moved aside (never over an earlier copy); one
+        // that can't be read is left alone and nothing is saved this run, rather than
+        // carrying on with an empty store saved over the real one. Either way the
+        // first window says so: a server that was trusted before now gets the
+        // first-visit prompt, not the changed-certificate warning.
+        let (trust, load) = TrustStore::open(&trust_path);
+        let trust_warning = match &load {
+            TrustLoad::Loaded => None,
+            TrustLoad::Reset { moved_to, error } => {
+                tracing::error!(
+                    "{}: {error}; moved to {}",
+                    trust_path.display(),
+                    moved_to.display()
+                );
+                Some(
+                    "The certificates you trusted before were set aside at startup (the \
+                     file was damaged), so Transom can't tell whether this one changed.",
+                )
             }
-            .unwrap_or_else(|_| {
-                TrustStore::load(glib::user_runtime_dir().join("transom-known-hosts.toml"))
-                    .unwrap_or_else(|e| panic!("no usable trust store location: {e}"))
-            })
-        });
+            TrustLoad::Unavailable { error } => {
+                tracing::error!(
+                    "{}: {error}; certificates won't be remembered this run",
+                    trust_path.display()
+                );
+                Some(
+                    "The certificates you trusted before couldn't be read, so Transom \
+                     can't tell whether this one changed, nor remember it.",
+                )
+            }
+        };
         Self {
             profiles: ProfileStore::new(config.join("profiles")),
             trust: RefCell::new(trust),
+            trust_notice: RefCell::new(Some(load).filter(|l| *l != TrustLoad::Loaded)),
+            trust_warning,
             engine: FreeRdpEngine::new(glib::user_cache_dir().join("transom").join("freerdp")),
             draining: RefCell::new(Vec::new()),
             sessions: RefCell::new(Vec::new()),
@@ -207,6 +224,13 @@ impl AppState {
 pub fn new_window(app: &adw::Application, state: &Rc<AppState>) -> Rc<MainWindow> {
     let w = MainWindow::new(app, state.clone());
     state.windows.borrow_mut().push(w.clone());
+    // A trust store that couldn't be read: said in the first window, once it's shown.
+    if let Some(load) = state.trust_notice.borrow_mut().take() {
+        let (window, path) = (w.window.clone(), state.trust.borrow().path().to_owned());
+        glib::idle_add_local_once(move || {
+            crate::dialogs::trust_store_problem(&window, &path, &load)
+        });
+    }
     w
 }
 
