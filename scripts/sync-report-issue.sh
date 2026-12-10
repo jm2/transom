@@ -9,9 +9,10 @@
 # this exact TITLE, if any; 3 (changes) opens it, or updates its body, with INTRO's
 # text, REPORT's and a footer; anything else (2: a source couldn't be queried, 1: the
 # check failed) leaves the issue alone and exits 1, failing the job. Editing an issue
-# notifies no one, so when the report's table rows (lines starting "| `") differ from
-# the issue's, a comment says so first (should the edit fail, the next run comments
-# again rather than never).
+# notifies no one, so when the report's entries differ from the issue's, a comment says
+# so first (should the edit fail, the next run comments again rather than never). The
+# entries are the table rows and list items that start with code ("| `", "- `"): the
+# container check lists where each moved tag points now, which changes if it moves again.
 set -uo pipefail
 title=${1:?TITLE} status=${2:?STATUS} report=${3:?REPORT} intro=${4:?INTRO}
 : "${REPOSITORY:?}" "${GITHUB_RUN_ID:?}"
@@ -40,7 +41,7 @@ trap 'rm -f "$body" "$old" "$comment"' EXIT
     echo "_Updated by the Bundled libraries workflow, run ${GITHUB_RUN_ID}._"
 } > "$body"
 if [ -n "$number" ]; then
-    rows() { tr -d '\r' | grep '^| `' || true; }
+    rows() { tr -d '\r' | grep -E '^(\| |- )`' || true; }
     # pipefail: a failed read stops here, rather than look like a changed list.
     gh issue view "$number" --repo "$REPOSITORY" --json body --jq .body | rows > "$old" \
         || { echo "couldn't read issue #$number" >&2; exit 1; }

@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Offline tests of the workflows' supply-chain rules: every action is pinned by commit
 SHA, every checkout drops its token, and every container is pinned by digest
-(scripts/container-pins.py, whose --check and --update are tested here too)."""
+(scripts/container-pins.py, whose --check and --update are tested here too, and so is
+scripts/sync-report-issue.sh with its report)."""
 
 import contextlib
 import datetime
 import importlib.util
 import io
+import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -139,6 +142,46 @@ class ContainerPinsTest(unittest.TestCase):
         self.assertIn("image: ghcr.io/o/i:t-1@sha256:" + self.D1 + " # t-1, 2026-01-05\n", a)
         self.assertIn("      options: --privileged\n", a)
         self.assertIn(self.D2, (self.dir / "b.yml").read_text())
+
+    def test_the_issue_is_commented_on_when_a_tag_moves_again(self):
+        # scripts/sync-report-issue.sh against a fake gh that keeps the issue's body.
+        fake = self.dir / "bin"
+        fake.mkdir()
+        (fake / "gh").write_text(
+            "#!/bin/bash\n"
+            'echo "$1 $2" >> "$FAKE_DIR/log"\n'
+            'case "$1 $2" in\n'
+            '  "issue list") cat "$FAKE_DIR/number" ;;\n'
+            '  "issue view") cat "$FAKE_DIR/body" ;;\n'
+            '  "issue create"|"issue edit") cp "${@: -1}" "$FAKE_DIR/body" ;;\n'
+            "esac\n")
+        (fake / "gh").chmod(0o755)
+        (self.dir / "number").write_text("")
+        (self.dir / "intro.md").write_text("Intro.\n")
+        env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "FAKE_DIR": str(self.dir),
+               "TMPDIR": str(self.dir), "REPOSITORY": "o/r", "GITHUB_RUN_ID": "1"}
+        env.pop("RUNNER_TEMP", None)
+        script = Path(__file__).resolve().parent / "sync-report-issue.sh"
+        trixie = ("debian", "trixie")
+        old_enough = datetime.date(2026, 1, 1) + datetime.timedelta(days=cp.MIN_AGE_DAYS)
+
+        def sync(current):
+            """Run the check with debian:trixie at CURRENT, then sync; gh's calls."""
+            now = {trixie: "sha256:" + current, ("ghcr.io/o/i", "t-1"): "sha256:" + self.D1}
+            status, out, _ = self.run_main("--check", now, old_enough)
+            (self.dir / "report.md").write_text(out)
+            (self.dir / "log").write_text("")
+            subprocess.run(["bash", str(script), "T", str(status), str(self.dir / "report.md"),
+                            str(self.dir / "intro.md")], env=env, check=True)
+            return (self.dir / "log").read_text().split("\n")[:-1]
+
+        self.assertEqual(sync(self.D2), ["issue list", "issue create"])
+        (self.dir / "number").write_text("7\n")
+        self.assertEqual(sync(self.D2), ["issue list", "issue view", "issue edit"])
+        # The table (pinned digest and date) stays the same; where the tag points doesn't.
+        self.assertEqual(sync("3" * 64), ["issue list", "issue view", "issue comment", "issue edit"])
+        self.assertEqual(sync("3" * 64), ["issue list", "issue view", "issue edit"])
+        self.assertEqual(sync(self.D1), ["issue list", "issue close"])
 
     def test_registry_names(self):
         self.assertEqual(cp.split_name("debian"), ("registry-1.docker.io", "library/debian"))
