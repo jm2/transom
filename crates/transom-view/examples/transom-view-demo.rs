@@ -225,10 +225,8 @@ fn parse() -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .init();
+    // RUST_LOG, but never sspi's debug output, which holds the password.
+    transom_view_core::logging::init(tracing_subscriber::EnvFilter::from_default_env());
     let args = match parse() {
         Ok(a) => a,
         Err(e) => {

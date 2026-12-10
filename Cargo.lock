@@ -3546,6 +3546,7 @@ dependencies = [
  "tracing-subscriber",
  "transom-macos",
  "transom-view",
+ "transom-view-core",
  "transom-view-freerdp",
  "windows-native-keyring-store",
  "winresource",
@@ -3595,6 +3596,8 @@ dependencies = [
  "sha2",
  "thiserror",
  "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

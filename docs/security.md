@@ -63,6 +63,11 @@ What Transom protects, from whom, and where it falls short. Report problems as
   Windows Error Reporting isn't affected.
 - FreeRDP's packet traces (`WLOG_LEVEL=TRACE`) include the password: don't enable them
   for a connection you care about.
+- The IronRDP engine's CredSSP library (sspi) logs the password at debug level. Transom
+  and its example programs hold the `sspi` log target at `info` whatever `RUST_LOG`
+  asks for (`transom_view_core::logging`), so `RUST_LOG=debug` or `RUST_LOG=sspi=trace`
+  don't show it. A program that installs its own `tracing` subscriber must add that cap
+  too.
 - The remote computer can read your clipboard only while the session has focus (in
   multi-monitor mode, any of its windows), and only what was offered to it: what you
   copy in other apps is offered when you come back to the session, not before. The

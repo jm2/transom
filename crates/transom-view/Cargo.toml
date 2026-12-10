@@ -34,8 +34,10 @@ sha2.workspace = true
 transom-view-freerdp.workspace = true
 # transom-view-ironrdp: `--engine ironrdp`, the second engine (#20).
 transom-view-ironrdp.workspace = true
-# tracing-subscriber: RUST_LOG output in the demo.
+# tracing-subscriber: RUST_LOG output in the demo, through transom_view_core::logging
+# (which caps sspi, whose debug output holds the password).
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
+transom-view-core = { workspace = true, features = ["logging"] }
 
 [lints]
 workspace = true
