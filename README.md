@@ -120,11 +120,13 @@ Packages for Linux (Flatpak, `.deb`, `.rpm`, Arch), macOS (`.dmg`) and Windows (
 and `.zip`) are on the [Releases](https://github.com/jm2/transom/releases) page. They
 aren't signed yet (no Apple notarisation, Windows Authenticode or package-manager GPG
 key). Each release has a `SHA256SUMS.txt` and GitHub build provenance, which ties each
-file to the release workflow and the release tag's commit; verify a download with:
+file to the release workflow and the release tag's commit. Verify a download with the
+[GitHub CLI](https://cli.github.com/) (`gh`), on Linux or macOS in bash or zsh (on macOS,
+`shasum -a 256` in place of `sha256sum`; for Windows' PowerShell, see
+[SECURITY.md](SECURITY.md#verifying-a-download)):
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS.txt
-# The tag's commit; stop if it can't be looked up (an empty digest isn't checked).
 commit="$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" && [ -n "$commit" ] &&
 gh attestation verify transom-amd64.deb --repo jm2/transom \
     --signer-workflow jm2/transom/.github/workflows/release.yml \

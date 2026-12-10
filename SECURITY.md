@@ -57,17 +57,36 @@ signed ad hoc, so macOS asks before its first launch), no Authenticode signature
 Windows (SmartScreen may warn), no GPG signature for the `.deb`, `.rpm` or Arch packages,
 and no Flatpak repository. What each release has instead is a `SHA256SUMS.txt` over its
 exact assets and GitHub build provenance for each asset, which ties it to the release
-workflow, the release tag and its commit. Check a download against both:
+workflow, the release tag and its commit. Check a download against both, with the
+[GitHub CLI](https://cli.github.com/) (`gh`). On Linux or macOS, in bash or zsh (on
+macOS, `shasum -a 256` in place of `sha256sum`):
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS.txt
-# The tag's commit; stop if it can't be looked up (an empty digest isn't checked).
 commit="$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" && [ -n "$commit" ] &&
 gh attestation verify transom-amd64.deb --repo jm2/transom \
     --signer-workflow jm2/transom/.github/workflows/release.yml \
     --source-ref refs/tags/vX.Y.Z --source-digest "$commit" \
     --deny-self-hosted-runners
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+$f = 'transom-windows-x86_64-setup.exe'
+$line = '{0}  {1}' -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f
+if ((Get-Content SHA256SUMS.txt) -notcontains $line) { throw "$f doesn't match SHA256SUMS.txt" }
+$commit = gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha
+if ($commit) {
+    gh attestation verify $f --repo jm2/transom `
+        --signer-workflow jm2/transom/.github/workflows/release.yml `
+        --source-ref refs/tags/vX.Y.Z --source-digest $commit `
+        --deny-self-hosted-runners
+} else { throw "couldn't look up the commit of vX.Y.Z" }
+```
+
+Both stop if the tag's commit can't be looked up: `gh` doesn't check an empty
+`--source-digest`.
 
 A `SHA256SUMS.txt` downloaded from the same page only proves the download wasn't
 damaged; the attestation, checked by `gh` against GitHub's signing service, is what
