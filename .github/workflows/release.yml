@@ -574,26 +574,46 @@ jobs:
             echo EOF
           } >> "$GITHUB_OUTPUT"
       # A rerun must never rewrite assets of a release that's already published:
-      # only a missing release or exactly one draft for this tag may proceed.
-      - name: Refuse to modify a published release
+      # only a missing release, or exactly one draft for this tag holding nothing
+      # but files this run replaces, may proceed. The release action replaces
+      # assets by name and leaves others alone, so any other file would be
+      # published unchecked.
+      - name: Refuse a published release, or a draft with other files
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          set -euo pipefail
           # A failed lookup must not look like "no release exists".
           if ! listing="$(gh api --paginate "repos/${REPOSITORY}/releases" \
-                --jq ".[] | select(.tag_name == \"${TAG}\") | .draft")"; then
+                --jq ".[] | select(.tag_name == \"${TAG}\") | \"\(.id) \(.draft)\"")"; then
             echo "could not list the releases for ${TAG}; refusing to publish unchecked" >&2
             exit 1
           fi
-          mapfile -t drafts < <(grep -v '^$' <<< "${listing}" || true)
-          case "${#drafts[@]}:${drafts[0]:-}" in
-            0:) echo "no release for ${TAG} yet; a draft will be created" ;;
-            1:true) echo "one draft exists for ${TAG}; its assets will be replaced" ;;
-            1:false) echo "release ${TAG} is already published; refusing to modify it" >&2; exit 1 ;;
-            *) echo "found ${#drafts[@]} releases for ${TAG}; refusing to guess" >&2; exit 1 ;;
+          mapfile -t releases < <(grep -v '^$' <<< "${listing}" || true)
+          case "${#releases[@]}" in
+            0) echo "no release for ${TAG} yet; a draft will be created"; exit 0 ;;
+            1) read -r id draft <<< "${releases[0]}" ;;
+            *) echo "found ${#releases[@]} releases for ${TAG}; refusing to guess" >&2; exit 1 ;;
           esac
+          if [ "${draft}" != true ]; then
+            echo "release ${TAG} is already published; refusing to modify it" >&2
+            exit 1
+          fi
+          if ! names="$(gh api --paginate "repos/${REPOSITORY}/releases/${id}/assets" --jq '.[].name')"; then
+            echo "could not list the draft's assets for ${TAG}; refusing to publish unchecked" >&2
+            exit 1
+          fi
+          read -r -a expected <<< "$RELEASE_ASSETS"
+          extra="$(LC_ALL=C comm -23 <(grep -v '^$' <<< "${names}" | LC_ALL=C sort -u || true) \
+            <(printf '%s\n' "${expected[@]}" SHA256SUMS.txt | LC_ALL=C sort -u))"
+          if [ -n "${extra}" ]; then
+            echo "the draft for ${TAG} holds files this run wouldn't replace; delete them from the draft, then run again:" >&2
+            sed 's/^/  /' <<< "${extra}" >&2
+            exit 1
+          fi
+          echo "one draft exists for ${TAG}; its assets will be replaced"
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}

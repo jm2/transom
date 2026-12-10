@@ -119,7 +119,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tag and its commit (verify with `gh attestation verify … --source-ref
   refs/tags/vX.Y.Z --source-digest <commit>`; SECURITY.md); it verifies every
   attestation before publishing, and publishes exactly the expected files, checked
-  against `SHA256SUMS.txt`.
+  against `SHA256SUMS.txt`. Run again on the tag, it replaces the draft's files, and
+  refuses a release that's published or a draft holding any other file.
 - Build containers for CI and releases are pinned by digest, and a daily check opens
   an issue when a pinned tag moves. Upstream FreeRDP and pcsc-lite tarballs are checked
   against their projects' OpenPGP keys before a pin moves (`scripts/verify-upstream.sh`).

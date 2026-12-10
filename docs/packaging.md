@@ -21,8 +21,9 @@ as its `tag` input), it checks that the tag is annotated and its commit is on `m
 builds every package from that commit, writes `SHA256SUMS.txt` over the exact asset
 list, attests build provenance, verifies each asset's attestation names the tag and its
 commit, and creates a **draft** release from exactly those assets, checked against
-`SHA256SUMS.txt`, with the tag's changelog section. Anyone can check an asset's
-provenance:
+`SHA256SUMS.txt`, with the tag's changelog section. Run again on the tag, it replaces
+the draft's assets; it refuses a published release, and a draft holding any other
+file (delete that file from the draft first). Anyone can check an asset's provenance:
 
 ```sh
 # The tag's commit; stop if it can't be looked up (an empty digest isn't checked).
