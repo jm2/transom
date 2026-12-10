@@ -118,8 +118,12 @@ pub enum TrustLoad {
     /// Read, or there was none yet.
     Loaded,
     /// The file couldn't be parsed: it was moved to `moved_to` (never over an earlier
-    /// copy), and the store starts empty.
-    Reset { moved_to: PathBuf, error: String },
+    /// copy), and the store starts empty. `None` when another Transom moved it aside
+    /// first: the copy is beside where the file was, under a name this one doesn't know.
+    Reset {
+        moved_to: Option<PathBuf>,
+        error: String,
+    },
     /// The file couldn't be read, or a damaged one couldn't be moved aside: the store
     /// is empty for this run, and saves nothing, so the file is left as it is.
     Unavailable { error: String },
@@ -329,7 +333,6 @@ impl TrustStore {
         // certificates trusted before are set aside all the same, so say so.
         if matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound)
         {
-            let moved_to = path.parent().map(Path::to_path_buf).unwrap_or_default();
             return (
                 Self {
                     path,
@@ -338,7 +341,7 @@ impl TrustStore {
                     unsaved: BTreeMap::new(),
                 },
                 TrustLoad::Reset {
-                    moved_to,
+                    moved_to: None,
                     error: "the file was damaged; another Transom moved it aside".into(),
                 },
             );
@@ -362,7 +365,7 @@ impl TrustStore {
                         unsaved: BTreeMap::new(),
                     },
                     TrustLoad::Reset {
-                        moved_to,
+                        moved_to: Some(moved_to),
                         error: e.to_string(),
                     },
                 ),
@@ -614,7 +617,11 @@ mod tests {
         let path = d.0.join("known-hosts.toml");
         std::fs::write(&path, "hosts = 5").unwrap();
         let (s, load) = TrustStore::open(&path);
-        let TrustLoad::Reset { moved_to, .. } = load else {
+        let TrustLoad::Reset {
+            moved_to: Some(moved_to),
+            ..
+        } = load
+        else {
             panic!("{load:?}")
         };
         assert!(s.saves());
@@ -624,7 +631,8 @@ mod tests {
         std::fs::write(&path, "[[[").unwrap();
         let (_, load) = TrustStore::open(&path);
         let TrustLoad::Reset {
-            moved_to: second, ..
+            moved_to: Some(second),
+            ..
         } = load
         else {
             panic!("{load:?}")
@@ -669,7 +677,10 @@ mod tests {
         // starts empty and saves, and the user is still told the history was set aside.
         std::fs::remove_file(&path).unwrap();
         let (s, load) = TrustStore::recover(path.clone());
-        assert!(matches!(load, TrustLoad::Reset { .. }), "{load:?}");
+        assert!(
+            matches!(load, TrustLoad::Reset { moved_to: None, .. }),
+            "{load:?}"
+        );
         assert!(s.saves());
         assert_eq!(s.check("pc.lan", 3389, &a), TrustStatus::Unknown);
     }

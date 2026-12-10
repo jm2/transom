@@ -124,11 +124,16 @@ pub fn trust_store_problem(parent: &impl IsA<gtk::Widget>, path: &Path, load: &T
             "Trusted Certificates Set Aside",
             format!(
                 "The list of server certificates you chose to trust couldn't be read, so \
-                 it was moved to {} and a new list started.\n\nUntil you trust them \
-                 again, servers you trusted before are shown as unverified, and a \
-                 changed certificate looks like a new one: compare fingerprints \
-                 carefully.\n\n{error}",
-                moved_to.display()
+                 {} and a new list started.\n\nUntil you trust them again, servers you \
+                 trusted before are shown as unverified, and a changed certificate \
+                 looks like a new one: compare fingerprints carefully.\n\n{error}",
+                match moved_to {
+                    Some(to) => format!("it was moved to {}", to.display()),
+                    None => format!(
+                        "another Transom window moved it aside (a copy is kept in {})",
+                        path.parent().unwrap_or(path).display()
+                    ),
+                }
             ),
         ),
         TrustLoad::Unavailable { error } => (

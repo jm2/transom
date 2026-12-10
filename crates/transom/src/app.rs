@@ -116,11 +116,14 @@ impl AppState {
         let trust_warning = match &load {
             TrustLoad::Loaded => None,
             TrustLoad::Reset { moved_to, error } => {
-                tracing::error!(
-                    "{}: {error}; moved to {}",
-                    trust_path.display(),
-                    moved_to.display()
-                );
+                match moved_to {
+                    Some(to) => tracing::error!(
+                        "{}: {error}; moved to {}",
+                        trust_path.display(),
+                        to.display()
+                    ),
+                    None => tracing::error!("{}: {error}", trust_path.display()),
+                }
                 Some(
                     "The certificates you trusted before were set aside at startup (the \
                      file was damaged), so Transom can't tell whether this one changed.",
