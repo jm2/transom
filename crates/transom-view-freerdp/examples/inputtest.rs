@@ -4,6 +4,8 @@
 //!
 //! `inputtest HOST[:PORT] USER --password-file F --trust SHA256 [--wait-ms N]`
 
+mod common;
+
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -198,16 +200,22 @@ fn main() -> ExitCode {
         video_decode: Default::default(),
         redirections: Default::default(),
     };
-    let dir = std::env::temp_dir().join("transom-inputtest-freerdp");
-    let (tx, rx) = mpsc::channel();
-    let handle = match FreeRdpEngine::new(dir).connect(config, Box::new(move |e| drop(tx.send(e))))
-    {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::FAILURE;
-        }
+    let Ok(dir) = common::PrivateDir::new("transom-inputtest-freerdp") else {
+        eprintln!(
+            "can't create a private directory for FreeRDP in {:?}",
+            std::env::temp_dir()
+        );
+        return ExitCode::FAILURE;
     };
+    let (tx, rx) = mpsc::channel();
+    let handle =
+        match FreeRdpEngine::new(dir.path()).connect(config, Box::new(move |e| drop(tx.send(e)))) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        };
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut connected_at = None;
     loop {
