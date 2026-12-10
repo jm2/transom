@@ -196,6 +196,9 @@ Arch Linux:
 sudo pacman -S rust clang freerdp gtk4 libadwaita libsecret ffmpeg
 ```
 
+The tests (`scripts/verify.sh`) also need `python3` and the `openssl` command: one of
+them runs the FreeRDP engine against a small fake server with a throwaway certificate.
+
 Then build:
 
 ```sh
