@@ -56,6 +56,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `.rdp` files are read without blocking the window and only up to the 1 MiB an `.rdp`
   file may be, so opening a FIFO, a device or a huge file can't hang Transom or fill its
   memory.
+- Transom no longer builds against FreeRDP older than 3.33.1 (it used to only warn),
+  and refuses to connect when the FreeRDP library it runs with is older, with a message
+  that says so. Older releases have known security problems a server can exploit,
+  among them, in 3.15 to 3.32, a use-after-free when the server resizes the desktop
+  while the screen is being painted. The packages already required 3.33.1; this covers
+  builds from source and a library replaced after installation.
 - Connections require TLS 1.2 or later and OpenSSL security level 2, set explicitly
   rather than left to FreeRDP's defaults.
 - Linux and macOS: Transom turns off core dumps, which would hold the session's

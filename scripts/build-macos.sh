@@ -97,8 +97,8 @@ export LIBCLANG_PATH="$BREW/opt/llvm/lib"   # bindgen
 # Compiling only: --no-build bundles a binary without them.
 if (( BUILD )); then
     if [[ -x $PKG_CONFIG ]]; then
-        check_modules "$PKG_CONFIG" "gtk4 4.16" "libadwaita-1 1.6" "freerdp3 3.15" \
-            "freerdp-client3 3.15" "winpr3 3.15"
+        check_modules "$PKG_CONFIG" "gtk4 4.16" "libadwaita-1 1.6" "freerdp3 3.33.1" \
+            "freerdp-client3 3.33.1" "winpr3 3.33.1"
     else
         problem "pkg-config: brew install pkg-config"
     fi

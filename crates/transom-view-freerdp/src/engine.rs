@@ -61,10 +61,39 @@ impl FreeRdpEngine {
         // SAFETY: returns a pointer to a static NUL-terminated string.
         unsafe { cstr_lossy(ffi::freerdp_get_version_string()) }
     }
+
+    /// Whether the FreeRDP library in use at runtime is [`MIN_FREERDP`] or later. The
+    /// build requires that too, but the library loaded at runtime can be older than
+    /// the headers it was built against.
+    pub fn freerdp_supported() -> bool {
+        let (mut major, mut minor, mut revision) = (0, 0, 0);
+        // SAFETY: FreeRDP writes three ints through the pointers, which are valid.
+        unsafe { ffi::freerdp_get_version(&mut major, &mut minor, &mut revision) };
+        version_supported((major, minor, revision))
+    }
+}
+
+/// The oldest FreeRDP Transom connects with: older releases have known security
+/// problems a server can exploit. Among them, in 3.15 to 3.32 `gdi_ResetGraphics`
+/// resizes the desktop without the update lock, racing the engine's paint callbacks
+/// reading the primary buffer (a use-after-free); 3.33.0 added the lock. build.rs
+/// requires the same release.
+pub const MIN_FREERDP: (i32, i32, i32) = (3, 33, 1);
+
+fn version_supported(version: (i32, i32, i32)) -> bool {
+    version >= MIN_FREERDP
 }
 
 impl RdpEngine for FreeRdpEngine {
     fn connect(&self, config: SessionConfig, sink: EventSink) -> Result<EngineHandle, EngineError> {
+        if !Self::freerdp_supported() {
+            let (major, minor, revision) = MIN_FREERDP;
+            return Err(EngineError::Init(format!(
+                "FreeRDP {} is too old: Transom needs {major}.{minor}.{revision} or later, \
+                 as older releases have security problems a server can exploit",
+                Self::freerdp_version()
+            )));
+        }
         // Host names come from files and links; FreeRDP reads some as Unix socket
         // paths or open file descriptors (`valid_host`).
         if !valid_host(&config.host) {
@@ -2000,5 +2029,27 @@ unsafe fn send_ctrl_alt_del(input: *mut ffi::rdpInput) {
                 )
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freerdp_older_than_3_33_1_is_refused() {
+        // 3.15 to 3.32 race a desktop resize against painting (use-after-free).
+        for old in [(3, 15, 0), (3, 32, 2), (3, 33, 0), (2, 99, 99)] {
+            assert!(!version_supported(old), "{old:?}");
+        }
+        for ok in [(3, 33, 1), (3, 34, 0), (3, 34, 2), (4, 0, 0)] {
+            assert!(version_supported(ok), "{ok:?}");
+        }
+        // The library this was built and linked against passed build.rs's check.
+        assert!(
+            FreeRdpEngine::freerdp_supported(),
+            "{}",
+            FreeRdpEngine::freerdp_version()
+        );
     }
 }
