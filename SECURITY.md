@@ -33,15 +33,18 @@ takes it from trixie-backports).
 
 The macOS and Windows packages also carry Mozilla's CA certificates (as Homebrew and
 MSYS2 ship them), which FreeRDP checks server certificates against by default, and
-OpenSSL's own configuration and modules, which OpenSSL uses rather than files in
-Homebrew's prefix. Environment variables you set still win: `SSL_CERT_FILE` or
+OpenSSL's legacy provider (MD4 and RC4, for RDP licensing and NTLM). The macOS package
+also has its own OpenSSL configuration (empty), which OpenSSL reads rather than files
+in Homebrew's prefix; the Windows package has none, and OpenSSL looks for one only in
+the install folder. Environment variables you set still win: `SSL_CERT_FILE` or
 `SSL_CERT_DIR` (on macOS, with `launchctl setenv`) replaces the bundled certificates,
 for example to trust an organisation's CA, and on Windows `OPENSSL_CONF` and
 `OPENSSL_MODULES` are honoured too.
 
-The Rust crates Transom builds are checked against the RustSec advisory database on
-every change and daily, both main's and the latest release's
-([Rust advisories](.github/workflows/advisories.yml)). Crates that run code at build
+The Rust crates Transom builds are checked against the RustSec advisory database: CI
+checks the tree on every pull request and push to `main`, and the
+[Rust advisories](.github/workflows/advisories.yml) workflow checks both main's and the
+latest release's `Cargo.lock` daily (and when run by hand). Crates that run code at build
 time (build scripts, proc-macros) are on an allow-list (`deny.toml`,
 `scripts/build-time-crates.py`). Build containers are pinned by digest, and upstream
 source tarballs are checked against their projects' signing keys before their pins move
