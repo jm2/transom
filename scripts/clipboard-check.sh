@@ -183,7 +183,7 @@ run_focus_demo() { # log-file monitor2 demo-args...
     local log=$1 m2=$2; shift 2
     # The bridge's and the channel's debug lines (no clipboard contents) show who
     # refused a read.
-    local filter="transom_view::clipboard=debug,transom_view_freerdp::cliprdr=debug"
+    local filter="transom_view::clipboard=debug,transom_view_freerdp::cliprdr=debug,transom_view_ironrdp::cliprdr=debug"
     podman rm -f "$fc" >/dev/null 2>&1 || true
     podman run --rm --name "$fc" --network host --userns=keep-id \
         -e SCALE=1 -e MONITOR=1600x1000 -e MONITOR2="$m2" -e SCALE2_STATIC=1 \
