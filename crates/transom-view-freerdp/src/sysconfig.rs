@@ -15,8 +15,16 @@
 //! its `WinPR` subfolder (another FreeRDP client's machine settings don't apply to
 //! Transom, and the Windows installer can lock the folder down), and refuses to
 //! connect while another account could have written to them: before each connection,
-//! and again before each attempt and redirection, which read them again. Missing
-//! folders and files are fine.
+//! and again as each attempt starts (redirections included, and with FreeRDP 3.27 or
+//! later, FreeRDP's own retries), since each reads them again.
+//!
+//! Each folder is walked as the system resolves its path, from the top: every folder
+//! on the way, every link, and the way to what that points to, then each entry in the
+//! folder the same way. A missing folder is fine once what exists of the way to it is:
+//! otherwise another account could create it just after the check. The system
+//! configuration folder itself (`/etc`, `C:\ProgramData`) and those above it count
+//! only if the folder exists: whether other accounts may create folders there, as
+//! every account may in `C:\ProgramData`, is the platform's (docs/security.md).
 //!
 //! WinPR also reads `KeyboardMapping.json` from a data folder compiled in (MSYS2's:
 //! `\clang64\share\WinPR`, on the current drive), but only through
@@ -27,12 +35,16 @@
 use std::collections::BTreeSet;
 use std::ffi::{CStr, OsString, c_char};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Once;
 
 use crate::ffi;
 
 const TRUE: ffi::BOOL = 1;
+/// `KNOWN_PATH_SYSTEM_CONFIG_HOME` (`winpr/path.h`), which older headers lack.
+const SYSTEM_CONFIG_HOME: ffi::eKnownPathTypes = 7;
+/// The most links one walk follows (Linux's own limit), so that a loop ends.
+const MAX_LINKS: u32 = 40;
 
 /// The files FreeRDP 3.34 and WinPR read from these folders. Everything in a folder is
 /// checked; these are also checked by name, in case the folder can't be listed.
@@ -70,35 +82,41 @@ struct Finding {
     problem: Problem,
 }
 
-/// How FreeRDP uses a path, which decides what others may do to it.
+/// How a path is used, which decides what others may do to it.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
-    /// A configuration folder, or something in one: nobody else may change it.
+    /// A configuration folder, something in one, or a link: nobody else may change it.
     Config,
-    /// A folder above one: nobody else may replace what is in it.
+    /// A folder on the way to one: nobody else may replace what is in it.
     Ancestor,
 }
 
 /// One existing path, as the platform's check sees it.
-#[derive(Debug)]
+#[derive(Debug, Clone, Default)]
 struct Inspected {
-    /// A symbolic link or other reparse point (what it points to is checked separately).
-    link: bool,
+    /// What a symbolic link or junction points to, as it says it.
+    link: Option<PathBuf>,
+    /// What is wrong with it as configuration, a link or where a walk ends
+    /// ([`Role::Config`]).
     problem: Option<Problem>,
+    /// What is wrong with it as a folder on the way ([`Role::Ancestor`]).
+    above: Option<Problem>,
 }
 
 /// The platform's check of one path: `Ok(None)` if it doesn't exist.
-type Inspect<'a> = &'a dyn Fn(&Path, Role) -> io::Result<Option<Inspected>>;
+type Inspect<'a> = &'a dyn Fn(&Path) -> io::Result<Option<Inspected>>;
 
 /// Check FreeRDP's and WinPR's system configuration folders. The error says which
 /// path is wrong, what is wrong with it, and how to fix it.
 pub(crate) fn check() -> Result<(), String> {
     use_own_folders();
+    let (base, dirs) = folders()?;
     let me = platform::Me::current();
-    let inspect = |path: &Path, role| platform::inspect(path, role, &me);
-    let dirs = folders();
+    let inspect = |path: &Path| platform::inspect(path, &me);
     for dir in &dirs {
-        check_folder(dir, &inspect).map_err(|f| message(dir, &f))?;
+        check_folder(dir, base.as_deref(), &inspect)
+            .map_err(|f| message(dir, base.as_deref(), &f))?;
     }
     tracing::debug!(?dirs, "FreeRDP system configuration checked");
     Ok(())
@@ -130,23 +148,42 @@ fn use_own_folders() {
     });
 }
 
-/// The system configuration folders FreeRDP and WinPR read, as they report them.
-fn folders() -> Vec<PathBuf> {
-    // SAFETY: both take a NUL-terminated file name ("": the folder itself) and return
-    // a NUL-terminated string allocated with malloc, or null, which `owned_path` frees.
-    let found = unsafe {
-        [
-            owned_path(ffi::freerdp_GetConfigFilePath(TRUE, c"".as_ptr())),
-            owned_path(ffi::winpr_GetConfigFilePath(TRUE, c"".as_ptr())),
-        ]
+/// The system configuration folder (`/etc`, `C:\ProgramData`), if WinPR knows it, and
+/// the folders FreeRDP and WinPR read, as they report them.
+fn folders() -> Result<(Option<PathBuf>, Vec<PathBuf>), String> {
+    // SAFETY: GetKnownPath takes a path ID, the other two a NUL-terminated file name
+    // ("": the folder itself); each returns a NUL-terminated string allocated with
+    // malloc, or null, which `owned_path` frees.
+    let (base, found) = unsafe {
+        (
+            owned_path(ffi::GetKnownPath(SYSTEM_CONFIG_HOME)),
+            [
+                (
+                    "FreeRDP",
+                    owned_path(ffi::freerdp_GetConfigFilePath(TRUE, c"".as_ptr())),
+                ),
+                (
+                    "WinPR",
+                    owned_path(ffi::winpr_GetConfigFilePath(TRUE, c"".as_ptr())),
+                ),
+            ],
+        )
     };
+    if base.is_none() {
+        tracing::warn!("WinPR doesn't know the system configuration folder: checking above it");
+    }
     let mut dirs = Vec::new();
-    for dir in found.into_iter().flatten() {
+    for (library, dir) in found {
+        let dir = dir.ok_or_else(|| {
+            format!(
+                "{library} didn't say where its system configuration is, so Transom can't check it"
+            )
+        })?;
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
     }
-    dirs
+    Ok((base, dirs))
 }
 
 /// # Safety
@@ -175,69 +212,165 @@ fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
     String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
-/// Check one configuration folder: each part of its path, as written and with links
-/// resolved, then everything in it.
-fn check_folder(dir: &Path, inspect: Inspect) -> Result<(), Finding> {
-    let real = match std::fs::canonicalize(dir) {
-        Ok(real) => real,
-        Err(e) if missing(&e) => return Ok(()),
-        Err(e) => return Err(unreadable(dir, &e)),
-    };
-    check_path(dir, inspect)?;
-    if real != dir {
-        check_path(&real, inspect)?;
+/// Check configuration folder `dir`, in system configuration folder `base` (see the
+/// module's documentation).
+fn check_folder(dir: &Path, base: Option<&Path>, inspect: Inspect) -> Result<(), Finding> {
+    if !dir.is_absolute() {
+        return Err(Finding {
+            path: dir.to_owned(),
+            problem: Problem::Unreadable("not a full path".into()),
+        });
     }
+    let lenient = base
+        .filter(|base| dir.starts_with(base))
+        .map_or(0, |base| base.components().count());
+    let Some(real) = walk(Path::new(""), dir, lenient, inspect)? else {
+        return Ok(());
+    };
     let mut names: BTreeSet<OsString> = KNOWN_FILES.iter().map(OsString::from).collect();
-    if let Ok(entries) = std::fs::read_dir(&real) {
-        names.extend(entries.flatten().map(|e| e.file_name()));
+    match std::fs::read_dir(&real) {
+        Ok(entries) => {
+            for entry in entries {
+                names.insert(entry.map_err(|e| unreadable(&real, &e))?.file_name());
+            }
+        }
+        // Transom can't list it, and neither can FreeRDP, which runs as the same
+        // account: it opens the files it knows, by name.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+        // Not a folder: FreeRDP finds nothing in it.
+        Err(e) if missing(&e) => return Ok(()),
+        Err(e) => return Err(unreadable(&real, &e)),
     }
     for name in names {
-        // Named as FreeRDP names it (the folder's links were checked above).
-        let path = dir.join(&name);
-        let Some(entry) = look(&path, Role::Config, inspect)? else {
-            continue;
+        walk(&real, Path::new(&name), 0, inspect)?;
+    }
+    Ok(())
+}
+
+/// One step of a walk.
+#[derive(Debug)]
+enum Step {
+    /// Start again from the top (`/`, `C:\`).
+    Top(PathBuf),
+    Name(OsString),
+    /// `..`
+    Up,
+}
+
+/// Walk `path` as the system resolves it, from `at` (a folder already checked, or
+/// nothing when `path` starts at the top), checking each part: each folder on the way,
+/// each link and from there what it points to, and where the path ends. Returns where
+/// it ends, or `None` if a part doesn't exist (those before it were checked). A
+/// problem with one of the first `lenient` parts of `path`, or on the way through a
+/// link among them, only counts if all of the path exists.
+fn walk(
+    at: &Path,
+    path: &Path,
+    lenient: usize,
+    inspect: Inspect,
+) -> Result<Option<PathBuf>, Finding> {
+    let mut at = at.to_owned();
+    let mut todo = steps(path, &|i| i < lenient).ok_or_else(|| cant_follow(path))?;
+    let mut later = None;
+    let mut links = 0;
+    // Whether `at` was checked as where the walk ends rather than as a folder on it.
+    let mut end_checked = false;
+    while let Some((step, lenient)) = todo.pop() {
+        let part = match step {
+            Step::Up => {
+                at.pop();
+                end_checked = false;
+                continue;
+            }
+            Step::Top(top) => top,
+            Step::Name(name) => at.join(name),
         };
-        if entry.link {
-            // What it points to, and each folder above that.
-            match std::fs::canonicalize(&path) {
-                Ok(target) => check_path(&target, inspect)?,
-                Err(e) if missing(&e) => {}
-                Err(e) => return Err(unreadable(&path, &e)),
+        let found = match inspect(&part) {
+            Ok(Some(found)) => found,
+            Ok(None) => return Ok(None),
+            Err(e) if missing(&e) => return Ok(None),
+            // Taken as a plain folder: if all of the path exists, this is refused.
+            Err(e) if lenient => {
+                later.get_or_insert(unreadable(&part, &e));
+                Inspected::default()
+            }
+            Err(e) => return Err(unreadable(&part, &e)),
+        };
+        let end = todo.is_empty();
+        let problem = if end || found.link.is_some() {
+            found.problem
+        } else {
+            found.above
+        };
+        if let Some(problem) = problem {
+            let finding = Finding {
+                path: part.clone(),
+                problem,
+            };
+            if !lenient {
+                return Err(finding);
+            }
+            later.get_or_insert(finding);
+        }
+        match found.link {
+            Some(target) => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return Err(Finding {
+                        path: part,
+                        problem: Problem::Unreadable("too many links".into()),
+                    });
+                }
+                // A relative target goes on from the link's folder, `at`.
+                todo.extend(steps(&target, &|_| lenient).ok_or_else(|| cant_follow(&part))?);
+                end_checked = false;
+            }
+            None => {
+                at = part;
+                end_checked = end;
             }
         }
     }
-    Ok(())
-}
-
-/// Check `path` and each folder above it, from the top.
-fn check_path(path: &Path, inspect: Inspect) -> Result<(), Finding> {
-    let parts: Vec<&Path> = path.ancestors().collect();
-    for part in parts.into_iter().rev() {
-        if part.as_os_str().is_empty() {
-            continue;
-        }
-        let role = if part == path {
-            Role::Config
-        } else {
-            Role::Ancestor
-        };
-        if look(part, role, inspect)?.is_none() {
-            break; // nothing below it exists either
+    if !end_checked {
+        // Reached through `..` or a link to `.`: so far checked as a folder on the way.
+        if let Some(problem) = look(&at, inspect)?.and_then(|found| found.problem) {
+            return Err(Finding { path: at, problem });
         }
     }
-    Ok(())
+    later.map_or(Ok(Some(at)), Err)
 }
 
-/// One path: `Ok(None)` if it doesn't exist, an error if something is wrong with it.
-fn look(path: &Path, role: Role, inspect: Inspect) -> Result<Option<Inspected>, Finding> {
-    match inspect(path, role) {
-        Ok(Some(Inspected {
-            problem: Some(problem),
-            ..
-        })) => Err(Finding {
-            path: path.to_owned(),
-            problem,
-        }),
+/// `path` as the steps of a walk, the last first (a stack), each with `lenient(i)` for
+/// the index of its part. `None` for a Windows path relative to a drive (`C:x`, `\x`),
+/// which isn't followed.
+fn steps(path: &Path, lenient: &dyn Fn(usize) -> bool) -> Option<Vec<(Step, bool)>> {
+    let mut top = PathBuf::new();
+    let mut top_end = 0;
+    let mut out = Vec::new();
+    for (i, part) in path.components().enumerate() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => {
+                top.push(part);
+                top_end = i;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => out.push((Step::Up, lenient(i))),
+            Component::Normal(name) => out.push((Step::Name(name.to_owned()), lenient(i))),
+        }
+    }
+    if !top.as_os_str().is_empty() {
+        if !top.is_absolute() {
+            return None;
+        }
+        out.insert(0, (Step::Top(top), lenient(top_end)));
+    }
+    out.reverse();
+    Some(out)
+}
+
+/// One path: `Ok(None)` if it doesn't exist, an error if it can't be checked.
+fn look(path: &Path, inspect: Inspect) -> Result<Option<Inspected>, Finding> {
+    match inspect(path) {
         Ok(found) => Ok(found),
         Err(e) if missing(&e) => Ok(None),
         Err(e) => Err(unreadable(path, &e)),
@@ -258,23 +391,45 @@ fn unreadable(path: &Path, e: &io::Error) -> Finding {
     }
 }
 
-/// The error for a finding in configuration folder `dir`.
-fn message(dir: &Path, f: &Finding) -> String {
-    let (dir, path) = (shown(dir), shown(&f.path));
+fn cant_follow(link: &Path) -> Finding {
+    Finding {
+        path: link.to_owned(),
+        problem: Problem::Unreadable("it points relative to a drive".into()),
+    }
+}
+
+/// The error for a finding in configuration folder `dir`, in system configuration
+/// folder `base`.
+fn message(dir: &Path, base: Option<&Path>, f: &Finding) -> String {
+    let (folder, path) = (shown(dir), shown(&f.path));
     let (what, fix) = match &f.problem {
         Problem::Owner(who) => (format!("{path} belongs to {who}"), platform::FIX),
         Problem::Writable(who) => (format!("{path} can be changed by {who}"), platform::FIX),
         Problem::Unreadable(e) => (
             format!("{path} couldn't be checked ({e})"),
-            "make it readable",
+            "make sure Transom can check it",
         ),
     };
+    // A folder on the way to `dir`: never suggest deleting a system one (`C:\`, `/etc`).
+    let above = f.path != dir && dir.starts_with(&f.path);
+    let advice = if above && base.is_none_or(|base| base.starts_with(&f.path)) {
+        format!("{} ({path}).", capitalized(fix))
+    } else {
+        let delete = if above { &path } else { &folder };
+        format!("Delete {delete} if nothing should be configured there; otherwise {fix} ({path}).")
+    };
     format!(
-        "FreeRDP's system configuration in {dir} may have been changed by another \
-         account on this computer: {what}. Such a change could make FreeRDP accept any \
-         server's certificate, for one. Delete {dir} if nothing should be configured \
-         there; otherwise {fix} ({path})."
+        "Another account on this computer could change FreeRDP's system configuration in \
+         {folder}: {what}. Such a change could make FreeRDP accept any server's \
+         certificate, for one. {advice}"
     )
+}
+
+fn capitalized(s: &str) -> String {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
 /// A path as people write it: without the `\\?\` prefix of Windows' resolved paths.
@@ -331,10 +486,12 @@ const WINDOWS_ADMINS: &[&str] = &[
 ];
 
 /// Access rights that change a file or what a folder holds: write data or add a file
-/// (`FILE_WRITE_DATA`), append or add a folder (`FILE_APPEND_DATA`), delete what is in
-/// it, delete it, change its permissions or owner, and the generic write and all.
+/// (`FILE_WRITE_DATA`), append or add a folder (`FILE_APPEND_DATA`), change its
+/// attributes (`FILE_WRITE_ATTRIBUTES`, which may be enough to point a link elsewhere),
+/// delete what is in it, delete it, change its permissions or owner, and the generic
+/// write and all.
 #[cfg_attr(not(windows), allow(dead_code))]
-const WRITE_RIGHTS: u32 = 0x2 | 0x4 | REPLACE_RIGHTS | 0x4000_0000;
+const WRITE_RIGHTS: u32 = 0x2 | 0x4 | 0x100 | REPLACE_RIGHTS | 0x4000_0000;
 /// Access rights that let an account replace what is in a folder: delete what is in it
 /// (`FILE_DELETE_CHILD`), delete or rename it (`DELETE`), change its permissions or
 /// owner (`WRITE_DAC`, `WRITE_OWNER`), and the generic all. Creating folders is not
@@ -403,7 +560,7 @@ mod platform {
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
-    use super::{Inspected, Role, missing, unix_problem};
+    use super::{Inspected, missing, unix_problem};
 
     pub(super) const FIX: &str = "make it belong to root and writable only by its owner";
 
@@ -417,16 +574,23 @@ mod platform {
         }
     }
 
-    pub(super) fn inspect(path: &Path, _role: Role, me: &Me) -> io::Result<Option<Inspected>> {
+    pub(super) fn inspect(path: &Path, me: &Me) -> io::Result<Option<Inspected>> {
         let meta = match std::fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(e) if missing(&e) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let link = meta.file_type().is_symlink();
+        let link = if meta.file_type().is_symlink() {
+            Some(std::fs::read_link(path)?)
+        } else {
+            None
+        };
+        // Whoever may change a folder may also replace what is in it.
+        let problem = unix_problem(meta.uid(), meta.mode(), link.is_some(), me.0);
         Ok(Some(Inspected {
             link,
-            problem: unix_problem(meta.uid(), meta.mode(), link, me.0),
+            above: problem.clone(),
+            problem,
         }))
     }
 }
@@ -452,9 +616,10 @@ mod platform {
         PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT,
+        CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, GetFileInformationByHandleEx,
+        OPEN_EXISTING, READ_CONTROL,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -470,6 +635,8 @@ mod platform {
     const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 0x9;
     const ACCESS_DENIED_CALLBACK_ACE_TYPE: u8 = 0xA;
     const ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: u8 = 0xC;
+    /// The reparse tags of links (symbolic links, junctions): `IsReparseTagNameSurrogate`.
+    const NAME_SURROGATE: u32 = 0x2000_0000;
 
     /// The current user's SID, if it could be read (if not, only administrators count
     /// as safe owners).
@@ -508,7 +675,7 @@ mod platform {
         }
     }
 
-    pub(super) fn inspect(path: &Path, role: Role, me: &Me) -> io::Result<Option<Inspected>> {
+    pub(super) fn inspect(path: &Path, me: &Me) -> io::Result<Option<Inspected>> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `wide` is a NUL-terminated path that outlives the call, with no
         // security attributes or template. READ_CONTROL reads the owner and the DACL,
@@ -533,12 +700,30 @@ mod platform {
             };
         }
         let handle = Handle(handle);
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: an open handle, and a struct of the type the function fills.
-        if unsafe { GetFileInformationByHandle(handle.0, &mut info) } == 0 {
+        let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: an open handle, and a buffer of the size given, of the type
+        // FileAttributeTagInfo fills.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle.0,
+                FileAttributeTagInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        let link = info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        // A link leads elsewhere; other reparse points (a OneDrive placeholder, say)
+        // are opened as themselves. std reads symbolic links and junctions, and fails
+        // on any other kind of link, which is then refused as unreadable.
+        let link = if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && info.ReparseTag & NAME_SURROGATE != 0
+        {
+            Some(std::fs::read_link(path)?)
+        } else {
+            None
+        };
         let mut owner: PSID = ptr::null_mut();
         let mut dacl: *mut ACL = ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -571,9 +756,11 @@ mod platform {
             };
             (sid_string(owner)?, aces)
         };
+        let me = me.0.as_deref();
         Ok(Some(Inspected {
             link,
-            problem: windows_problem(&owner, aces.as_deref(), role, me.0.as_deref()),
+            problem: windows_problem(&owner, aces.as_deref(), Role::Config, me),
+            above: windows_problem(&owner, aces.as_deref(), Role::Ancestor, me),
         }))
     }
 
@@ -867,16 +1054,26 @@ mod tests {
 
     #[test]
     fn message_names_the_path_the_problem_and_the_fix() {
+        let base = Path::new("/etc");
         let dir = Path::new("/etc/Transom/FreeRDP");
-        let f = Finding {
-            path: dir.join("certificates.json"),
-            problem: Problem::Owner("user ID 1001".into()),
+        let message = |path: &Path| {
+            let f = Finding {
+                path: path.to_owned(),
+                problem: Problem::Owner("user ID 1001".into()),
+            };
+            message(dir, Some(base), &f)
         };
-        let m = message(dir, &f);
         let file = dir.join("certificates.json");
+        let m = message(&file);
         assert!(m.contains(&format!("{} belongs to user ID 1001", file.display())));
         assert!(m.contains("Delete /etc/Transom/FreeRDP if nothing should be configured"));
         assert!(m.contains(platform::FIX));
+        // Transom's folder above it: that is what to delete.
+        assert!(message(Path::new("/etc/Transom")).contains("Delete /etc/Transom if"));
+        // A system folder: never deleted.
+        let m = message(base);
+        assert!(!m.contains("Delete"), "{m}");
+        assert!(m.contains(&format!("{} (/etc).", capitalized(platform::FIX))));
     }
 
     #[cfg(windows)]
@@ -894,39 +1091,247 @@ mod tests {
     #[test]
     fn freerdp_and_winpr_use_transoms_folders() {
         use_own_folders();
-        let dirs = folders();
+        let (base, dirs) = folders().unwrap();
+        let base = base.expect("the system configuration folder");
         #[cfg(transom_app_details)]
         {
-            assert_eq!(dirs.len(), 2, "{dirs:?}");
-            assert!(
-                dirs[0].ends_with(Path::new("Transom").join("FreeRDP")),
-                "{dirs:?}"
+            assert_eq!(
+                dirs,
+                [
+                    base.join("Transom").join("FreeRDP"),
+                    base.join("Transom").join("FreeRDP").join("WinPR")
+                ]
             );
-            assert_eq!(dirs[1], dirs[0].join("WinPR"));
         }
         #[cfg(not(transom_app_details))]
-        assert!(!dirs.is_empty());
+        assert!(dirs.iter().all(|dir| dir.starts_with(&base)), "{dirs:?}");
+    }
+
+    /// The folders above the configuration folders (`/etc`, `C:\ProgramData` and up)
+    /// must pass on a stock system, or Transom would refuse to connect there once the
+    /// folders exist. Not on macOS: Homebrew lets every administrator change what is in
+    /// its Cellar folder (docs/security.md).
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_system_folders_here_pass() {
+        let (base, _) = folders().unwrap();
+        let base = base.expect("the system configuration folder");
+        let me = platform::Me::current();
+        for part in base.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+            let found = platform::inspect(part, &me).unwrap();
+            if let Some(found) = found {
+                assert_eq!(found.above, None, "{}", part.display());
+            }
+        }
+    }
+
+    /// A made-up file system for walks: what exists (folders, unless they are links)
+    /// and what is wrong with each, as configuration and as a folder on the way.
+    struct Fake {
+        top: PathBuf,
+        parts: Vec<(PathBuf, Inspected)>,
+        seen: std::cell::RefCell<Vec<PathBuf>>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            let top = std::env::temp_dir().ancestors().last().unwrap().to_owned();
+            Self {
+                parts: vec![(top.clone(), Inspected::default())],
+                top,
+                seen: Default::default(),
+            }
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            rel.split('/')
+                .fold(self.top.clone(), |p, name| p.join(name))
+        }
+
+        /// How many parts `rel` has, from the top: `lenient` for a system folder there.
+        fn depth(&self, rel: &str) -> usize {
+            self.path(rel).components().count()
+        }
+
+        fn with(mut self, rel: &str, found: Inspected) -> Self {
+            self.parts.push((self.path(rel), found));
+            self
+        }
+
+        fn folder(self, rel: &str) -> Self {
+            self.with(rel, Inspected::default())
+        }
+
+        /// Wrong both as configuration and as a folder on the way.
+        fn open(self, rel: &str) -> Self {
+            let wrong = Some(Problem::Writable("every user".into()));
+            self.with(
+                rel,
+                Inspected {
+                    problem: wrong.clone(),
+                    above: wrong,
+                    ..Inspected::default()
+                },
+            )
+        }
+
+        /// Wrong only as configuration, as `C:\ProgramData` is.
+        fn creatable(self, rel: &str) -> Self {
+            let problem = Some(Problem::Writable("Users".into()));
+            self.with(
+                rel,
+                Inspected {
+                    problem,
+                    ..Inspected::default()
+                },
+            )
+        }
+
+        fn link(self, rel: &str, to: &str, problem: Option<Problem>) -> Self {
+            let link = Some(PathBuf::from(to));
+            self.with(
+                rel,
+                Inspected {
+                    link,
+                    problem,
+                    above: None,
+                },
+            )
+        }
+
+        fn inspect(&self, path: &Path) -> io::Result<Option<Inspected>> {
+            self.seen.borrow_mut().push(path.to_owned());
+            Ok(self
+                .parts
+                .iter()
+                .find(|(p, _)| p == path)
+                .map(|(_, found)| found.clone()))
+        }
+
+        fn walk(&self, rel: &str, lenient: usize) -> Result<Option<PathBuf>, Finding> {
+            walk(Path::new(""), &self.path(rel), lenient, &|p| {
+                self.inspect(p)
+            })
+        }
+
+        fn refused_at(&self, rel: &str, lenient: usize) -> PathBuf {
+            self.walk(rel, lenient).unwrap_err().path
+        }
     }
 
     #[test]
     fn walks_from_the_top_and_stops_at_what_is_missing() {
-        let seen = std::cell::RefCell::new(Vec::new());
-        let inspect = |p: &Path, role: Role| -> io::Result<Option<Inspected>> {
-            seen.borrow_mut().push((p.to_owned(), role));
-            Ok((p.components().count() <= 3).then_some(Inspected {
-                link: false,
-                problem: None,
-            }))
-        };
-        let root = std::env::temp_dir();
-        let root = root.ancestors().last().unwrap();
-        let path = root.join("a").join("b").join("c").join("d");
-        assert_eq!(check_path(&path, &inspect), Ok(()));
-        let seen = seen.into_inner();
-        assert_eq!(seen.first().map(|s| s.0.as_path()), Some(root));
-        assert!(seen.iter().all(|(_, role)| *role == Role::Ancestor));
-        // a/b/c doesn't exist (more than 3 components), so neither does d.
-        assert!(seen.iter().all(|(p, _)| p.components().count() <= 4));
+        let fs = Fake::new().folder("a").folder("a/b");
+        assert_eq!(fs.walk("a/b", 0), Ok(Some(fs.path("a/b"))));
+        assert_eq!(fs.walk("a/b/c/d", 0), Ok(None));
+        let seen = fs.seen.into_inner();
+        assert_eq!(seen.first(), Some(&fs.top));
+        assert_eq!(seen.last(), Some(&fs.top.join("a").join("b").join("c")));
+    }
+
+    #[test]
+    fn a_missing_folder_is_refused_where_another_account_could_create_it() {
+        let fs = Fake::new().folder("etc").open("etc/Transom");
+        assert_eq!(
+            fs.refused_at("etc/Transom/FreeRDP", 0),
+            fs.path("etc/Transom")
+        );
+        // Above Transom's folders, that only counts once the folder exists.
+        let fs = Fake::new().open("etc").folder("etc/Transom");
+        assert_eq!(fs.walk("etc/Transom/FreeRDP", fs.depth("etc")), Ok(None));
+        let fs = fs.folder("etc/Transom/FreeRDP");
+        assert_eq!(
+            fs.refused_at("etc/Transom/FreeRDP", fs.depth("etc")),
+            fs.path("etc")
+        );
+        // As in C:\ProgramData: creating a folder in a folder on the way is fine.
+        let fs = Fake::new()
+            .creatable("ProgramData")
+            .folder("ProgramData/Transom");
+        assert_eq!(fs.walk("ProgramData/Transom/FreeRDP", 0), Ok(None));
+        assert_eq!(fs.refused_at("ProgramData", 0), fs.path("ProgramData"));
+    }
+
+    #[test]
+    fn each_link_and_the_way_to_what_it_points_to_is_checked() {
+        let top = Fake::new().top;
+        let at = |rel: &str| rel.split('/').fold(top.clone(), |p, n| p.join(n));
+        let to = |rel: &str| at(rel).display().to_string();
+        // A link to a safe file through a second link in a folder anyone can write to.
+        let fs = Fake::new()
+            .folder("etc")
+            .folder("etc/FreeRDP")
+            .open("open")
+            .folder("safe")
+            .folder("safe/passwd")
+            .link("etc/FreeRDP/certificates.json", &to("open/hop"), None)
+            .link("open/hop", &to("safe/passwd"), None);
+        assert_eq!(
+            fs.refused_at("etc/FreeRDP/certificates.json", 0),
+            at("open")
+        );
+        // A link someone else can point elsewhere, even as a folder on the way.
+        let fs = Fake::new().folder("safe").link(
+            "etc",
+            &to("safe"),
+            Some(Problem::Writable("Users".into())),
+        );
+        assert_eq!(fs.refused_at("etc/FreeRDP", 0), at("etc"));
+        // A dangling link: the way to where it points must be safe too.
+        let fs = Fake::new()
+            .folder("etc")
+            .open("open")
+            .folder("safe")
+            .link("etc/ntlm.json", &to("open/nothing"), None)
+            .link("etc/SAM", &to("safe/nothing"), None);
+        assert_eq!(fs.refused_at("etc/ntlm.json", 0), at("open"));
+        assert_eq!(fs.walk("etc/SAM", 0), Ok(None));
+        // Relative links, from the link's folder.
+        let fs = Fake::new()
+            .folder("etc")
+            .folder("etc/real")
+            .link("etc/FreeRDP", "real", None)
+            .link("etc/up", "../etc/real", None);
+        assert_eq!(fs.walk("etc/FreeRDP", 0), Ok(Some(at("etc/real"))));
+        assert_eq!(fs.walk("etc/up", 0), Ok(Some(at("etc/real"))));
+    }
+
+    #[test]
+    fn where_a_walk_ends_is_checked_as_configuration() {
+        let fs = Fake::new()
+            .creatable("ProgramData")
+            .link("ProgramData/Transom", "..", None)
+            .link("ProgramData/here", ".", None);
+        assert_eq!(fs.refused_at("ProgramData/here", 0), fs.path("ProgramData"));
+        assert_eq!(fs.walk("ProgramData/Transom", 0), Ok(Some(fs.top.clone())));
+    }
+
+    #[test]
+    fn links_that_loop_are_refused() {
+        let top = Fake::new().top;
+        let to = |rel: &str| top.join(rel).display().to_string();
+        let fs = Fake::new()
+            .link("a", &to("b"), None)
+            .link("b", &to("a"), None);
+        assert_eq!(
+            fs.walk("a", 0).unwrap_err().problem,
+            Problem::Unreadable("too many links".into())
+        );
+    }
+
+    #[test]
+    fn a_problem_found_through_a_lenient_link_waits_too() {
+        // /etc a link into a folder anyone can write to, as a sandbox might have it:
+        // fine while Transom's folder doesn't exist.
+        let top = Fake::new().top;
+        let to = |rel: &str| top.join(rel).display().to_string();
+        let fs = Fake::new().open("open").link("etc", &to("open"), None);
+        assert_eq!(fs.walk("etc/Transom", fs.depth("etc")), Ok(None));
+        let fs = fs.folder("open/Transom");
+        assert_eq!(
+            fs.refused_at("etc/Transom", fs.depth("etc")),
+            fs.path("open")
+        );
     }
 
     /// Unix, on real files: a private folder under /var/tmp, removed afterwards.
@@ -974,18 +1379,19 @@ mod tests {
 
         /// The real check, except for the folders above `base` (/var/tmp is writable by
         /// every user, as the last test shows).
-        fn below(base: &Path) -> impl Fn(&Path, Role) -> io::Result<Option<Inspected>> + '_ {
+        fn below(base: &Path) -> impl Fn(&Path) -> io::Result<Option<Inspected>> + '_ {
             let me = platform::Me::current();
-            move |path, role| {
+            move |path| {
                 if base.starts_with(path) && path != base {
-                    Ok(Some(Inspected {
-                        link: false,
-                        problem: None,
-                    }))
+                    Ok(Some(Inspected::default()))
                 } else {
-                    platform::inspect(path, role, &me)
+                    platform::inspect(path, &me)
                 }
             }
+        }
+
+        fn check(dir: &Path, s: &Scratch) -> Result<(), Finding> {
+            check_folder(dir, None, &below(&s.0))
         }
 
         fn problem_at(result: Result<(), Finding>) -> (PathBuf, Problem) {
@@ -996,7 +1402,7 @@ mod tests {
         #[test]
         fn missing_folder_is_fine() {
             let s = Scratch::new();
-            assert_eq!(check_folder(&s.0.join("FreeRDP"), &below(&s.0)), Ok(()));
+            assert_eq!(check(&s.0.join("FreeRDP"), &s), Ok(()));
         }
 
         #[test]
@@ -1008,8 +1414,8 @@ mod tests {
             file(&dir.join("unrelated"), 0o600);
             mkdir(&dir.join("WinPR"), 0o755);
             file(&dir.join("WinPR").join("SAM"), 0o640);
-            assert_eq!(check_folder(&dir, &below(&s.0)), Ok(()));
-            assert_eq!(check_folder(&dir.join("WinPR"), &below(&s.0)), Ok(()));
+            assert_eq!(check(&dir, &s), Ok(()));
+            assert_eq!(check(&dir.join("WinPR"), &s), Ok(()));
         }
 
         #[test]
@@ -1018,13 +1424,14 @@ mod tests {
             let dir = s.0.join("FreeRDP");
             mkdir(&dir, 0o775);
             assert_eq!(
-                problem_at(check_folder(&dir, &below(&s.0))),
+                problem_at(check(&dir, &s)),
                 (dir.clone(), Problem::Writable("its group".into()))
             );
-            // Above the folder too.
+            // Above the folder too, even before the folder exists.
             let inner = dir.join("WinPR");
+            assert_eq!(problem_at(check(&inner, &s)).0, dir);
             mkdir(&inner, 0o755);
-            assert_eq!(problem_at(check_folder(&inner, &below(&s.0))).0, dir);
+            assert_eq!(problem_at(check(&inner, &s)).0, dir);
         }
 
         #[test]
@@ -1035,7 +1442,7 @@ mod tests {
             file(&dir.join("certificates.json"), 0o644);
             file(&dir.join("settings-defaults-client.json"), 0o666);
             assert_eq!(
-                problem_at(check_folder(&dir, &below(&s.0))),
+                problem_at(check(&dir, &s)),
                 (
                     dir.join("settings-defaults-client.json"),
                     Problem::Writable("its group and every user".into())
@@ -1044,10 +1451,7 @@ mod tests {
             // So is a subfolder another account can add to.
             std::fs::remove_file(dir.join("settings-defaults-client.json")).unwrap();
             mkdir(&dir.join("WinPR"), 0o777);
-            assert_eq!(
-                problem_at(check_folder(&dir, &below(&s.0))).0,
-                dir.join("WinPR")
-            );
+            assert_eq!(problem_at(check(&dir, &s)).0, dir.join("WinPR"));
         }
 
         #[test]
@@ -1057,7 +1461,7 @@ mod tests {
             mkdir(&dir, 0o755);
             file(&dir.join("certificates.json"), 0o646);
             chmod(&dir, 0o311);
-            let result = check_folder(&dir, &below(&s.0));
+            let result = check(&dir, &s);
             chmod(&dir, 0o755);
             assert_eq!(problem_at(result).0, dir.join("certificates.json"));
         }
@@ -1076,18 +1480,25 @@ mod tests {
                 dir.join("certificates.json"),
             )
             .unwrap();
-            assert_eq!(problem_at(check_folder(&dir, &below(&s.0))).0, open);
+            assert_eq!(problem_at(check(&dir, &s)).0, open);
             // The folder itself a link to one.
             let link = s.0.join("link");
             symlink(&open, &link).unwrap();
-            assert_eq!(problem_at(check_folder(&link, &below(&s.0))).0, open);
+            assert_eq!(problem_at(check(&link, &s)).0, open);
             // A link to a file root owns, in folders only root can write to.
             std::fs::remove_file(dir.join("certificates.json")).unwrap();
             symlink("/etc/passwd", dir.join("certificates.json")).unwrap();
-            assert_eq!(check_folder(&dir, &below(&s.0)), Ok(()));
-            // A dangling link reads as nothing.
+            assert_eq!(check(&dir, &s), Ok(()));
+            // ... but through a second link in a folder anyone can write to.
+            symlink("/etc/passwd", open.join("hop")).unwrap();
+            symlink(open.join("hop"), dir.join("ntlm.json")).unwrap();
+            assert_eq!(problem_at(check(&dir, &s)).0, open);
+            std::fs::remove_file(dir.join("ntlm.json")).unwrap();
+            // A dangling link reads as nothing, if no one else can create its target.
             symlink(s.0.join("nothing"), dir.join("ntlm.json")).unwrap();
-            assert_eq!(check_folder(&dir, &below(&s.0)), Ok(()));
+            assert_eq!(check(&dir, &s), Ok(()));
+            symlink(open.join("nothing"), dir.join("SAM")).unwrap();
+            assert_eq!(problem_at(check(&dir, &s)).0, open);
         }
 
         #[test]
@@ -1099,18 +1510,20 @@ mod tests {
             }
             let s = Scratch::new();
             let dir = s.0.join("FreeRDP");
-            mkdir(&dir, 0o755);
             let me = platform::Me::current();
-            let inspect = |path: &Path, role| platform::inspect(path, role, &me);
-            assert_eq!(
-                problem_at(check_folder(&dir, &inspect)),
-                (tmp, Problem::Writable("its group and every user".into()))
-            );
+            let inspect = |path: &Path| platform::inspect(path, &me);
+            let refused = (tmp, Problem::Writable("its group and every user".into()));
+            // Before it exists too: anyone could create it.
+            assert_eq!(problem_at(check_folder(&dir, None, &inspect)), refused);
+            mkdir(&dir, 0o755);
+            assert_eq!(problem_at(check_folder(&dir, None, &inspect)), refused);
         }
     }
 
     /// Windows, on real files: a folder in the temporary folder, locked down like the
-    /// installer's (with `icacls`, as the installer does).
+    /// installer's (with `icacls`, as the installer does). Only what is below it is
+    /// checked: the folders above belong to whatever machine runs the tests (on GitHub's
+    /// runners, `D:\` belongs to NETWORK SERVICE).
     #[cfg(windows)]
     mod windows_files {
         use std::process::Command;
@@ -1138,7 +1551,9 @@ mod tests {
                         "*S-1-5-32-544:(OI)(CI)F",
                     ],
                 );
-                Self(path)
+                // Resolved (no short names or links), so that `check` knows the folders
+                // above it, and in the form links give (`C:\`, not `\\?\C:\`).
+                Self(shown(&std::fs::canonicalize(&path).unwrap()).into())
             }
         }
 
@@ -1162,21 +1577,32 @@ mod tests {
             assert!(status.success(), "icacls {} {args:?}", path.display());
         }
 
-        fn check(dir: &Path) -> Result<(), Finding> {
+        fn check(dir: &Path, s: &Scratch) -> Result<(), Finding> {
             let me = platform::Me::current();
-            check_folder(dir, &|path: &Path, role| platform::inspect(path, role, &me))
+            check_folder(dir, None, &|path: &Path| {
+                if s.0.starts_with(path) && path != s.0 {
+                    Ok(Some(Inspected::default()))
+                } else {
+                    platform::inspect(path, &me)
+                }
+            })
+        }
+
+        fn problem_at(result: Result<(), Finding>) -> (PathBuf, Problem) {
+            let f = result.unwrap_err();
+            (f.path, f.problem)
         }
 
         #[test]
         fn locked_folder_is_fine() {
             let s = Scratch::new();
-            assert_eq!(check(&s.0.join("missing")), Ok(()));
+            assert_eq!(check(&s.0.join("missing"), &s), Ok(()));
             let dir = s.0.join("FreeRDP");
             std::fs::create_dir(&dir).unwrap();
             std::fs::write(dir.join("certificates.json"), "{}").unwrap();
             std::fs::create_dir(dir.join("WinPR")).unwrap();
-            assert_eq!(check(&dir), Ok(()));
-            assert_eq!(check(&dir.join("WinPR")), Ok(()));
+            assert_eq!(check(&dir, &s), Ok(()));
+            assert_eq!(check(&dir.join("WinPR"), &s), Ok(()));
         }
 
         #[test]
@@ -1185,9 +1611,8 @@ mod tests {
             let dir = s.0.join("FreeRDP");
             std::fs::create_dir(&dir).unwrap();
             icacls(&dir, &["/grant", "*S-1-5-32-545:(OI)(CI)(WD,AD)"]);
-            let f = check(&dir).unwrap_err();
             assert_eq!(
-                (f.path, f.problem),
+                problem_at(check(&dir, &s)),
                 (dir, Problem::Writable("Users".into()))
             );
         }
@@ -1200,10 +1625,43 @@ mod tests {
             let file = dir.join("certificates.json");
             std::fs::write(&file, "{}").unwrap();
             icacls(&file, &["/grant", "*S-1-1-0:(M)"]);
-            let f = check(&dir).unwrap_err();
             assert_eq!(
-                (f.path, f.problem),
+                problem_at(check(&dir, &s)),
                 (file, Problem::Writable("Everyone".into()))
+            );
+        }
+
+        #[test]
+        fn folder_above_users_can_empty_is_refused() {
+            let s = Scratch::new();
+            let open = s.0.join("open");
+            std::fs::create_dir(&open).unwrap();
+            // Delete what is in it: replace the folder below, before it exists too.
+            icacls(&open, &["/grant", "*S-1-5-32-545:(DC)"]);
+            let dir = open.join("FreeRDP");
+            let refused = (open.clone(), Problem::Writable("Users".into()));
+            assert_eq!(problem_at(check(&dir, &s)), refused);
+            std::fs::create_dir(&dir).unwrap();
+            assert_eq!(problem_at(check(&dir, &s)), refused);
+        }
+
+        #[test]
+        fn junction_into_a_folder_users_can_change_is_refused() {
+            let s = Scratch::new();
+            let open = s.0.join("open");
+            std::fs::create_dir(&open).unwrap();
+            icacls(&open, &["/grant", "*S-1-5-32-545:(OI)(CI)(WD,AD)"]);
+            let dir = s.0.join("FreeRDP");
+            let status = Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&dir)
+                .arg(&open)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(
+                problem_at(check(&dir, &s)),
+                (open, Problem::Writable("Users".into()))
             );
         }
     }

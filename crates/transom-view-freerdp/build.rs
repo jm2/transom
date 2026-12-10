@@ -65,6 +65,7 @@ fn main() {
         .allowlist_function("CloseHandle")
         .allowlist_function("WaitForMultipleObjects")
         .allowlist_function("winpr_GetConfigFilePath")
+        .allowlist_function("GetKnownPath")
         .allowlist_type("rdpClientContext")
         .allowlist_type("RDP_CLIENT_ENTRY_POINTS")
         .allowlist_type("rdpGdi")

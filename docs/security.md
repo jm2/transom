@@ -86,15 +86,25 @@ any server's certificate before Transom checks it, and other files change any se
 hold password hashes or name a program to run. Transom gives FreeRDP a folder of its
 own, so another FreeRDP client's machine-wide settings don't apply to it, and refuses
 to connect while another account could have changed that folder, saying which path is
-wrong and how to fix it. It checks before each connection, and again before each
-attempt and redirection: the folder, every folder above it, and everything in it
-(following links). A missing folder is fine.
+wrong and how to fix it. It checks before each connection, and again as each attempt
+starts (redirections included, and with FreeRDP 3.27 or later, FreeRDP's own retries):
+
+- the folder and each folder on the way to it;
+- each entry directly in it, and the files FreeRDP reads there by name even if Transom
+  can't list the folder (FreeRDP reads nothing in subfolders other than `WinPR`, which
+  is checked as a folder of its own);
+- each link on the way, and each folder on the way to what it points to.
+
+A missing folder is fine once what exists of the way to it is: otherwise another
+account could create it just after the check. Problems with the system configuration
+folder itself (`/etc`, `C:\ProgramData`) or those above it only count once the folder
+exists: who may create folders there is the platform's, as the table shows.
 
 | Package | The folder | Who can change it |
 |---|---|---|
 | .deb, .rpm, Arch, AppImage | `/etc/Transom/FreeRDP` | root |
 | Flatpak | `/app/etc/Transom/FreeRDP` | nobody (read-only) |
-| macOS | `etc/Transom/FreeRDP` in the Cellar folder of the Homebrew FreeRDP the package was built with (`/opt/homebrew/Cellar/freerdp/<version>`) | root, and whoever installed Homebrew, if anyone has |
+| macOS | `etc/Transom/FreeRDP` in the Cellar folder of the Homebrew FreeRDP the package was built with (`/opt/homebrew/Cellar/freerdp/<version>`) | root, and if Homebrew is installed, whoever installed it and every administrator |
 | Windows | `C:\ProgramData\Transom\FreeRDP` | administrators, once Transom is installed for all users |
 
 WinPR's settings are in the folder's `WinPR` subfolder. Machine-wide settings an
@@ -114,10 +124,15 @@ another folder, Transom checks FreeRDP's own folders instead.)
   and SYSTEM; if they already exist, it resets their owner and permissions, but not
   those of what is in them, which Transom still refuses if another account put it
   there. Uninstalling leaves the folders. An install for the current user only, or the
-  zip, can't do this: there, another account can create the folder, and Transom then
-  refuses to connect until it's deleted.
-- On macOS, Homebrew's prefix belongs to whoever installed Homebrew. If that's another
-  account, it can create the folder, and Transom refuses to connect until it's deleted.
+  zip, can't do this: there, another account can create `C:\ProgramData\Transom` or the
+  folders in it, and Transom then refuses to connect until it's deleted.
+- On macOS, Homebrew's prefix belongs to whoever installed Homebrew, and its installer
+  lets every administrator change what is in its `Cellar` folder. So where Homebrew is
+  installed, Transom refuses the folder if it exists, and whoever installed Homebrew
+  can create it.
+- In the Flatpak, the folder would be in the app's own read-only files, which the
+  sandbox shows as belonging to an unknown user (ID 65534). Transom doesn't ship it,
+  and nothing can create it there.
 - Between the check and FreeRDP reading the files there is a moment in which a folder
   another account can create (on Windows without an install for all users, or on a Mac
   with another account's Homebrew) could appear and be read.

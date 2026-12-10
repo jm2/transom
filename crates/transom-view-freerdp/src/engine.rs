@@ -1001,7 +1001,8 @@ unsafe extern "C" fn pre_connect(instance: *mut ffi::freerdp) -> ffi::BOOL {
             tracing::info!("cancelled before connecting");
             return FALSE;
         }
-        // Each attempt reads FreeRDP's system configuration again (sysconfig).
+        // Each attempt reads FreeRDP's system configuration again (sysconfig; checked
+        // again in `on_state_change`, which FreeRDP older than 3.27 doesn't call).
         if let Err(why) = crate::sysconfig::check() {
             if let Some(state) = state(ctx) {
                 refuse(ctx, state, why);
@@ -1059,6 +1060,14 @@ unsafe extern "C" fn on_state_change(ctx: *mut c_void, e: *const StateChangedArg
             ffi::CONNECTION_STATE_ACTIVE => return,
             _ => ConnectStage::Configuring,
         };
+        // Each attempt enters NEGO just before it contacts the server, FreeRDP's own
+        // retry after a failed connect included, which skips PreConnect (sysconfig).
+        if (*e).new_state == ffi::CONNECTION_STATE_NEGO
+            && let Err(why) = crate::sysconfig::check()
+        {
+            refuse(ctx.cast(), state, why);
+            return;
+        }
         report_stage(state, stage);
     }
 }
