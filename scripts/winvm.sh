@@ -8,7 +8,7 @@
 #   scripts/winvm.sh fetch               # download eval ISOs + virtio-win
 #   scripts/winvm.sh prep    win11|server # disk, firmware vars, TPM, creds, answer ISO
 #   scripts/winvm.sh install win11|server # unattended install; returns when the VM powers off
-#   scripts/winvm.sh run     win11|server [--snapshot]  # boot in the background
+#   scripts/winvm.sh run     win11|server [--snapshot] [--internet]  # boot in the background
 #   scripts/winvm.sh shot    win11|server FILE.png       # screenshot (progress)
 #   scripts/winvm.sh info    win11|server
 #   scripts/winvm.sh exec    win11|server 'PowerShell…'  # run in the guest (guest agent)
@@ -18,6 +18,11 @@
 #   scripts/winvm.sh session-run NAME 'cmdline'  # start in the rdp user's interactive session
 #   scripts/winvm.sh stop    win11|server  # ACPI power-off, then kill after 120 s
 #   scripts/winvm.sh destroy win11|server  # delete the VM and its credentials
+#
+# The guest can't open connections through QEMU's user network (restrict=on): no
+# internet, and nothing on this computer; the forwards to the guest's RDP (and the
+# server's gateway and KDC) work, as does the lab network between the VMs. `run
+# --internet` lifts that, for what downloads inside the guest (win-build.ps1).
 #
 # Images and per-VM state live under ${TRANSOM_VM_DIR:-~/.local/share/transom-testvm}
 # (durable: an installed VM is reused across sessions). Credentials are 0600 there and
@@ -33,7 +38,7 @@ cmd=${1:-}; name=${2:-}
 case "$name" in
 win11)  PORT=13392; IMAGE=$ISO/win11-eval.iso;      INDEX=1; ROLE=client; HOST=TRANSOM-W11 ;;
 server) PORT=13393; IMAGE=$ISO/server2025-eval.iso; INDEX=4; ROLE=server; HOST=TRANSOM-SRV ;;
-"") [[ $cmd == fetch ]] || { sed -n '8,18p' "$0"; exit 2; } ;;
+"") [[ $cmd == fetch ]] || { sed -n '8,25p' "$0"; exit 2; } ;;
 *) echo "unknown VM '$name' (win11 | server)" >&2; exit 2 ;;
 esac
 # INDEX: install.wim image. Win11 Enterprise eval has one; Server 2025 eval index 4 is
@@ -152,9 +157,10 @@ start_tpm() {
     echo "swtpm did not start (see $VM/swtpm.log)" >&2; exit 1
 }
 
-# qemu_args MODE: MODE=install (CDs attached, guest network restricted) or run.
+# qemu_args MODE [INTERNET]: MODE=install (CDs attached) or run; INTERNET=1 (run only)
+# lets the guest open connections out.
 qemu_args() {
-    local mode=$1
+    local mode=$1 internet=${2:-0}
     if kvm_ok; then
         A=(-accel kvm -cpu host,hv-passthrough,topoext=on -smp 8,sockets=1,cores=4,threads=2)
     else
@@ -190,9 +196,11 @@ qemu_args() {
         else lab+=",server=off,reconnect-ms=2000"; fi
         A+=(-netdev "$lab" -device "e1000e,netdev=lab,mac=52:54:00:77:00:0$([[ $name == server ]] && echo 1 || echo 2)")
     fi
+    # Restricted: the guest opens no connection through it (to the internet or to this
+    # computer); the forwards above go the other way, and still work. Setup always
+    # (no updates or online-account detours, faster); a run unless asked otherwise.
+    [[ $mode == run && $internet == 1 ]] || net+=",restrict=on"
     if [[ $mode == install ]]; then
-        # No internet during setup: no updates or online-account detours, faster.
-        net+=",restrict=on"
         A+=(-drive "if=none,id=cd0,media=cdrom,readonly=on,file=$VM/boot.iso"
             -device ide-cd,drive=cd0,bus=ide.1,bootindex=1
             -drive "if=none,id=cd1,media=cdrom,readonly=on,file=$VM/answer.iso"
@@ -263,16 +271,14 @@ fetch)
     # Pinned: the "stable" link redirects to plain http.
     get virtio-win-0.1.302.iso 'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso' &
     wait
-    # TODO(security): pin the SHA-256 of virtio-win-0.1.302.iso, taken from a source
-    # other than the download itself; until then only HTTPS vouches for it. (The
-    # Microsoft evaluation links always serve the latest build, so those can't be pinned.)
-    virtio_sha256=
-    if [[ -z $virtio_sha256 ]]; then
-        echo "warning: virtio-win-0.1.302.iso is not checked against a pinned SHA-256 (TODO in $0)" >&2
-    elif [[ -f $ISO/virtio-win-0.1.302.iso ]]; then
-        echo "$virtio_sha256  $ISO/virtio-win-0.1.302.iso" | sha256sum --check --quiet - ||
-            { rm -f "$ISO/virtio-win-0.1.302.iso"; echo "virtio-win ISO: SHA-256 mismatch, removed" >&2; exit 1; }
-    fi
+    # virtio-win publishes no checksum or signature for its ISOs (its RPMs are unsigned
+    # too), so the pin comes from copies fetched independently: Arch's AUR virtio-win
+    # PKGBUILD and nixpkgs (commit fcd7887a68eb) carry the same SHA-256 for 0.1.302.
+    # (The Microsoft evaluation links always serve the latest build: not pinnable.)
+    virtio_sha256=303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d
+    [[ -f $ISO/virtio-win-0.1.302.iso ]] || { echo "virtio-win ISO: download failed" >&2; exit 1; }
+    echo "$virtio_sha256  $ISO/virtio-win-0.1.302.iso" | sha256sum --check --quiet - ||
+        { rm -f "$ISO/virtio-win-0.1.302.iso"; echo "virtio-win ISO: SHA-256 mismatch, removed" >&2; exit 1; }
     ln -sf virtio-win-0.1.302.iso "$ISO/virtio-win.iso"
     ;;
 prep)
@@ -327,10 +333,21 @@ install)
     ;;
 run)
     [[ -f $VM/installed ]] || { echo "not installed: '$0 install $name'" >&2; exit 1; }
-    running && { info; exit 0; }
+    snapshot=0 internet=0
+    for o in "${@:3}"; do
+        case $o in
+        --snapshot) snapshot=1 ;;
+        --internet) internet=1 ;;
+        *) echo "run: unknown option '$o' (--snapshot, --internet)" >&2; exit 2 ;;
+        esac
+    done
+    if running; then
+        (( internet )) && echo "warning: already running; --internet applies at boot ('$0 stop $name' first)" >&2
+        info; exit 0
+    fi
     start_tpm
-    qemu_args run
-    [[ ${3:-} == --snapshot ]] && A+=(-snapshot)
+    qemu_args run "$internet"
+    (( snapshot )) && A+=(-snapshot)
     qemu-system-x86_64 "${A[@]}" -daemonize
     info
     ;;
@@ -385,5 +402,5 @@ destroy)
     rm -rf "$VM"
     echo "removed $VM"
     ;;
-*) sed -n '8,18p' "$0"; exit 2 ;;
+*) sed -n '8,25p' "$0"; exit 2 ;;
 esac
