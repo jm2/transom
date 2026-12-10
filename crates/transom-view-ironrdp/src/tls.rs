@@ -44,7 +44,8 @@ pub async fn upgrade<S>(stream: S, host: &str) -> io::Result<(TlsStream<S>, Serv
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    // ring rather than aws-lc-rs (rustls's default): aws-lc is C and needs cmake.
+    // ring rather than aws-lc-rs (rustls's default): both are C and assembly
+    // underneath, but aws-lc needs cmake to build.
     // rustls 0.23.48 deprecates ring's provider because it lacks post-quantum key
     // exchange (ML-KEM); RDP servers don't offer that today. Revisit (#20).
     #[expect(deprecated, reason = "ring has no ML-KEM; see above")]

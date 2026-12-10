@@ -12,11 +12,15 @@ yanked = "deny"
 # Each ignore names why it doesn't apply and when it goes. Review them at every release.
 ignore = [
     # Marvin (timing attack on RSA private-key operations) in rsa 0.10.0-rc, which
-    # IronRDP's sspi, picky and winscard use (transom-view-ironrdp, #20). That engine
-    # signs in with a password (NTLM): it does no RSA private-key operation, which only
-    # smart-card or PKINIT Kerberos sign-in would. Remove when rsa 0.10.0 is released
-    # and sspi uses it, or before the engine signs in with a private key.
-    { id = "RUSTSEC-2023-0071", reason = "rsa via IronRDP's sspi/picky; no RSA private-key operations on the NTLM path (#20)" },
+    # IronRDP's sspi, picky and winscard use (transom-view-ironrdp, #20). The
+    # private-key code is compiled in: ironrdp-connector always enables sspi's `scard`
+    # feature, whose emulated smart card signs with a key the caller supplies. It runs
+    # only for a smart-card credential (or PKINIT Kerberos, which needs one), and the
+    # engine never builds one: it signs in with a password (NTLM), holds no RSA private
+    # key, and its TLS is rustls on ring, not this crate. Remove when rsa 0.10.0 is
+    # released and sspi uses it, or before the engine signs in with a smart card,
+    # PKINIT or any other private key.
+    { id = "RUSTSEC-2023-0071", reason = "rsa via IronRDP's sspi/picky/winscard: private-key code compiled in (scard) but only reachable with a smart-card credential, which the engine never builds (#20)" },
 ]
 
 [licenses]
