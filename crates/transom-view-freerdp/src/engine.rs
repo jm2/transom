@@ -516,8 +516,8 @@ unsafe fn event_loop(
                     index,
                     range,
                 }) => crate::cliprdr::file_request(state, stream_id, index, range),
-                Ok(EngineCommand::ClipboardFileReply { stream_id, data }) => {
-                    crate::cliprdr::file_reply(state, stream_id, data)
+                Ok(EngineCommand::ClipboardFileReply { read, data }) => {
+                    crate::cliprdr::file_reply(state, read, data)
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
             }

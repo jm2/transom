@@ -413,10 +413,13 @@ pub enum EngineEvent {
     /// [`EngineCommand::ClipboardReply`] (always, even on failure).
     ClipboardDataRequest(ClipFormat),
     /// The remote wants (part of) file `index` of the file list we offered. Answer
-    /// with [`EngineCommand::ClipboardFileReply`] using the same `stream_id` (always,
-    /// even on failure): at most [`MAX_FILE_READS`](crate::clipboard::MAX_FILE_READS)
+    /// with [`EngineCommand::ClipboardFileReply`] giving the same `read` (always, even
+    /// on failure): at most [`MAX_FILE_READS`](crate::clipboard::MAX_FILE_READS)
     /// requests are passed on unanswered, and the engine refuses the rest itself.
+    /// `stream_id` is the remote's; `read` identifies this request to the engine,
+    /// which drops an answer to one from a channel that's gone (a redirection).
     ClipboardFileRequest {
+        read: u64,
         stream_id: u32,
         index: u32,
         range: FileRange,
@@ -591,9 +594,10 @@ pub enum EngineCommand {
         index: u32,
         range: FileRange,
     },
-    /// Answer a `ClipboardFileRequest`; `None` reports failure.
+    /// Answer the `ClipboardFileRequest` event with this `read`; `None` reports
+    /// failure.
     ClipboardFileReply {
-        stream_id: u32,
+        read: u64,
         data: Option<Vec<u8>>,
     },
     /// The renderer can't show the dmabufs of `FrameUpdate::video` (e.g. no GPU

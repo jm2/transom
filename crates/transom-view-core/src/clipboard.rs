@@ -4,7 +4,8 @@
 //! The toolkit side speaks MIME types; the wire speaks Windows clipboard formats.
 //! These conversions are pure so they're tested on every platform.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// Clipboard content kinds Transom exchanges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,37 +49,57 @@ pub const MAX_CLIP_BYTES: usize = 64 * 1024 * 1024;
 /// a file one request at a time.
 pub const MAX_FILE_READS: usize = 4;
 
-/// Counts the remote's reads of local files from its request until the answer is
-/// handed to the RDP stack, up to [`MAX_FILE_READS`].
+/// The remote's reads of local files, from its request until the answer is handed to
+/// the RDP stack, up to [`MAX_FILE_READS`].
+///
+/// Each read gets a number that its answer brings back. After a [`reset`](Self::reset)
+/// (the channel went away, as on a redirection) the numbers of earlier reads match
+/// nothing, so a late answer neither frees a newer read's place nor reaches the new
+/// channel.
 #[derive(Debug, Default)]
-pub struct FileReadSlots(AtomicUsize);
+pub struct FileReads(Mutex<OpenReads>);
 
-impl FileReadSlots {
-    /// Take a slot for a new read: `false` when [`MAX_FILE_READS`] are in progress, and
-    /// the request is to be answered with a failure.
-    pub fn try_acquire(&self) -> bool {
-        self.0
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < MAX_FILE_READS).then_some(n + 1)
-            })
-            .is_ok()
+#[derive(Debug, Default)]
+struct OpenReads {
+    next: u64,
+    /// Read number → the remote's stream id.
+    open: HashMap<u64, u32>,
+}
+
+impl FileReads {
+    fn lock(&self) -> std::sync::MutexGuard<'_, OpenReads> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A read [`try_acquire`](Self::try_acquire) let through was answered.
-    pub fn release(&self) {
-        let _ = self
-            .0
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    /// Start a read for the remote's stream `stream_id`: its number, or `None` when
+    /// [`MAX_FILE_READS`] are in progress and the request is to be answered with a
+    /// failure.
+    pub fn start(&self, stream_id: u32) -> Option<u64> {
+        let mut r = self.lock();
+        if r.open.len() >= MAX_FILE_READS {
+            return None;
+        }
+        r.next += 1;
+        let read = r.next;
+        r.open.insert(read, stream_id);
+        Some(read)
+    }
+
+    /// The answer to read `read` is here: the stream id it answers, or `None` if that
+    /// read isn't in progress (answered already, or started before a reset), when the
+    /// answer is dropped.
+    pub fn finish(&self, read: u64) -> Option<u32> {
+        self.lock().open.remove(&read)
     }
 
     /// The channel went away: no read is in progress any more.
     pub fn reset(&self) {
-        self.0.store(0, Ordering::SeqCst);
+        self.lock().open.clear();
     }
 
     /// Reads in progress.
-    pub fn in_use(&self) -> usize {
-        self.0.load(Ordering::SeqCst)
+    pub fn in_progress(&self) -> usize {
+        self.lock().open.len()
     }
 }
 
@@ -778,23 +799,30 @@ mod tests {
 
     #[test]
     fn file_reads_are_limited() {
-        let slots = FileReadSlots::default();
-        for _ in 0..MAX_FILE_READS {
-            assert!(slots.try_acquire());
-        }
+        let reads = FileReads::default();
+        let first: Vec<u64> = (0..MAX_FILE_READS as u32)
+            .map(|id| reads.start(id).unwrap())
+            .collect();
         // Thousands of requests with fresh stream ids get no more than the limit.
-        assert!((0..10_000).all(|_| !slots.try_acquire()));
-        assert_eq!(slots.in_use(), MAX_FILE_READS);
-        slots.release();
-        assert!(slots.try_acquire());
-        assert!(!slots.try_acquire());
-        slots.reset();
-        assert_eq!(slots.in_use(), 0);
-        // A late answer after a reset doesn't make room for more than the limit.
-        slots.release();
-        assert_eq!(slots.in_use(), 0);
-        assert!((0..MAX_FILE_READS).all(|_| slots.try_acquire()));
-        assert!(!slots.try_acquire());
+        assert!((0..10_000).all(|id| reads.start(id).is_none()));
+        assert_eq!(reads.in_progress(), MAX_FILE_READS);
+        // An answer frees its place once, for the stream it was started for.
+        assert_eq!(reads.finish(first[1]), Some(1));
+        assert_eq!(reads.finish(first[1]), None);
+        let again = reads.start(77).unwrap();
+        assert!(reads.start(78).is_none());
+        // The channel went away (a redirection): answers to its reads match nothing,
+        // so they free no place of the new channel's reads and aren't sent to it.
+        reads.reset();
+        assert_eq!(reads.in_progress(), 0);
+        let new: Vec<u64> = (0..MAX_FILE_READS as u32)
+            .map(|id| reads.start(id).unwrap())
+            .collect();
+        for old in first.iter().chain([&again]) {
+            assert_eq!(reads.finish(*old), None);
+        }
+        assert!(reads.start(99).is_none());
+        assert!(new.iter().all(|n| !first.contains(n) && *n != again));
     }
 
     #[test]

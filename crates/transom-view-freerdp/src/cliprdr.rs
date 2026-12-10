@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use transom_view_core::clipboard::{
-    CF_DIB, CF_UNICODETEXT, ClipFormat, FileRange, FileReadSlots, LOCAL_FILES_ID, LOCAL_HTML_ID,
+    CF_DIB, CF_UNICODETEXT, ClipFormat, FileRange, FileReads, LOCAL_FILES_ID, LOCAL_HTML_ID,
     LOCAL_PNG_ID, MAX_CLIP_BYTES,
 };
 use transom_view_core::engine::EngineEvent;
@@ -49,7 +49,7 @@ pub(crate) struct ClipState {
     file_pending: Mutex<HashMap<u32, u32>>,
     /// The server's FileContents requests passed on to the UI and not answered yet:
     /// at most `MAX_FILE_READS`, the rest are refused here.
-    file_serving: FileReadSlots,
+    file_serving: FileReads,
 }
 
 impl ClipState {
@@ -446,10 +446,14 @@ pub(crate) fn file_request(state: &State, stream_id: u32, index: u32, range: Fil
     }
 }
 
-/// The UI's answer to a server FileContents request it was given: frees its slot.
-pub(crate) fn file_reply(state: &State, stream_id: u32, data: Option<Vec<u8>>) {
-    state.clip.file_serving.release();
-    send_file_reply(state, stream_id, data);
+/// The UI's answer to the server FileContents request it was given as `read`: sent
+/// for the stream that request was for, and its place freed. An answer to a request
+/// from a channel that's gone (a redirection since) is dropped.
+pub(crate) fn file_reply(state: &State, read: u64, data: Option<Vec<u8>>) {
+    match state.clip.file_serving.finish(read) {
+        Some(stream_id) => send_file_reply(state, stream_id, data),
+        None => tracing::debug!(read, "answer to a file read no longer in progress; dropped"),
+    }
 }
 
 /// Send a FileContents response.
@@ -509,15 +513,16 @@ unsafe extern "C" fn server_file_contents_request(
         // until it's sent: only a few at a time (until `file_reply`).
         if !offered {
             send_file_reply(state, r.streamId, None);
-        } else if !state.clip.file_serving.try_acquire() {
-            tracing::debug!(stream = r.streamId, "too many file reads at once; refused");
-            send_file_reply(state, r.streamId, None);
-        } else {
+        } else if let Some(read) = state.clip.file_serving.start(r.streamId) {
             state.emit(EngineEvent::ClipboardFileRequest {
+                read,
                 stream_id: r.streamId,
                 index: r.listIndex,
                 range,
             });
+        } else {
+            tracing::debug!(stream = r.streamId, "too many file reads at once; refused");
+            send_file_reply(state, r.streamId, None);
         }
     }
     CHANNEL_RC_OK

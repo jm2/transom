@@ -682,7 +682,14 @@ impl ClipboardBridge {
 
 impl ClipboardBridge {
     /// The remote asks for (part of) one of the local files we offered.
-    pub fn file_requested(&self, view: &TransomView, stream_id: u32, index: u32, range: FileRange) {
+    pub fn file_requested(
+        &self,
+        view: &TransomView,
+        read: u64,
+        stream_id: u32,
+        index: u32,
+        range: FileRange,
+    ) {
         // Only files from the list sent for the current clipboard content (it's
         // cleared when that changes), one read per stream at a time, and only a few
         // streams at once: the remote picks the ids, and each read holds a chunk of a
@@ -699,10 +706,7 @@ impl ClipboardBridge {
             (entry, s.session)
         };
         let Some(entry) = entry else {
-            view.send_command(EngineCommand::ClipboardFileReply {
-                stream_id,
-                data: None,
-            });
+            view.send_command(EngineCommand::ClipboardFileReply { read, data: None });
             return;
         };
         let view = view.clone();
@@ -725,7 +729,7 @@ impl ClipboardBridge {
                 }
                 s.reading_files.remove(&stream_id);
             }
-            view.send_command(EngineCommand::ClipboardFileReply { stream_id, data });
+            view.send_command(EngineCommand::ClipboardFileReply { read, data });
         });
     }
 
