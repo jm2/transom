@@ -22,10 +22,14 @@ bindgen = "0.73"
 pkg-config = "0.3"
 
 [dev-dependencies]
+# transom-view-ironrdp: the inputtest example drives either engine (#20).
+transom-view-ironrdp.workspace = true
 # png: the Phase 0 spike dumps a received frame to disk.
 png = "0.18"
-# tracing-subscriber: RUST_LOG output in the examples (same as transom-view's demo).
+# tracing-subscriber: RUST_LOG output in the examples (same as transom-view's demo),
+# through transom_view_core::logging.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
+transom-view-core = { workspace = true, features = ["logging"] }
 
 [lints]
 workspace = true

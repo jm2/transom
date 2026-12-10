@@ -32,8 +32,12 @@ gdk4-win32 = { version = "0.11", default-features = false }
 # sha2: the demo's file-clipboard test compares file hashes.
 sha2.workspace = true
 transom-view-freerdp.workspace = true
-# tracing-subscriber: RUST_LOG output in the demo.
+# transom-view-ironrdp: `--engine ironrdp`, the second engine (#20).
+transom-view-ironrdp.workspace = true
+# tracing-subscriber: RUST_LOG output in the demo, through transom_view_core::logging
+# (which caps sspi, whose debug output holds the password).
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
+transom-view-core = { workspace = true, features = ["logging"] }
 
 [lints]
 workspace = true

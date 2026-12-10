@@ -65,6 +65,8 @@ struct Args {
     file_clip_test: bool,
     multimon: bool,
     security: SecurityMode,
+    /// `--engine freerdp|ironrdp` (IronRDP: the #20 spike).
+    ironrdp: bool,
 }
 
 fn parse() -> Result<Args, String> {
@@ -98,6 +100,7 @@ fn parse() -> Result<Args, String> {
         file_clip_test: false,
         multimon: false,
         security: SecurityMode::Negotiate,
+        ironrdp: false,
     };
     while let Some(flag) = it.next() {
         let mut val = || it.next().ok_or(format!("{flag} needs a value"));
@@ -202,6 +205,13 @@ fn parse() -> Result<Args, String> {
             "--clip-test" => a.clip_test = true,
             "--file-clip-test" => a.file_clip_test = true,
             "--multimon" => a.multimon = true,
+            "--engine" => {
+                a.ironrdp = match val()?.as_str() {
+                    "freerdp" => false,
+                    "ironrdp" => true,
+                    _ => return Err("--engine freerdp|ironrdp".into()),
+                }
+            }
             "--quit-after-ms" => a.quit_after_ms = Some(val()?.parse().map_err(|_| "bad ms")?),
             "--screenshot" => a.screenshot = Some(val()?),
             other => return Err(format!("unknown flag {other}")),
@@ -215,10 +225,8 @@ fn parse() -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .init();
+    // RUST_LOG, but never sspi's debug output, which holds the password.
+    transom_view_core::logging::init(tracing_subscriber::EnvFilter::from_default_env());
     let args = match parse() {
         Ok(a) => a,
         Err(e) => {
@@ -392,15 +400,16 @@ fn build(app: &gtk::Application, args: Args, code: Rc<Cell<u8>>) {
 
     // Connect once the window is mapped, so the first request uses the real size
     // and surface scale.
-    let engine = FreeRdpEngine::new(glib::user_cache_dir().join("transom-view-demo/freerdp"));
+    let engine = make_engine(args.ironrdp);
+    let engine_label = engine_name(args.ironrdp);
     let started = Rc::new(Cell::new(false));
     let v = view.clone();
     let s = started.clone();
     view.add_tick_callback(move |_, _| {
         if !s.replace(true) {
             eprintln!(
-                "FreeRDP {}; widget {}x{} @ {}",
-                FreeRdpEngine::freerdp_version(),
+                "{}; widget {}x{} @ {}",
+                engine_label,
                 v.width(),
                 v.height(),
                 v.native()
@@ -408,7 +417,7 @@ fn build(app: &gtk::Application, args: Args, code: Rc<Cell<u8>>) {
                     .map(|s| s.scale())
                     .unwrap_or(1.0)
             );
-            if let Err(e) = v.connect_session(&engine, config.clone()) {
+            if let Err(e) = v.connect_session(&*engine, config.clone()) {
                 eprintln!("connect failed: {e}");
             }
         }
@@ -1018,12 +1027,12 @@ fn build_multimon(app: &gtk::Application, args: Args, code: Rc<Cell<u8>>) {
         }
         app2.quit();
     });
-    let engine = FreeRdpEngine::new(glib::user_cache_dir().join("transom-view-demo/freerdp"));
+    let engine = make_engine(args.ironrdp);
     let started = Rc::new(Cell::new(false));
     let l = leader.clone();
     leader.add_tick_callback(move |_, _| {
         if !started.replace(true)
-            && let Err(e) = l.connect_session(&engine, config.clone())
+            && let Err(e) = l.connect_session(&*engine, config.clone())
         {
             eprintln!("connect failed: {e}");
         }
@@ -1065,5 +1074,24 @@ fn build_multimon(app: &gtk::Application, args: Args, code: Rc<Cell<u8>>) {
             app.quit();
             glib::ControlFlow::Break
         });
+    }
+}
+
+/// The engine `--engine` chose.
+fn make_engine(ironrdp: bool) -> Box<dyn transom_view::core::engine::RdpEngine> {
+    if ironrdp {
+        Box::new(transom_view_ironrdp::IronRdpEngine::new())
+    } else {
+        Box::new(FreeRdpEngine::new(
+            glib::user_cache_dir().join("transom-view-demo/freerdp"),
+        ))
+    }
+}
+
+fn engine_name(ironrdp: bool) -> String {
+    if ironrdp {
+        transom_view_ironrdp::IronRdpEngine::version().to_owned()
+    } else {
+        format!("FreeRDP {}", FreeRdpEngine::freerdp_version())
     }
 }

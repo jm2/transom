@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/transom-view-core",
     "crates/transom-view-freerdp",
+    "crates/transom-view-ironrdp",
     "crates/transom-view",
     "crates/transom-view-capi",
     "crates/transom-macos",
@@ -22,6 +23,7 @@ authors = ["Transom Contributors"]
 [workspace.dependencies]
 transom-view-core = { path = "crates/transom-view-core", version = "0.1.3" }
 transom-view-freerdp = { path = "crates/transom-view-freerdp", version = "0.1.3" }
+transom-view-ironrdp = { path = "crates/transom-view-ironrdp", version = "0.1.3" }
 transom-view = { path = "crates/transom-view", version = "0.1.3" }
 transom-macos = { path = "crates/transom-macos", version = "0.1.3" }
 
@@ -32,9 +34,13 @@ secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 thiserror = "2"
-# No "attributes" (#[instrument] is unused): tracing-attributes is the last
-# syn 2 user, and with syn 2 in the lockfile Cargo can pair bindgen with
-# syn 2 but prettyplease 0.3 with syn 3, which does not compile.
+# No "attributes": Transom's own code doesn't use #[instrument]. That doesn't keep
+# tracing-attributes out while the IronRDP engine is in the workspace: the IronRDP
+# crates and winscard turn the feature on, and features unify. syn 2 is in the
+# lockfile through them (tracing-attributes, asn1-rs-derive, der_derive, ...), and
+# bindgen accepts syn 2 or 3 while prettyplease 0.3 needs syn 3, so a lockfile update
+# can pair bindgen with syn 2, which doesn't compile. After one, check that
+# `cargo tree -i syn@2 --target all -e normal,build` doesn't list bindgen.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 toml = "1"
 
@@ -44,3 +50,16 @@ missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# The IronRDP engine decodes and composites the desktop in Rust (the FreeRDP
+# engine's codecs are prebuilt C). Unoptimised, these crates need up to 0.8 s
+# for one frame at 200% scale, so a debug build falls seconds behind the server
+# and reads the logon notification and the Display Control channel late.
+[profile.dev.package.ironrdp-graphics]
+opt-level = 3
+
+[profile.dev.package.ironrdp-session]
+opt-level = 3
+
+[profile.dev.package.ironrdp-egfx]
+opt-level = 3

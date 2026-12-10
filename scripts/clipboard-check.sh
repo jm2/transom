@@ -7,9 +7,11 @@
 # session has focus again, and a follower view (multi-monitor) counts as the session.
 #   scripts/clipboard-check.sh                # grd (scripts/test-servers.sh up)
 #   TARGET=win11 scripts/clipboard-check.sh   # or server (scripts/winvm.sh)
+#   ENGINE=ironrdp scripts/clipboard-check.sh # the IronRDP engine (#20)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib/target.sh
+ENGINE=${ENGINE:-freerdp}
 if [[ $T_KIND == windows ]]; then
     source tests/servers/windows/clipboard-check.sh
     exit
@@ -21,7 +23,7 @@ podman exec transom-grd pkill -f input-probe || true
 podman exec transom-grd bash -c 'rm -f /tmp/input-probe.log /tmp/probe-cmd'
 probe_cmd() { podman exec transom-grd bash -c "printf '%s\n' \"\$1\" >> /tmp/probe-cmd" _ "$1"; }
 target/debug/examples/cliptest localhost:13389 transom --password-file "$STATE/grd.pw" \
-    --trust "$fp" --seconds 26 > "$STATE/cliptest.out" 2>&1 &
+    --trust "$fp" --seconds 26 --engine "$ENGINE" > "$STATE/cliptest.out" 2>&1 &
 client=$!
 sleep 2.5
 podman cp tests/servers/grd-headless/probe/input-probe.py transom-grd:/tmp/input-probe.py
@@ -70,7 +72,7 @@ podman run --rm --network host --userns=keep-id \
     -v "$STATE:/state:Z" \
     --entrypoint /inner.sh transom-test-grd \
     localhost:13389 transom --password-file /state/grd.pw --trust "$fp" \
-    --size 1200x800 --clip-test --quit-after-ms 25000 >"$STATE/widget-clip.log" 2>&1 &
+    --size 1200x800 --clip-test --quit-after-ms 25000 --engine "$ENGINE" >"$STATE/widget-clip.log" 2>&1 &
 demo=$!
 sleep 5
 podman exec -d transom-grd bash -c '
@@ -116,7 +118,7 @@ podman run --rm --network host --userns=keep-id \
     -v "$STATE:/state:Z" \
     --entrypoint /inner.sh transom-test-grd \
     localhost:13389 transom --password-file /state/grd.pw --trust "$fp" \
-    --size 1200x800 --file-clip-test --quit-after-ms 30000 >"$STATE/widget-files.log" 2>&1 &
+    --size 1200x800 --file-clip-test --quit-after-ms 30000 --engine "$ENGINE" >"$STATE/widget-files.log" 2>&1 &
 demo=$!
 sleep 5
 podman cp tests/servers/grd-headless/probe/input-probe.py transom-grd:/tmp/input-probe.py
@@ -181,7 +183,7 @@ run_focus_demo() { # log-file monitor2 demo-args...
     local log=$1 m2=$2; shift 2
     # The bridge's and the channel's debug lines (no clipboard contents) show who
     # refused a read.
-    local filter="transom_view::clipboard=debug,transom_view_freerdp::cliprdr=debug"
+    local filter="transom_view::clipboard=debug,transom_view_freerdp::cliprdr=debug,transom_view_ironrdp::cliprdr=debug"
     podman rm -f "$fc" >/dev/null 2>&1 || true
     podman run --rm --name "$fc" --network host --userns=keep-id \
         -e SCALE=1 -e MONITOR=1600x1000 -e MONITOR2="$m2" -e SCALE2_STATIC=1 \
@@ -192,7 +194,7 @@ run_focus_demo() { # log-file monitor2 demo-args...
         -v "$PWD/tests/servers/view-check/inner.sh:/inner.sh:ro,Z" \
         -v "$STATE:/state:Z" \
         --entrypoint /inner.sh transom-test-grd \
-        localhost:13389 transom --password-file /state/grd.pw --trust "$fp" "$@" >"$log" 2>&1
+        localhost:13389 transom --password-file /state/grd.pw --trust "$fp" --engine "$ENGINE" "$@" >"$log" 2>&1
 }
 
 echo "--- focus (a copy made in another app isn't readable until the session has focus)"

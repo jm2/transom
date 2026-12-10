@@ -161,7 +161,7 @@ fn main() -> ExitCode {
         flag("--trust"),
     ) else {
         eprintln!(
-            "usage: inputtest HOST[:PORT] USER --password-file F --trust SHA256 [--wait-ms N]"
+            "usage: inputtest HOST[:PORT] USER --password-file F --trust SHA256 [--wait-ms N] [--engine freerdp|ironrdp]"
         );
         return ExitCode::from(2);
     };
@@ -198,10 +198,15 @@ fn main() -> ExitCode {
         video_decode: Default::default(),
         redirections: Default::default(),
     };
-    let dir = std::env::temp_dir().join("transom-inputtest-freerdp");
+    let engine: Box<dyn RdpEngine> = if flag("--engine").as_deref() == Some("ironrdp") {
+        Box::new(transom_view_ironrdp::IronRdpEngine::new())
+    } else {
+        Box::new(FreeRdpEngine::new(
+            std::env::temp_dir().join("transom-inputtest-freerdp"),
+        ))
+    };
     let (tx, rx) = mpsc::channel();
-    let handle = match FreeRdpEngine::new(dir).connect(config, Box::new(move |e| drop(tx.send(e))))
-    {
+    let handle = match engine.connect(config, Box::new(move |e| drop(tx.send(e)))) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("{e}");

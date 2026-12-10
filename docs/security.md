@@ -63,6 +63,11 @@ What Transom protects, from whom, and where it falls short. Report problems as
   Windows Error Reporting isn't affected.
 - FreeRDP's packet traces (`WLOG_LEVEL=TRACE`) include the password: don't enable them
   for a connection you care about.
+- The IronRDP engine's CredSSP library (sspi) logs the password at debug level. Transom
+  and its example programs hold the `sspi` log target at `info` whatever `RUST_LOG`
+  asks for (`transom_view_core::logging`), so `RUST_LOG=debug` or `RUST_LOG=sspi=trace`
+  don't show it. A program that installs its own `tracing` subscriber must add that cap
+  too.
 - The remote computer can read your clipboard only while the session has focus (in
   multi-monitor mode, any of its windows), and only what was offered to it: what you
   copy in other apps is offered when you come back to the session, not before. The
@@ -132,6 +137,49 @@ Transom rebuilds and releases when one of these libraries publishes a security f
 ([SECURITY.md](../SECURITY.md)); a daily workflow
 ([bundled-libraries.yml](../.github/workflows/bundled-libraries.yml), with
 `scripts/bundled-versions.py`) opens an issue when their versions move.
+
+## The IronRDP engine (in development)
+
+The second engine ([#20](https://github.com/jm2/transom/issues/20),
+`crates/transom-view-ironrdp`) isn't in the app yet; the example programs and test
+scripts can choose it. It replaces FreeRDP and FFmpeg, not everything:
+
+- **Safe Rust:** the engine crate (`#![forbid(unsafe_code)]`) and IronRDP's crates (the
+  protocol, CredSSP/NTLM, the codecs), and rustls's TLS parsing.
+- **C and assembly:** ring, under rustls (TLS and certificate checks), and zlib, built
+  through libz-sys for sspi's smart-card code.
+- **`unsafe` Rust:** the `yuv` crate's SIMD colour conversion, which several codecs
+  use, a few sites in sspi and picky, PKCS#11 module loading (`cryptoki`,
+  `libloading`) and on macOS the system DNS-SD library (`async-dnssd`).
+- **Pre-release cryptography:** picky 7.0.0-rc, rsa 0.10.0-rc and pkcs1 0.8.0-rc,
+  through sspi. `rsa` has the Marvin timing attack (RUSTSEC-2023-0071), on RSA
+  private-key operations; `deny.toml` explains why it's ignored and until when.
+- **Compiled in, never used:** ironrdp-connector always turns on sspi's smart-card
+  support, and with it the zlib, PKCS#11 and RSA private-key code above. The engine
+  signs in only with a password, so none of it runs.
+
+The password is a `SecretString` until the engine hands it to IronRDP, which copies it
+into plain `String`s and buffers that it doesn't zero: the connector's configuration,
+the CredSSP state, the Client Info PDU (without NLA) and rustls's buffers. The
+configuration and the CredSSP state are dropped (freed, not zeroed) once the connection
+is up; the engine gives the Deactivation-Reactivation Sequence a configuration without
+the password instead of the copy IronRDP keeps for it. The engine's own copies of a redirection's password
+cookie are zeroed.
+
+Credentials are decided for each server a connection reaches, as the FreeRDP engine
+does: saved or entered ones go without asking only over NLA, or over TLS when the
+connection's security is TLS Only. A redirection target that declines NLA gets them only
+after you're asked again, with the reason. A password cookie a redirection carries (which
+a connection broker issues for its target) goes in the password's place without asking,
+as in the FreeRDP engine: over NLA only to a server that proves it knows it, and without
+NLA instead of the password, never with it. A redirection must name a valid host.
+
+IronRDP accepts larger messages than it advertises. The engine checks each frame before
+IronRDP reassembles it: a fast-path update over 8 MiB (what it advertises), a pointer
+larger than 384×384, a dynamic-channel message over 257 MiB or another static-channel
+message over 1 MiB ends the session; a clipboard answer over Transom's clipboard limit
+is dropped and its request fails. Compressed static-channel data (which the engine
+doesn't offer) ends the session too.
 
 ## The engine's `unsafe` code
 
