@@ -484,6 +484,137 @@ pub fn png_acceptable(data: &[u8]) -> bool {
             .is_some_and(|(w, h)| w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS)
 }
 
+/// Width and height from a JPEG's frame header (the first SOF marker, found by
+/// following segment lengths as libjpeg does), if `data` starts like a JPEG. `None`
+/// for anything else in the way, rather than search on for a marker.
+pub fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    if !data.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let be = |at: usize| -> Option<u16> {
+        Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?))
+    };
+    let mut at = 2;
+    loop {
+        // Fill bytes (0xFF) may precede a marker.
+        while *data.get(at)? == 0xFF && *data.get(at + 1)? == 0xFF {
+            at += 1;
+        }
+        if *data.get(at)? != 0xFF {
+            return None;
+        }
+        let marker = *data.get(at + 1)?;
+        at += 2;
+        match marker {
+            // Markers without a segment: TEM, RSTn.
+            0x01 | 0xD0..=0xD7 => continue,
+            // SOI again, EOI, or the scan's start, before any frame header.
+            0xD8..=0xDA => return None,
+            // SOF0–SOF15, less DHT, JPG and DAC: precision, height, width.
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
+                return Some((u32::from(be(at + 5)?), u32::from(be(at + 3)?)));
+            }
+            _ => {}
+        }
+        let len = usize::from(be(at)?);
+        if len < 2 {
+            return None;
+        }
+        at += len;
+    }
+}
+
+/// Width and height from the first image of a TIFF (its first directory, the one
+/// GDK loads), if `data` starts like a classic TIFF. `None` if either is missing,
+/// given twice, or not a single SHORT or LONG.
+pub fn tiff_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    let le = match data.get(..4)? {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let u16_at = |at: usize| -> Option<u16> {
+        let b: [u8; 2] = data.get(at..at + 2)?.try_into().ok()?;
+        Some(if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
+    };
+    let u32_at = |at: usize| -> Option<u32> {
+        let b: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+        Some(if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
+    };
+    let ifd = usize::try_from(u32_at(4)?).ok()?;
+    let (mut width, mut height) = (None, None);
+    for entry in 0..usize::from(u16_at(ifd)?) {
+        let e = ifd.checked_add(2 + 12 * entry)?;
+        let slot = match u16_at(e)? {
+            256 => &mut width,
+            257 => &mut height,
+            _ => continue,
+        };
+        if slot.is_some() || u32_at(e + 4)? != 1 {
+            return None;
+        }
+        *slot = Some(match u16_at(e + 2)? {
+            3 => u32::from(u16_at(e + 8)?),
+            4 => u32_at(e + 8)?,
+            _ => return None,
+        });
+    }
+    Some((width?, height?))
+}
+
+/// Width and height from a BMP file's header, if `data` starts like one (as GDK on
+/// Windows offers a `CF_DIB`: Windows screenshots, Paint).
+pub fn bmp_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    if !data.starts_with(b"BM") {
+        return None;
+    }
+    let le = |at: usize, n: usize| -> Option<&[u8]> { data.get(at..at + n) };
+    let header = u32::from_le_bytes(le(14, 4)?.try_into().ok()?);
+    let (w, h) = match header {
+        // BITMAPCOREHEADER: unsigned 16-bit.
+        12 => (
+            i64::from(u16::from_le_bytes(le(18, 2)?.try_into().ok()?)),
+            i64::from(u16::from_le_bytes(le(20, 2)?.try_into().ok()?)),
+        ),
+        // BITMAPINFOHEADER and later: signed 32-bit, a negative height for top-down.
+        40.. => (
+            i64::from(i32::from_le_bytes(le(18, 4)?.try_into().ok()?)),
+            i64::from(i32::from_le_bytes(le(22, 4)?.try_into().ok()?)),
+        ),
+        _ => return None,
+    };
+    Some((
+        u32::try_from(w).ok()?,
+        u32::try_from(h.unsigned_abs()).ok()?,
+    ))
+}
+
+/// Width and height from the header of a PNG, JPEG, TIFF or BMP file (by its first
+/// bytes, as GDK picks its decoder), before anything decodes it.
+pub fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    png_dimensions(data)
+        .or_else(|| jpeg_dimensions(data))
+        .or_else(|| tiff_dimensions(data))
+        .or_else(|| bmp_dimensions(data))
+}
+
+/// Whether an image copied on this computer may be decoded for the remote: a PNG,
+/// JPEG, TIFF or BMP file of at most [`MAX_CLIP_BYTES`], whose header gives an image
+/// of at most [`MAX_IMAGE_PIXELS`] (a small file can declare a huge image).
+pub fn local_image_acceptable(data: &[u8]) -> bool {
+    data.len() <= MAX_CLIP_BYTES
+        && image_dimensions(data)
+            .is_some_and(|(w, h)| w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS)
+}
+
 /// Whether a `width × height` image fits in a `CF_DIB` (32 bits per pixel, as
 /// [`image_to_dib`] writes it) of at most [`MAX_CLIP_BYTES`]: checked before a local
 /// image is decoded to make one.
@@ -823,6 +954,86 @@ mod tests {
         }
         assert!(reads.start(99).is_none());
         assert!(new.iter().all(|n| !first.contains(n) && *n != again));
+    }
+
+    #[test]
+    fn image_headers_are_read_before_decoding() {
+        // JPEG: APP0, then SOF0 (8-bit, 300 high, 400 wide), with fill bytes.
+        let mut jpeg = vec![
+            0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xFF, 0xC0, 0, 11, 8,
+        ];
+        jpeg.extend_from_slice(&[0x01, 0x2C, 0x01, 0x90, 3, 0, 0, 0]);
+        assert_eq!(jpeg_dimensions(&jpeg), Some((400, 300)));
+        assert_eq!(image_dimensions(&jpeg), Some((400, 300)));
+        assert!(local_image_acceptable(&jpeg));
+        // A DHT segment isn't a frame header; a scan before any frame header, or
+        // garbage between segments, is refused rather than searched past.
+        let mut dht = vec![0xFF, 0xD8, 0xFF, 0xC4, 0, 4, 0, 0];
+        dht.extend_from_slice(&jpeg[8..]);
+        assert_eq!(jpeg_dimensions(&dht), Some((400, 300)));
+        assert_eq!(jpeg_dimensions(&[0xFF, 0xD8, 0xFF, 0xDA, 0, 2]), None);
+        assert_eq!(jpeg_dimensions(&[0xFF, 0xD8, 0x00, 0xFF, 0xC0]), None);
+        assert_eq!(jpeg_dimensions(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 1]), None);
+        // 65535 × 65535 in a few bytes.
+        let mut huge = jpeg.clone();
+        huge[14..18].copy_from_slice(&[0xFF; 4]);
+        assert_eq!(jpeg_dimensions(&huge), Some((65535, 65535)));
+        assert!(!local_image_acceptable(&huge));
+        // A height left to a later DNL marker (0) isn't accepted.
+        let mut dnl = jpeg.clone();
+        dnl[14..16].copy_from_slice(&[0, 0]);
+        assert!(!local_image_acceptable(&dnl));
+
+        // TIFF, both byte orders: width as a SHORT, height as a LONG.
+        let tiff_le: Vec<u8> = [
+            &b"II*\0"[..],
+            &8u32.to_le_bytes(),
+            &2u16.to_le_bytes(),
+            &[0, 1, 3, 0, 1, 0, 0, 0, 0x90, 0x01, 0, 0],
+            &[1, 1, 4, 0, 1, 0, 0, 0, 0x2C, 0x01, 0, 0],
+        ]
+        .concat();
+        assert_eq!(tiff_dimensions(&tiff_le), Some((400, 300)));
+        let tiff_be: Vec<u8> = [
+            &b"MM\0*"[..],
+            &8u32.to_be_bytes(),
+            &2u16.to_be_bytes(),
+            &[1, 0, 0, 3, 0, 0, 0, 1, 0x01, 0x90, 0, 0],
+            &[1, 1, 0, 4, 0, 0, 0, 1, 0, 0, 0x01, 0x2C],
+        ]
+        .concat();
+        assert_eq!(image_dimensions(&tiff_be), Some((400, 300)));
+        // A size given twice, missing, or past the end isn't trusted.
+        let mut twice = tiff_le.clone();
+        twice[22..24].copy_from_slice(&256u16.to_le_bytes());
+        assert_eq!(tiff_dimensions(&twice), None);
+        assert_eq!(tiff_dimensions(&tiff_le[..20]), None);
+        let mut far = tiff_le.clone();
+        far[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(tiff_dimensions(&far), None);
+
+        // BMP: BITMAPINFOHEADER, bottom-up and top-down; BITMAPCOREHEADER.
+        let mut bmp = b"BM".to_vec();
+        bmp.extend_from_slice(&[0; 12]);
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&400i32.to_le_bytes());
+        bmp.extend_from_slice(&(-300i32).to_le_bytes());
+        assert_eq!(bmp_dimensions(&bmp), Some((400, 300)));
+        bmp[22..26].copy_from_slice(&300i32.to_le_bytes());
+        assert_eq!(image_dimensions(&bmp), Some((400, 300)));
+        bmp[22..26].copy_from_slice(&i32::MIN.to_le_bytes());
+        assert!(!local_image_acceptable(&bmp));
+        bmp[18..22].copy_from_slice(&(-1i32).to_le_bytes());
+        assert_eq!(bmp_dimensions(&bmp), None);
+        let mut core = b"BM".to_vec();
+        core.extend_from_slice(&[0; 12]);
+        core.extend_from_slice(&12u32.to_le_bytes());
+        core.extend_from_slice(&[0x90, 0x01, 0x2C, 0x01]);
+        assert_eq!(bmp_dimensions(&core), Some((400, 300)));
+
+        // Other formats (GIF, WebP, …) aren't read at all.
+        assert_eq!(image_dimensions(b"GIF89a\x01\0\x01\0"), None);
+        assert!(!local_image_acceptable(b"RIFF\0\0\0\0WEBPVP8 "));
     }
 
     #[test]

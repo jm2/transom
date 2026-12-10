@@ -345,7 +345,12 @@ impl ClipboardBridge {
         if f.contains_type(gdk::FileList::static_type()) || f.contain_mime_type("text/uri-list") {
             out.push(ClipFormat::Files);
         }
-        if f.contains_type(gdk::Texture::static_type()) || f.contain_mime_type("image/png") {
+        // Only images [`read_local_image`] reads: GDK lists a texture for any image
+        // type it could decode (GIF, WebP, …), but those aren't size-checked before
+        // decoding, so they aren't offered.
+        if LOCAL_IMAGE_TYPES.iter().any(|t| f.contain_mime_type(t))
+            || (cb.is_local() && f.contains_type(gdk::Texture::static_type()))
+        {
             out.push(ClipFormat::Png);
             out.push(ClipFormat::Dib);
         }
@@ -1524,45 +1529,66 @@ fn decode_local_text(bytes: &[u8], mime: &str) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// The local clipboard's image as a PNG, read without decoding it: at most
-/// [`MAX_CLIP_BYTES`], and of at most `MAX_IMAGE_PIXELS` by its header (a small file
-/// can declare a huge image). Only `image/png` is read:
-/// [`ClipboardBridge::local_formats`] offers images to the remote only when the
-/// clipboard has one, or holds a texture ([`local_texture`]).
-async fn read_local_png(cb: &gdk::Clipboard) -> Option<Vec<u8>> {
+/// The image types read from the local clipboard: those [`clipboard::image_dimensions`]
+/// reads the size of, before anything decodes them. Windows offers screenshots as
+/// BMP (a `CF_DIB`), many macOS applications as TIFF.
+const LOCAL_IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/tiff", "image/bmp"];
+
+/// The local clipboard's image file, read without decoding it: one of
+/// [`LOCAL_IMAGE_TYPES`], at most [`MAX_CLIP_BYTES`], and of at most
+/// `MAX_IMAGE_PIXELS` by its header (a small file can declare a huge image).
+async fn read_local_image(cb: &gdk::Clipboard) -> Option<Vec<u8>> {
     let (stream, _) = cb
-        .read_future(&["image/png"], glib::Priority::DEFAULT)
+        .read_future(LOCAL_IMAGE_TYPES, glib::Priority::DEFAULT)
         .await
         .ok()?;
-    let png = read_stream(stream).await?;
-    let ok = clipboard::png_acceptable(&png);
+    let data = read_stream(stream).await?;
+    let ok = clipboard::local_image_acceptable(&data);
     if !ok {
-        tracing::debug!("local clipboard image too large or not a PNG; not sent");
+        tracing::debug!("local clipboard image too large or of another type; not sent");
     }
-    ok.then_some(png)
+    ok.then_some(data)
 }
 
-/// A PNG checked by [`read_local_png`], decoded, if the image is the size its header
-/// gave (what the checks were made on). Run off the main thread.
-fn decode_local_png(png: Vec<u8>) -> Option<gdk::Texture> {
-    let (w, h) = clipboard::png_dimensions(&png)?;
+/// An image file checked by [`read_local_image`], decoded, if the image is the size
+/// its header gave (what the checks were made on). Run off the main thread.
+fn decode_local_image(data: Vec<u8>) -> Option<gdk::Texture> {
+    if !clipboard::local_image_acceptable(&data) {
+        return None;
+    }
+    let (w, h) = clipboard::image_dimensions(&data)?;
     let size = (i32::try_from(w).ok()?, i32::try_from(h).ok()?);
-    let tex = gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)).ok()?;
+    let tex = if clipboard::bmp_dimensions(&data).is_some() {
+        // A BMP file is a CF_DIB after a 14-byte header: decoded by Transom's own
+        // code, as a remote bitmap is, not by gdk-pixbuf.
+        let img = clipboard::dib_to_image(data.get(14..)?)?;
+        let stride = usize::try_from(img.width).ok()? * 4;
+        gdk::MemoryTexture::new(
+            i32::try_from(img.width).ok()?,
+            i32::try_from(img.height).ok()?,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_owned(img.rgba),
+            stride,
+        )
+        .upcast()
+    } else {
+        gdk::Texture::from_bytes(&glib::Bytes::from_owned(data)).ok()?
+    };
     ((tex.width(), tex.height()) == size).then_some(tex)
 }
 
-/// A PNG checked by [`read_local_png`], decoded and encoded again, within
+/// An image file checked by [`read_local_image`], decoded and encoded as a PNG, within
 /// [`MAX_CLIP_BYTES`]: the remote gets the picture, not the file the local
 /// application made, whose metadata (text chunks, EXIF with where a photo was taken,
 /// and so on) stays on this computer. Run off the main thread.
-fn reencode_png(png: Vec<u8>) -> Option<Vec<u8>> {
-    texture_to_png(&decode_local_png(png)?)
+fn reencode_image(data: Vec<u8>) -> Option<Vec<u8>> {
+    texture_to_png(&decode_local_image(data)?)
 }
 
-/// A PNG checked by [`read_local_png`] as a `CF_DIB`, if that fits in
+/// An image file checked by [`read_local_image`] as a `CF_DIB`, if that fits in
 /// [`MAX_CLIP_BYTES`] (checked before decoding). Run off the main thread.
-fn png_to_dib(png: Vec<u8>) -> Option<Vec<u8>> {
-    let (w, h) = clipboard::png_dimensions(&png)?;
+fn image_file_to_dib(data: Vec<u8>) -> Option<Vec<u8>> {
+    let (w, h) = clipboard::image_dimensions(&data)?;
     if !clipboard::dib_fits(w, h) {
         tracing::debug!(
             w,
@@ -1571,7 +1597,7 @@ fn png_to_dib(png: Vec<u8>) -> Option<Vec<u8>> {
         );
         return None;
     }
-    texture_to_dib(&decode_local_png(png)?)
+    texture_to_dib(&decode_local_image(data)?)
 }
 
 /// The local clipboard's image when it holds one as a texture (copied in this
@@ -1634,8 +1660,8 @@ fn texture_to_dib(tex: &gdk::Texture) -> Option<Vec<u8>> {
 }
 
 /// Read the local clipboard in `format`, within [`MAX_CLIP_BYTES`] before and after
-/// converting it: text and HTML are read as bytes up to the limit, and images as PNG
-/// bytes whose size is checked before anything decodes them, or as a texture already
+/// converting it: text and HTML are read as bytes up to the limit, and images as files
+/// (PNG, JPEG, TIFF, BMP) whose size is checked before anything decodes them, or as a texture already
 /// decoded whose size is checked before anything encodes it; then, off the main
 /// thread, they're encoded (again) as a PNG or a bitmap.
 async fn read_local(cb: &gdk::Clipboard, format: ClipFormat) -> Option<Vec<u8>> {
@@ -1675,8 +1701,8 @@ async fn read_local(cb: &gdk::Clipboard, format: ClipFormat) -> Option<Vec<u8>> 
             let encode: Box<dyn FnOnce() -> Option<Vec<u8>> + Send> = match local_texture(cb) {
                 Some(tex) => Box::new(move || texture_to_png(&tex)),
                 None => {
-                    let png = read_local_png(cb).await?;
-                    Box::new(move || reencode_png(png))
+                    let data = read_local_image(cb).await?;
+                    Box::new(move || reencode_image(data))
                 }
             };
             gio::spawn_blocking(encode).await.ok().flatten()
@@ -1686,8 +1712,8 @@ async fn read_local(cb: &gdk::Clipboard, format: ClipFormat) -> Option<Vec<u8>> 
             let convert: Box<dyn FnOnce() -> Option<Vec<u8>> + Send> = match local_texture(cb) {
                 Some(tex) => Box::new(move || texture_to_dib(&tex)),
                 None => {
-                    let png = read_local_png(cb).await?;
-                    Box::new(move || png_to_dib(png))
+                    let data = read_local_image(cb).await?;
+                    Box::new(move || image_file_to_dib(data))
                 }
             };
             gio::spawn_blocking(convert).await.ok().flatten()
@@ -1876,6 +1902,93 @@ mod tests {
     }
 
     #[test]
+    fn local_jpeg_tiff_and_bmp_images_are_read() {
+        const JPEG_HEX: &str = concat!(
+            "ffd8ffe000104a46494600010200000100010000ffc00011080001000203001100011101021101ff",
+            "db0043000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e",
+            "12100d0e110e0b0b1016101113141515150c0f171816141812141514ffdb00430103040405040509",
+            "050509140d0b0d141414141414141414141414141414141414141414141414141414141414141414",
+            "1414141414141414141414141414141414ffc4001f00000105010101010101000000000000000001",
+            "02030405060708090a0bffc400b5100002010303020403050504040000017d010203000411051221",
+            "31410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a2526272829",
+            "2a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a",
+            "838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6",
+            "c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f010003",
+            "0101010101010101010000000000000102030405060708090a0bffc400b511000201020404030407",
+            "05040400010277000102031104052131061241510761711322328108144291a1b1c109233352f015",
+            "6272d10a162434e125f11718191a262728292a35363738393a434445464748494a53545556575859",
+            "5a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6",
+            "a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9ea",
+            "f2f3f4f5f6f7f8f9faffda000c03000001110211003f00f81fc43ff21fd4bfebe65ffd0cd7fa35c0",
+            "9ff249e53ff60d43ff004d44c38cff00e4a7ccff00ebfd6ffd3923ffd9",
+        );
+        let hex = |h: &str| -> Vec<u8> {
+            (0..h.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let has = |data: &[u8], what: &[u8]| data.windows(what.len()).any(|w| w == what);
+        let pixels = [255u8, 0, 0, 255, 0, 0, 255, 255];
+        let rgba_of = |dib: Vec<u8>| clipboard::dib_to_image(&dib).unwrap().rgba;
+
+        // JPEG (as a camera or a browser copies a photo), with EXIF: re-encoded as a
+        // PNG without it, and as a bitmap.
+        let plain = hex(JPEG_HEX);
+        let mut jpeg = plain[..2].to_vec();
+        let exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\0GPS 51.5N 0.1W";
+        jpeg.extend_from_slice(&[0xFF, 0xE1]);
+        jpeg.extend_from_slice(&u16::try_from(exif.len() + 2).unwrap().to_be_bytes());
+        jpeg.extend_from_slice(exif);
+        jpeg.extend_from_slice(&plain[2..]);
+        assert!(clipboard::local_image_acceptable(&jpeg));
+        let png = reencode_image(jpeg.clone()).expect("a JPEG is re-encoded");
+        assert_eq!(clipboard::png_dimensions(&png), Some((2, 1)));
+        assert!(!has(&png, b"Exif") && !has(&png, b"GPS"));
+        let img = clipboard::dib_to_image(&image_file_to_dib(jpeg.clone()).unwrap()).unwrap();
+        assert_eq!((img.width, img.height), (2, 1));
+        // One whose header claims 65535 × 65535 isn't decoded.
+        let mut huge = jpeg;
+        let sof = huge.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        huge[sof + 5..sof + 9].copy_from_slice(&[0xFF; 4]);
+        assert_eq!(reencode_image(huge.clone()), None);
+        assert_eq!(image_file_to_dib(huge), None);
+
+        // TIFF (as many macOS applications copy an image): lossless.
+        let tex = gdk::MemoryTexture::new(
+            2,
+            1,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_owned(pixels.to_vec()),
+            8,
+        );
+        let tiff = tex.save_to_tiff_bytes().to_vec();
+        assert_eq!(clipboard::image_dimensions(&tiff), Some((2, 1)));
+        assert_eq!(rgba_of(image_file_to_dib(tiff.clone()).unwrap()), pixels);
+        let png = reencode_image(tiff).unwrap();
+        assert_eq!(rgba_of(image_file_to_dib(png).unwrap()), pixels);
+
+        // BMP (as GDK on Windows offers a screenshot's CF_DIB): 32 bpp, bottom-up.
+        let mut bmp = b"BM".to_vec();
+        for v in [54 + 8u32, 0, 54, 40, 2, 1] {
+            bmp.extend_from_slice(&v.to_le_bytes());
+        }
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&32u16.to_le_bytes());
+        for v in [0u32, 8, 0, 0, 0, 0] {
+            bmp.extend_from_slice(&v.to_le_bytes());
+        }
+        bmp.extend_from_slice(&[0, 0, 255, 0, 255, 0, 0, 0]);
+        assert_eq!(clipboard::image_dimensions(&bmp), Some((2, 1)));
+        assert_eq!(rgba_of(image_file_to_dib(bmp.clone()).unwrap()), pixels);
+        let png = reencode_image(bmp).unwrap();
+        assert_eq!(rgba_of(image_file_to_dib(png).unwrap()), pixels);
+
+        // Other types aren't decoded.
+        assert_eq!(reencode_image(b"GIF89a\x02\0\x01\0".to_vec()), None);
+    }
+
+    #[test]
     fn textures_are_size_checked_before_converting() {
         let tex = gdk::MemoryTexture::new(
             2,
@@ -1916,7 +2029,7 @@ mod tests {
         );
         let png = tex.save_to_png_bytes().to_vec();
         assert!(clipboard::png_acceptable(&png));
-        let dib = png_to_dib(png.clone()).expect("a small image converts");
+        let dib = image_file_to_dib(png.clone()).expect("a small image converts");
         let img = clipboard::dib_to_image(&dib).unwrap();
         assert_eq!((img.width, img.height), (2, 1));
         assert_eq!(img.rgba, [255, 0, 0, 255, 0, 0, 255, 128]);
@@ -1925,7 +2038,7 @@ mod tests {
         let mut forged = png;
         forged[16..20].copy_from_slice(&8192u32.to_be_bytes());
         forged[20..24].copy_from_slice(&8192u32.to_be_bytes());
-        assert_eq!(png_to_dib(forged.clone()), None);
+        assert_eq!(image_file_to_dib(forged.clone()), None);
         forged[16..20].copy_from_slice(&65535u32.to_be_bytes());
         assert!(!clipboard::png_acceptable(&forged));
     }
@@ -1973,20 +2086,20 @@ mod tests {
         assert!(clipboard::png_acceptable(&png));
         assert!(has(&png, b"tEXt") && has(&png, b"secret note") && has(&png, b"GPS"));
 
-        let sent = reencode_png(png).expect("a small image is re-encoded");
+        let sent = reencode_image(png).expect("a small image is re-encoded");
         for what in [&b"tEXt"[..], b"eXIf", b"secret note", b"GPS"] {
             assert!(!has(&sent, what), "{}", String::from_utf8_lossy(what));
         }
         // The picture itself is unchanged.
-        let img = clipboard::dib_to_image(&png_to_dib(sent).unwrap()).unwrap();
+        let img = clipboard::dib_to_image(&image_file_to_dib(sent).unwrap()).unwrap();
         assert_eq!((img.width, img.height), (2, 1));
         assert_eq!(img.rgba, [255, 0, 0, 255, 0, 0, 255, 128]);
         // Not a PNG, or a damaged one (a header changed after its checksum): nothing
         // is sent.
-        assert_eq!(reencode_png(b"not a png".to_vec()), None);
+        assert_eq!(reencode_image(b"not a png".to_vec()), None);
         let mut damaged = plain;
         damaged[16..20].copy_from_slice(&3u32.to_be_bytes());
-        assert_eq!(reencode_png(damaged), None);
+        assert_eq!(reencode_image(damaged), None);
     }
 
     #[test]

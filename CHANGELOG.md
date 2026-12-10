@@ -41,10 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written. Text, HTML and images copied on this computer are read only up to 64 MiB,
   and an image's size is checked from its header before it is decoded for the remote
   computer, so a small image that declares a huge size can't exhaust memory. Images
-  are now read from the local clipboard only as PNG, or as the picture itself when it
-  was copied in Transom (they were already offered to the remote computer only then),
-  and are still decoded and encoded again before they're sent, so the file's
-  metadata, such as comments or where a photo was taken, stays on this computer.
+  are read as PNG, JPEG, TIFF or BMP files (Windows offers screenshots as BMP, many
+  macOS applications TIFF), and are still decoded and encoded again before they're
+  sent, so the file's metadata, such as comments or where a photo was taken, stays
+  on this computer. An image copied only in another format (GIF, WebP, …) is no
+  longer offered to the remote computer.
 - Clipboard: files from the remote computer named after a Windows device with a
   superscript digit (`COM¹`, `LPT³`) or after the console (`CONIN$`, `CONOUT$`), or
   whose name ends in a dot or a space, which Windows ignores, are no longer pasted.

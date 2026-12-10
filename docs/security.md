@@ -101,10 +101,12 @@ What Transom protects, from whom, and where it falls short. Report problems as
   ([#21](https://github.com/jm2/transom/issues/21)).
 - Clipboard content is limited to 64 MiB each way, and images are checked by the size
   their header gives before anything decodes them: a small file can declare a huge
-  image. An image you copy is decoded and encoded again before the remote computer
-  gets it, so the file's metadata (comments, where a photo was taken) isn't sent. The
-  remote computer's files are pasted only if they fit (at most 64 GiB at
-  once, leaving 1 GiB free on the disk they're staged on) and only under names that are
+  image; so images from other applications are read only as PNG, JPEG, TIFF or BMP,
+  whose headers Transom reads, and BMP is decoded by Transom's own code. An image you
+  copy is decoded and encoded again before the
+  remote computer gets it, so the file's metadata (comments, where a photo was taken)
+  isn't sent. The remote computer's files are pasted only if they fit (at most 64 GiB
+  at once, leaving 1 GiB free on the disk they're staged on) and only under names that are
   safe on Windows too: no device names (`CON`, `COM1`, `COM¹`, `CONIN$`, …) and no names
   ending in a dot or a space, which Windows ignores. When it reads your files, it gets
   at most four reads at a time, however many it asks for.
