@@ -1,7 +1,13 @@
 # CI checks the Cargo dependencies against the RustSec advisory database on every
 # push and pull request (scripts/verify.sh runs cargo-deny), but an advisory
-# published between pushes would wait for the next one. Check main's locked
-# dependencies daily; a failed scheduled run notifies the repository owner.
+# published between pushes would wait for the next one. Check daily, against two
+# lockfiles: main's, and the latest release's, which is what users run (it can differ
+# from main's for weeks). A failed scheduled run notifies the repository owner.
+#
+# The release's tree is checked with main's policy (deny.toml), except that a yanked
+# crate only warns there: a yank alone is not a vulnerability (an advisory is what
+# fails), and a published release can't be changed, only superseded. A yank in main's
+# lockfile still fails (yanked = "deny"), as `cargo update` fixes it.
 # (The libraries bundled into the AppImage, macOS and Windows packages are
 # bundled-libraries.yml's job.)
 name: Rust advisories
@@ -22,7 +28,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Find the latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          tag="$(gh release view --repo "$REPOSITORY" --json tagName --jq .tagName)"
+          SEMVER='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+          [[ "$tag" =~ $SEMVER ]] || { echo "unexpected latest release tag '$tag'" >&2; exit 1; }
+          echo "latest release: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          path: release
+          persist-credentials: false
       # The version CI installs (ci.yml).
       - name: Install cargo-deny
         run: cargo install --locked cargo-deny --version 0.22.0
-      - run: cargo deny --locked check advisories
+      - name: main's Cargo.lock
+        run: cargo deny --locked check advisories
+      - name: The latest release's Cargo.lock (${{ steps.release.outputs.tag }})
+        if: ${{ !cancelled() }}
+        working-directory: release
+        run: |
+          cp ../deny.toml deny.toml
+          cargo deny --locked check --warn yanked advisories

@@ -1,3 +1,5 @@
+# The containers are pinned by digest (as in release.yml); the daily Bundled
+# libraries workflow (scripts/container-pins.py) reports when a pinned tag has moved.
 name: CI
 
 on:
@@ -16,7 +18,7 @@ jobs:
     name: Linux (full workspace)
     runs-on: ubuntu-latest
     # Fedora ships FreeRDP >= 3.10, GTK >= 4.16 and libadwaita >= 1.6.
-    container: registry.fedoraproject.org/fedora:latest
+    container: registry.fedoraproject.org/fedora:latest@sha256:781a22526f6639ccf964f54f4974e45f61354ac2d3840381fc00619984f620ce # latest, 2026-12-10
     steps:
       - name: Install system dependencies
         run: >
@@ -51,7 +53,7 @@ jobs:
   linux-aarch64:
     name: Linux (aarch64)
     runs-on: ubuntu-24.04-arm
-    container: registry.fedoraproject.org/fedora:latest
+    container: registry.fedoraproject.org/fedora:latest@sha256:781a22526f6639ccf964f54f4974e45f61354ac2d3840381fc00619984f620ce # latest, 2026-12-10
     steps:
       - name: Install system dependencies
         run: >
@@ -61,6 +63,8 @@ jobs:
           libavcodec-free-devel libavutil-free-devel
           mutter dbus-daemon
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust
         run: |
           rustup-init -y --profile minimal --component rustfmt,clippy
@@ -71,7 +75,7 @@ jobs:
     name: Flatpak (GNOME 51)
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51@sha256:c9ef2bd7f2458a5c9066ad991017f3b7545f8ba6cffdac262f0785f952ff682f # gnome-51, 2026-12-10
       options: --privileged
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,7 +97,7 @@ jobs:
   appimage:
     name: AppImage (x86_64)
     runs-on: ubuntu-latest
-    container: debian:trixie
+    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # trixie, 2026-12-10
     steps:
       - name: Install build dependencies
         run: |
@@ -136,7 +140,7 @@ jobs:
     name: MSRV
     runs-on: ubuntu-latest
     # Same image and packages as "Linux (full workspace)".
-    container: registry.fedoraproject.org/fedora:latest
+    container: registry.fedoraproject.org/fedora:latest@sha256:781a22526f6639ccf964f54f4974e45f61354ac2d3840381fc00619984f620ce # latest, 2026-12-10
     steps:
       - name: Install system dependencies
         run: >

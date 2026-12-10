@@ -1,0 +1,35 @@
+# The Flatpak manifest pins FreeRDP's and pcsc-lite's release tarballs by SHA-256 (the
+# AppImage builds the same FreeRDP). When a pin, a committed signing key or the check
+# changes, check every pinned tarball's OpenPGP signature against its project's key
+# (scripts/verify-upstream.sh; docs/packaging.md), so a pin can't move to a tarball
+# its project didn't sign.
+name: Upstream signatures
+
+on:
+  pull_request:
+    paths:
+      - build-aux/flatpak/io.github.jm2.Transom.yml
+      - build-aux/upstream-keys/**
+      - scripts/verify-upstream.sh
+      - .github/workflows/upstream-signatures.yml
+  push:
+    branches: [main]
+    paths:
+      - build-aux/flatpak/io.github.jm2.Transom.yml
+      - build-aux/upstream-keys/**
+      - scripts/verify-upstream.sh
+      - .github/workflows/upstream-signatures.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Pinned tarballs are signed by their projects
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/verify-upstream.sh
