@@ -46,3 +46,16 @@ missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# The IronRDP engine decodes and composites the desktop in Rust (the FreeRDP
+# engine's codecs are prebuilt C). Unoptimised, these crates need up to 0.8 s
+# for one frame at 200% scale, so a debug build falls seconds behind the server
+# and reads the logon notification and the Display Control channel late.
+[profile.dev.package.ironrdp-graphics]
+opt-level = 3
+
+[profile.dev.package.ironrdp-session]
+opt-level = 3
+
+[profile.dev.package.ironrdp-egfx]
+opt-level = 3
