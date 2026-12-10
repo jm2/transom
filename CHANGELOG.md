@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   would have been used as the password for the link's server (after the confirmation
   dialog). Installing the next release with the file and link association selected
   (the installer keeps your earlier choice) updates the handlers.
+- Windows: only the first argument after `--` is opened. A launcher that passes a link
+  with quotes in it unescaped splits it into several arguments, and each was opened as
+  a file: a link could add a file on another computer's share, and reading it would
+  have sent that computer your Windows sign-in response (NTLM) before any dialog. The
+  rest are now refused, and Transom says so.
 - The dialog before connecting from a file or link no longer shows control, format
   (bidi among them) and other invisible characters in the names it shows, nor line and
   paragraph separators, which could make a file name, user name or domain read as

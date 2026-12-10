@@ -19,7 +19,10 @@ What Transom protects, from whom, and where it falls short. Report problems as
   their own; lines of a file or link that contain such characters are ignored.
 - `.rdp` files are read only up to 1 MiB, without blocking the window.
 - On Windows, the file and link handlers pass the file or link after `--`, so it can't
-  add command-line options such as `--password-file`.
+  add command-line options such as `--password-file`, and only the first argument
+  after `--` is opened: a link with quotes in it, which a careless launcher splits into
+  several arguments, can't add files to open, such as one on another computer's share
+  (reading it would send that computer your Windows sign-in response).
 - Such connections share neither the clipboard nor the microphone unless you turn them
   on in that dialog, and never devices: the settings that grant local resources
   (`drivestoredirect`, `redirectsmartcards`, `usbdevicestoredirect`, …) are not taken
