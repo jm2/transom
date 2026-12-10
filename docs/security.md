@@ -99,7 +99,9 @@ What Transom protects, from whom, and where it falls short. Report problems as
   ([#21](https://github.com/jm2/transom/issues/21)).
 - Clipboard content is limited to 64 MiB each way, and images are checked by the size
   their header gives before anything decodes them: a small file can declare a huge
-  image. The remote computer's files are pasted only if they fit (at most 64 GiB at
+  image. An image you copy is decoded and encoded again before the remote computer
+  gets it, so the file's metadata (comments, where a photo was taken) isn't sent. The
+  remote computer's files are pasted only if they fit (at most 64 GiB at
   once, leaving 1 GiB free on the disk they're staged on) and only under names that are
   safe on Windows too: no device names (`CON`, `COM1`, `COM¹`, `CONIN$`, …) and no names
   ending in a dot or a space, which Windows ignores. When it reads your files, it gets
@@ -128,8 +130,8 @@ smart cards, USB, audio), FFmpeg's H.264 decoder and VA-API decoding run on a th
 inside the Transom process. So does GTK, though little of what a server sends reaches
 its parsers: a PNG a server puts on the clipboard is passed undecoded to the
 application you paste it into (bitmaps are converted by Transom's own Rust code), and
-reaches GDK's PNG loader (libpng) only when another session's server asks for it as a
-bitmap, after its size is checked. A memory-safety bug a server can trigger in any of them runs with
+reaches GDK's PNG loader (libpng) only when another session's server asks for it, after
+its size is checked. A memory-safety bug a server can trigger in any of them runs with
 Transom's privileges, next to your saved passwords and certificate trust.
 
 | Package | What contains an exploited engine |

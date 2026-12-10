@@ -38,7 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that wouldn't leave 1 GiB free, or is over 64 GiB, is refused before anything is
   written. Text, HTML and images copied on this computer are read only up to 64 MiB,
   and an image's size is checked from its header before it is decoded for the remote
-  computer, so a small image that declares a huge size can't exhaust memory.
+  computer, so a small image that declares a huge size can't exhaust memory. Images
+  are now read from the local clipboard only as PNG (they were already offered to the
+  remote computer only when the clipboard held a PNG, or an image copied in Transom),
+  and are still decoded and encoded again before they're sent, so the file's
+  metadata, such as comments or where a photo was taken, stays on this computer.
 - Clipboard: files from the remote computer named after a Windows device with a
   superscript digit (`COM¹`, `LPT³`) or after the console (`CONIN$`, `CONOUT$`), or
   whose name ends in a dot or a space, which Windows ignores, are no longer pasted.
