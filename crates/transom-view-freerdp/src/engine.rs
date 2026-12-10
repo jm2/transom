@@ -1035,16 +1035,25 @@ fn report_stage(state: &State, stage: ConnectStage) {
 /// legacy RDP security when it has one: it would send it straight to whoever answers,
 /// which can decline NLA, with no prompt. Cleared, FreeRDP asks again, and
 /// `authenticate_ex` decides for that attempt. A redirection's own password (the
-/// broker's cookie for the target) is a separate setting and stays.
+/// broker's cookie for the target) is a separate setting and stays. So does an empty
+/// one, Kerberos single sign-on's "use the ticket cache": it has nothing to give away,
+/// and without it a retry would ask for a password the ticket covers.
 ///
 /// # Safety
 /// `ctx` is a live FreeRDP context, used on the thread that's connecting it.
 unsafe fn forget_server_password(ctx: *mut ffi::rdpContext) -> bool {
-    // SAFETY: per the contract, `ctx` and its settings are valid. Setting a string to
-    // null frees it with `winpr_zfree`, which zeroes it first.
+    // SAFETY: per the contract, `ctx` and its settings are valid, and a string setting
+    // is null or NUL-terminated. Setting one to null frees it with `winpr_zfree`, which
+    // zeroes it first.
     unsafe {
         let s = (*ctx).settings;
-        !s.is_null() && ffi::freerdp_settings_set_string(s, ffi::FreeRDP_Password, ptr::null()) != 0
+        if s.is_null() {
+            return false;
+        }
+        let current = ffi::freerdp_settings_get_string(s, ffi::FreeRDP_Password);
+        current.is_null()
+            || *current == 0
+            || ffi::freerdp_settings_set_string(s, ffi::FreeRDP_Password, ptr::null()) != 0
     }
 }
 

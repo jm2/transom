@@ -4,12 +4,14 @@
 for one, that lets the client start NLA, drops the connection, and offers only TLS when
 FreeRDP connects again by itself.
 
-    fake_rdp_server.py CERT.pem KEY.pem
+    fake_rdp_server.py CERT.pem KEY.pem [tls|nla]
 
+The last argument is what the retry offers: TLS only (the default), or NLA again.
 Prints "port N" once listening, then one line per connection:
   first: nla      the client sent its first CredSSP message (it had the password for NLA)
   second: closed  on the retry, the client stopped before TLS (it asked, and was told no)
   second: tls     on the retry, the client went on to TLS without asking
+  second: nla     on the retry (offering NLA), the client sent its first CredSSP message
   second: none    there was no retry
 """
 
@@ -47,6 +49,7 @@ def connection_confirm(protocol):
 
 def main():
     cert, key = sys.argv[1], sys.argv[2]
+    retry = sys.argv[3] if len(sys.argv) > 3 else "tls"
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(cert, key)
@@ -75,6 +78,16 @@ def main():
         print("second: none", flush=True)
         return
     conn.settimeout(20)
+    if retry == "nla":
+        read_tpkt(conn)
+        conn.sendall(connection_confirm(PROTOCOL_HYBRID))
+        try:
+            with tls.wrap_socket(conn, server_side=True) as s:
+                data = s.recv(4096)
+        except (OSError, ssl.SSLError):
+            data = b""
+        print("second: nla" if data[:1] == b"\x30" else "second: closed", flush=True)
+        return
     with conn:
         read_tpkt(conn)
         conn.sendall(connection_confirm(PROTOCOL_SSL))

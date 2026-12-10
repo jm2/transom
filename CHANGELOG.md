@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   network attacker could drop the first connection once NLA had started and answer
   the retry with TLS only (a certificate prompt was the only warning). Transom now
   takes the password out of FreeRDP before every attempt, so each one asks again when
-  it would go without NLA.
+  it would go without NLA (unless the connection's security is set to TLS Only or
+  Allow Legacy RDP Security, which send it as before).
 - The security notes now say what NLA doesn't protect with NTLM (an NTLMv2 response
   goes to whoever completes the TLS handshake), and what Remote Credential Guard lets
   the server do during a Kerberos session.

@@ -24,9 +24,18 @@ use transom_view_core::geometry::{FitMode, LogicalSize, ScaleMode, desktop_reque
 use transom_view_core::secrecy::SecretString;
 use transom_view_freerdp::FreeRdpEngine;
 
-#[test]
-fn a_retry_without_nla_asks_before_sending_the_saved_password() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("password-retry");
+/// What happened when the engine connected to the fake server.
+struct Run {
+    /// The credential prompts the engine raised: (kind, unprotected). Each was refused.
+    prompts: Vec<(AuthKind, bool)>,
+    /// What the fake server saw, one line per connection.
+    said: Vec<String>,
+}
+
+/// Connects to `tests/fake_rdp_server.py`, which lets the first connection start NLA
+/// and drops it, then offers `retry` ("tls" or "nla") when FreeRDP connects again.
+fn run(name: &str, retry: &str, password: Option<&str>, kerberos: bool) -> Run {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
@@ -50,6 +59,7 @@ fn a_retry_without_nla_asks_before_sending_the_saved_password() {
         .arg(&script)
         .arg(&cert)
         .arg(&key)
+        .arg(retry)
         .stdout(Stdio::piped())
         .spawn()
         .expect("this test needs python3");
@@ -65,7 +75,7 @@ fn a_retry_without_nla_asks_before_sending_the_saved_password() {
         port,
         username: Some("alice".into()),
         domain: None,
-        password: Some(SecretString::from("saved-password".to_string())),
+        password: password.map(|p| SecretString::from(p.to_string())),
         security: SecurityMode::Negotiate,
         cert_policy: CertPolicy::Verify,
         scale_mode: ScaleMode::MatchLocal,
@@ -73,7 +83,7 @@ fn a_retry_without_nla_asks_before_sending_the_saved_password() {
         clipboard: ClipboardMode::Off,
         audio: AudioMode::Off,
         microphone: false,
-        kerberos: false,
+        kerberos,
         initial: desktop_request(ScaleMode::MatchLocal, LogicalSize::new(800.0, 600.0), 1.0),
         monitors: Vec::new(),
         gateway: None,
@@ -109,7 +119,7 @@ fn a_retry_without_nla_asks_before_sending_the_saved_password() {
 
     let said: Vec<String> = lines.map_while(Result::ok).collect();
     let _ = server.wait();
-    // The scenario happened: FreeRDP had the saved password for NLA, then retried.
+    // The scenario happened: FreeRDP started NLA, then connected again.
     assert!(
         said.iter().any(|l| l == "first: nla"),
         "fake server: {said:?}"
@@ -118,11 +128,30 @@ fn a_retry_without_nla_asks_before_sending_the_saved_password() {
         !said.iter().any(|l| l == "second: none"),
         "FreeRDP didn't retry: {said:?}"
     );
+    Run { prompts, said }
+}
+
+#[test]
+fn a_retry_without_nla_asks_before_sending_the_saved_password() {
+    let Run { prompts, said } = run("password-retry-tls", "tls", Some("saved-password"), false);
     // On the retry, which offered only TLS, Transom was asked (and said no) before
     // anything went on: the password never left.
     assert_eq!(prompts, [(AuthKind::Server, true)], "fake server: {said:?}");
     assert!(
         said.iter().any(|l| l == "second: closed"),
+        "fake server: {said:?}"
+    );
+}
+
+#[test]
+fn a_retry_keeps_using_the_kerberos_ticket() {
+    // Kerberos single sign-on hands FreeRDP an empty password ("use the ticket
+    // cache"). Clearing the password between attempts must keep that, or the retry
+    // would ask for a password the ticket covers.
+    let Run { prompts, said } = run("password-retry-kerberos", "nla", None, true);
+    assert_eq!(prompts, [], "fake server: {said:?}");
+    assert!(
+        said.iter().any(|l| l == "second: nla"),
         "fake server: {said:?}"
     );
 }
