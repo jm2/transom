@@ -12,9 +12,9 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
 use transom_view_core::config::SessionConfig;
 use transom_view_core::engine::{
-    AuthRequest, CertDecision, CertPrompt, ConnectStage, Credentials, EngineCommand, EngineError,
-    EngineEvent, EngineHandle, EventQueue, Finished, InputEvent, MouseButton, PointerEvent,
-    RdpEngine, Rect, SharedFrame,
+    AuthRequest, CertDecision, CertPrompt, ConnectStage, Credentials, DisconnectReason,
+    EngineCommand, EngineError, EngineEvent, EngineHandle, EventQueue, Finished, InputEvent,
+    MouseButton, PointerEvent, RdpEngine, Rect, SharedFrame,
 };
 use transom_view_core::geometry::{
     self, DesktopRequest, FitMode, LayoutTracker, LogicalSize, Point, ScaleMode, Size, Viewport,
@@ -1199,6 +1199,7 @@ impl TransomView {
 
         let weak = self.downgrade();
         glib::spawn_future_local(async move {
+            let mut ended = false;
             'wake: while woken.recv().await.is_ok() {
                 let events = queue.lock().unwrap_or_else(|e| e.into_inner()).take();
                 for ev in events {
@@ -1208,8 +1209,24 @@ impl TransomView {
                     if view.imp().inner.borrow().session != session {
                         break 'wake;
                     }
+                    ended |= matches!(ev, EngineEvent::Disconnected(_));
                     view.imp().handle_event(ev);
                 }
+            }
+            // The channel closes when the engine thread drops its event sink, after
+            // every event it sent has been handled above. Without a `Disconnected`
+            // among them the thread died (a panic either engine didn't catch): end
+            // the session with an error rather than leave a frozen picture.
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            let current = view.imp().inner.borrow().session == session;
+            if !ended && current {
+                tracing::error!("the RDP engine stopped without ending the session");
+                view.imp()
+                    .handle_event(EngineEvent::Disconnected(DisconnectReason::Protocol(
+                        "the RDP engine stopped unexpectedly".into(),
+                    )));
             }
         });
         Ok(())
