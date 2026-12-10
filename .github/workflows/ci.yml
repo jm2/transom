@@ -23,7 +23,7 @@ jobs:
       - name: Install system dependencies
         run: >
           dnf install -y --setopt=install_weak_deps=False
-          git gcc clang-devel pkgconf-pkg-config rustup python3
+          git gcc clang-devel pkgconf-pkg-config rustup python3 openssl
           freerdp-devel libwinpr-devel gtk4-devel libadwaita-devel libsecret-devel
           libavcodec-free-devel libavutil-free-devel
           gobject-introspection-devel vala mutter dbus-daemon
@@ -58,7 +58,7 @@ jobs:
       - name: Install system dependencies
         run: >
           dnf install -y --setopt=install_weak_deps=False
-          git gcc clang-devel pkgconf-pkg-config rustup python3
+          git gcc clang-devel pkgconf-pkg-config rustup python3 openssl
           freerdp-devel libwinpr-devel gtk4-devel libadwaita-devel libsecret-devel
           libavcodec-free-devel libavutil-free-devel
           mutter dbus-daemon
@@ -145,7 +145,7 @@ jobs:
       - name: Install system dependencies
         run: >
           dnf install -y --setopt=install_weak_deps=False
-          git gcc clang-devel pkgconf-pkg-config rustup python3
+          git gcc clang-devel pkgconf-pkg-config rustup python3 openssl
           freerdp-devel libwinpr-devel gtk4-devel libadwaita-devel libsecret-devel
           libavcodec-free-devel libavutil-free-devel
           gobject-introspection-devel vala mutter dbus-daemon
