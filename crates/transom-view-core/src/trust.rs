@@ -164,8 +164,14 @@ fn write_hosts(path: &Path, hosts: &BTreeMap<String, String>) -> io::Result<()> 
     crate::fsutil::write_atomic(path, text.as_bytes())
 }
 
+/// How long [`lock`] waits for another process to finish with the trust store: it
+/// runs on the UI thread. A rewrite takes milliseconds; one that takes longer (a
+/// stalled network share) fails instead of freezing the window.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// An exclusive lock on the trust store at `path`, held while it is read and
 /// rewritten: a lock file beside it, as the file itself is replaced on every write.
+/// `WouldBlock` if another process holds it for longer than [`LOCK_WAIT`].
 fn lock(path: &Path) -> io::Result<std::fs::File> {
     let name = path
         .file_name()
@@ -182,8 +188,22 @@ fn lock(path: &Path) -> io::Result<std::fs::File> {
         opts.mode(0o600);
     }
     let file = opts.open(lock_path)?;
-    file.lock()?;
-    Ok(file)
+    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "another Transom is still saving the trusted certificates",
+                ));
+            }
+        }
+    }
 }
 
 /// Move the damaged trust store at `path` aside, to a name with the current time that
@@ -619,6 +639,35 @@ mod tests {
         assert!(one.reload().is_err());
         assert_eq!(one.check("b.lan", 3389, &b), TrustStatus::Trusted);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[[[");
+    }
+
+    #[test]
+    fn a_held_lock_is_waited_for_only_briefly() {
+        let d = Dir::new("lock");
+        let path = d.0.join("known-hosts.toml");
+        let a = fingerprint_sha256(b"a");
+        let mut s = TrustStore::load(&path).unwrap();
+        s.remember("a.lan", 3389, &a).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        // Another process in the middle of a rewrite that doesn't finish.
+        let held = lock(&path).unwrap();
+        let started = std::time::Instant::now();
+        let e = s.remember("b.lan", 3389, &a).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        assert!(
+            started.elapsed() < LOCK_WAIT * 10,
+            "{:?}",
+            started.elapsed()
+        );
+        // Trusted for this run, not saved, and the file untouched.
+        assert_eq!(s.check("b.lan", 3389, &a), TrustStatus::Trusted);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        drop(held);
+        s.remember("b.lan", 3389, &a).unwrap();
+        assert_eq!(
+            TrustStore::load(&path).unwrap().check("b.lan", 3389, &a),
+            TrustStatus::Trusted
+        );
     }
 
     #[test]
