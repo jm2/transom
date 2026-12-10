@@ -21,7 +21,7 @@
 //! Images are passed on as PNG bytes without being decoded here. The provider we
 //! published is remembered so our own change notification doesn't bounce back.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -856,11 +856,15 @@ impl ClipboardBridge {
                 clipboard::DOWNLOAD_FREE_RESERVE >> 30
             )
         };
-        let mut budget = DownloadBudget::new(free_space(root));
-        if !budget.fits(files.iter().filter(|(_, d)| !d.is_dir).map(|(_, d)| d.size)) {
+        let mut budget = staging_budget(free_space(root));
+        let declared = || files.iter().filter(|(_, d)| !d.is_dir).map(|(_, d)| d.size);
+        if !budget.fits(declared()) {
             tracing::warn!(count = files.len(), "remote files too large to stage");
             return Err(too_large());
         }
+        // Other downloads starting while this one runs count it as written already.
+        let mut promise = StagingPromise::default();
+        promise.add(declared().sum());
         let mut top = Vec::new();
         for &(i, ref d) in files {
             let path = root.join(&d.path);
@@ -894,6 +898,9 @@ impl ClipboardBridge {
                 tracing::warn!(path = %d.path, size, "remote file too large to stage");
                 return Err(too_large());
             }
+            if d.size == 0 {
+                promise.add(size);
+            }
             let mut out = std::fs::File::create(&path).map_err(|_| failed())?;
             let mut offset = 0u64;
             while offset < size {
@@ -911,11 +918,49 @@ impl ClipboardBridge {
                 }
                 std::io::Write::write_all(&mut out, &chunk).map_err(|_| failed())?;
                 offset += chunk.len() as u64;
+                promise.written(chunk.len() as u64);
             }
         }
         tracing::debug!(root = %root.display(), "remote files staged");
         Ok(top)
     }
+}
+
+thread_local! {
+    /// Bytes downloads in progress may still write, by what their budgets allowed.
+    /// They all stage in the user's cache directory, whose free space doesn't show
+    /// them yet: a download starting meanwhile doesn't count them as free.
+    static STAGING_PROMISED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// One download's part of [`STAGING_PROMISED`], given back as it's written and, the
+/// rest, when the download ends (or fails).
+#[derive(Default)]
+struct StagingPromise(u64);
+
+impl StagingPromise {
+    fn add(&mut self, bytes: u64) {
+        self.0 = self.0.saturating_add(bytes);
+        STAGING_PROMISED.set(STAGING_PROMISED.get().saturating_add(bytes));
+    }
+
+    fn written(&mut self, bytes: u64) {
+        let bytes = bytes.min(self.0);
+        self.0 -= bytes;
+        STAGING_PROMISED.set(STAGING_PROMISED.get().saturating_sub(bytes));
+    }
+}
+
+impl Drop for StagingPromise {
+    fn drop(&mut self) {
+        self.written(self.0);
+    }
+}
+
+/// The [`DownloadBudget`] for a download staged where `free` bytes are free, less
+/// what downloads already running may still write there.
+fn staging_budget(free: Option<u64>) -> DownloadBudget {
+    DownloadBudget::new(free.map(|f| f.saturating_sub(STAGING_PROMISED.get())))
 }
 
 /// Bytes free on the filesystem holding `path`, if the system says.
@@ -1283,6 +1328,9 @@ mod remote_files {
     /// Download the files; `Err` says why it failed, for the application pasting them.
     pub type Fetch = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Vec<PathBuf>, String>>>>>;
 
+    /// Where a read waiting for a download already running gets its result.
+    pub type Waiter = async_channel::Sender<Result<Vec<PathBuf>, String>>;
+
     mod imp {
         use super::*;
         use gtk::gdk::subclass::prelude::ContentProviderImpl;
@@ -1292,6 +1340,8 @@ mod remote_files {
         pub struct RemoteFiles {
             pub fetch: RefCell<Option<Fetch>>,
             pub done: RefCell<Option<Vec<PathBuf>>>,
+            /// While a download runs: the reads waiting for it.
+            pub waiting: RefCell<Option<Vec<Waiter>>>,
         }
 
         #[glib::object_subclass]
@@ -1354,20 +1404,49 @@ mod remote_files {
             obj
         }
 
-        /// Download once; later pastes reuse the staged copy.
-        async fn ensure(&self) -> Result<Vec<PathBuf>, String> {
-            if let Some(done) = self.imp().done.borrow().clone() {
+        /// Download once; later pastes reuse the staged copy, and reads that come while
+        /// the download runs (a file manager asks for several types at once) wait for
+        /// it rather than download the files again.
+        pub(super) async fn ensure(&self) -> Result<Vec<PathBuf>, String> {
+            const FAILED: &str = "remote file transfer failed";
+            let imp = self.imp();
+            if let Some(done) = imp.done.borrow().clone() {
                 return Ok(done);
             }
-            let fetch = self
-                .imp()
+            let running = imp.waiting.borrow_mut().as_mut().map(|waiting| {
+                let (tx, rx) = async_channel::bounded(1);
+                waiting.push(tx);
+                rx
+            });
+            if let Some(rx) = running {
+                return rx.recv().await.unwrap_or_else(|_| Err(FAILED.into()));
+            }
+            let fetch = imp
                 .fetch
                 .borrow()
                 .clone()
-                .ok_or_else(|| "remote file transfer failed".to_string())?;
-            let paths = fetch().await?;
-            *self.imp().done.borrow_mut() = Some(paths.clone());
-            Ok(paths)
+                .ok_or_else(|| FAILED.to_string())?;
+            *imp.waiting.borrow_mut() = Some(Vec::new());
+            // Should this read be dropped first, the waiting ones get an error rather
+            // than wait for ever.
+            let _running = Running(self.clone());
+            let result = fetch().await;
+            if let Ok(paths) = &result {
+                *imp.done.borrow_mut() = Some(paths.clone());
+            }
+            for tx in imp.waiting.borrow_mut().take().unwrap_or_default() {
+                let _ = tx.try_send(result.clone());
+            }
+            result
+        }
+    }
+
+    /// A download in progress: ends the wait of the reads waiting for it when dropped.
+    struct Running(RemoteFiles);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.0.imp().waiting.borrow_mut().take();
         }
     }
 }
@@ -1667,6 +1746,63 @@ mod tests {
         assert_eq!(readable_len(100, u64::MAX, u32::MAX), 0);
         assert_eq!(readable_len(0, 0, 4096), 0, "a /proc file offered as empty");
         assert_eq!(readable_len(u64::MAX, 0, u32::MAX), MAX_FILE_CHUNK);
+    }
+
+    #[test]
+    fn downloads_running_at_once_share_the_free_space() {
+        const GIB: u64 = 1 << 30;
+        let free = Some(10 * GIB);
+        // Alone: all but the 1 GiB reserve.
+        assert!(staging_budget(free).fits([9 * GIB]));
+        let mut first = StagingPromise::default();
+        first.add(4 * GIB);
+        // A second download starting now doesn't count the first's 4 GiB as free.
+        assert!(!staging_budget(free).fits([9 * GIB]));
+        assert!(staging_budget(free).fits([5 * GIB]));
+        assert!(!staging_budget(free).fits([5 * GIB + 1]));
+        // What the first has written shows in the free space instead.
+        first.written(3 * GIB);
+        assert!(staging_budget(Some(7 * GIB)).fits([5 * GIB]));
+        assert!(!staging_budget(Some(7 * GIB)).fits([5 * GIB + 1]));
+        // Ended, written or not: nothing is held any more.
+        drop(first);
+        assert_eq!(STAGING_PROMISED.get(), 0);
+        assert!(staging_budget(free).fits([9 * GIB]));
+    }
+
+    #[test]
+    fn reads_during_a_download_wait_for_it() {
+        let calls = Rc::new(Cell::new(0u32));
+        let c = calls.clone();
+        let fetch: remote_files::Fetch = Rc::new(move || {
+            c.set(c.get() + 1);
+            Box::pin(async {
+                glib::timeout_future(Duration::from_millis(20)).await;
+                Ok(vec![PathBuf::from("/staged/a.txt")])
+            })
+        });
+        let files = remote_files::RemoteFiles::new(fetch);
+        let ctx = glib::MainContext::new();
+        ctx.block_on(async {
+            let reads: Vec<_> = (0..3)
+                .map(|_| {
+                    let files = files.clone();
+                    glib::spawn_future_local(async move { files.ensure().await })
+                })
+                .collect();
+            for read in reads {
+                assert_eq!(
+                    read.await.unwrap(),
+                    Ok(vec![PathBuf::from("/staged/a.txt")])
+                );
+            }
+            // And later reads reuse the staged copy.
+            assert_eq!(
+                files.ensure().await,
+                Ok(vec![PathBuf::from("/staged/a.txt")])
+            );
+        });
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
