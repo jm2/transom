@@ -78,6 +78,50 @@ What Transom protects, from whom, and where it falls short. Report problems as
   the remote is reading the clipboard can slip through to it
   ([#21](https://github.com/jm2/transom/issues/21)).
 
+## FreeRDP's machine-wide settings
+
+FreeRDP reads settings for every account on the computer from a system configuration
+folder, and doesn't check who wrote them: `certificates.json` there can make it accept
+any server's certificate before Transom checks it, and other files change any setting,
+hold password hashes or name a program to run. Transom gives FreeRDP a folder of its
+own, so another FreeRDP client's machine-wide settings don't apply to it, and refuses
+to connect while another account could have changed that folder, saying which path is
+wrong and how to fix it. It checks before each connection, and again before each
+attempt and redirection: the folder, every folder above it, and everything in it
+(following links). A missing folder is fine.
+
+| Package | The folder | Who can change it |
+|---|---|---|
+| .deb, .rpm, Arch, AppImage | `/etc/Transom/FreeRDP` | root |
+| Flatpak | `/app/etc/Transom/FreeRDP` | nobody (read-only) |
+| macOS | `etc/Transom/FreeRDP` in the Cellar folder of the Homebrew FreeRDP the package was built with (`/opt/homebrew/Cellar/freerdp/<version>`) | root, and whoever installed Homebrew, if anyone has |
+| Windows | `C:\ProgramData\Transom\FreeRDP` | administrators, once Transom is installed for all users |
+
+WinPR's settings are in the folder's `WinPR` subfolder. Machine-wide settings an
+administrator put in FreeRDP's own folder (`/etc/FreeRDP`) no longer apply to Transom:
+put them in Transom's. (Built against FreeRDP older than 3.23, which can't be given
+another folder, Transom checks FreeRDP's own folders instead.)
+
+- On Linux and macOS, the folder and everything checked must belong to root or to you,
+  and neither its group nor other users may write to it (a sticky folder such as `/tmp`
+  doesn't count). macOS ACLs added with `chmod +a` aren't checked.
+- On Windows, they must belong to Administrators, SYSTEM, TrustedInstaller or you, and
+  no other account may be allowed to change them (or, for the folders above, to replace
+  what is in them). Every account can create folders in `C:\ProgramData`, and one an
+  administrator makes there lets every account add files to it, so Transom refuses
+  both. Installing Transom for all users creates `C:\ProgramData\Transom` and its
+  `FreeRDP` and `WinPR` folders, owned by Administrators and changeable only by them
+  and SYSTEM; if they already exist, it resets their owner and permissions, but not
+  those of what is in them, which Transom still refuses if another account put it
+  there. Uninstalling leaves the folders. An install for the current user only, or the
+  zip, can't do this: there, another account can create the folder, and Transom then
+  refuses to connect until it's deleted.
+- On macOS, Homebrew's prefix belongs to whoever installed Homebrew. If that's another
+  account, it can create the folder, and Transom refuses to connect until it's deleted.
+- Between the check and FreeRDP reading the files there is a moment in which a folder
+  another account can create (on Windows without an install for all users, or on a Mac
+  with another account's Homebrew) could appear and be read.
+
 ## Devices
 
 Folders, printers, smart cards, serial ports and USB devices are off by default, and

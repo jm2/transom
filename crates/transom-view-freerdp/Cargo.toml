@@ -16,6 +16,10 @@ secrecy.workspace = true
 tracing.workspace = true
 transom-view-core.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# windows-sys: who owns and who may change FreeRDP's system configuration folder (sysconfig.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
 [build-dependencies]
 # bindgen + pkg-config: generate FFI bindings against the system FreeRDP 3 (ADR 0001).
 bindgen = "0.73"

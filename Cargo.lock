@@ -1577,6 +1577,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "transom-view-core",
+ "windows-sys",
 ]
 
 [[package]]

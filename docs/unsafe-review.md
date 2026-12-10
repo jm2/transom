@@ -1,6 +1,6 @@
 # Reviewing the FreeRDP engine's `unsafe` code
 
-**Status: not yet reviewed by a person.** `crates/transom-view-freerdp` has about 210
+**Status: not yet reviewed by a person.** `crates/transom-view-freerdp` has about 250
 `unsafe` sites: blocks, functions, C callbacks and `Send`/`Sync` impls. Every block
 carries a `// SAFETY:` note, every `unsafe fn` a `# Safety` contract, and every site
 was written with AI assistance. Treat the notes as claims to check, not as evidence.
@@ -78,6 +78,16 @@ For each, check:
 
 Check that each argument is valid for its call: pointers non-null, `CString`s kept
 alive across the call, and lengths matching their buffers.
+
+The same goes for `use_own_folders`, `folders`, `owned_path` and `current`
+(`sysconfig.rs`). `use_own_folders` sets FreeRDP's application details, globals FreeRDP
+reads without a lock: it must run before any engine thread exists. On Windows,
+`sysconfig.rs` also reads file security (`inspect`, `read_aces`, `sid_string`,
+`current_user`, and the `Drop` impls (`drop`) of `Handle` and `Local`): check that every
+handle and every `LocalAlloc` buffer is freed exactly once, that the owner and DACL
+pointers are used only while their security descriptor lives, and that `read_aces`
+reads an ACE's mask only when the ACE is long enough, and its SID only for the two
+types laid out as `ACCESS_ALLOWED_ACE`.
 
 ## Tools
 

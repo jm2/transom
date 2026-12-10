@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rather than left to FreeRDP's defaults.
 - Linux and macOS: Transom turns off core dumps, which would hold the session's
   password. Set `TRANSOM_CORE_DUMPS=1` to keep them when debugging a crash.
+- FreeRDP reads settings for every account on the computer from a system configuration
+  folder, without checking who wrote them, and on Windows (`C:\ProgramData`) and macOS
+  (Homebrew's prefix) another account could create or change it: to make FreeRDP accept
+  any server's certificate, for one. Transom now gives FreeRDP a folder of its own
+  (`Transom/FreeRDP` there: `C:\ProgramData\Transom\FreeRDP` on Windows,
+  `/etc/Transom/FreeRDP` on Linux) and refuses to connect while another account could
+  have changed it, saying which path is wrong and how to fix it. Installing for all
+  users on Windows creates the folder so that only administrators can change it.
+  Machine-wide settings in FreeRDP's own folder (`/etc/FreeRDP`) no longer apply to
+  Transom.
 
 ### Added
 
