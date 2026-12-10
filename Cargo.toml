@@ -34,9 +34,13 @@ secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 thiserror = "2"
-# No "attributes" (#[instrument] is unused): tracing-attributes is the last
-# syn 2 user, and with syn 2 in the lockfile Cargo can pair bindgen with
-# syn 2 but prettyplease 0.3 with syn 3, which does not compile.
+# No "attributes": Transom's own code doesn't use #[instrument]. That doesn't keep
+# tracing-attributes out while the IronRDP engine is in the workspace: the IronRDP
+# crates and winscard turn the feature on, and features unify. syn 2 is in the
+# lockfile through them (tracing-attributes, asn1-rs-derive, der_derive, ...), and
+# bindgen accepts syn 2 or 3 while prettyplease 0.3 needs syn 3, so a lockfile update
+# can pair bindgen with syn 2, which doesn't compile. After one, check that
+# `cargo tree -i syn@2 --target all -e normal,build` doesn't list bindgen.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 toml = "1"
 
