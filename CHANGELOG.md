@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- If the RDP engine stops on an internal error (a panic on its thread), the session ends
+  with an error saying so. The picture used to stay, frozen, with no sign that the
+  session was gone.
+
 ## [0.2.1] — 2026-12-24
 
 Adds Android as a first-class platform, touchscreen input and narrow layouts on every
