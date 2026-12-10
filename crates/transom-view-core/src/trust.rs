@@ -82,6 +82,10 @@ pub struct TrustStore {
     /// Whether changes are written to `path`. Off when the file couldn't be read, so
     /// a store that's empty for that reason never replaces it.
     saves: bool,
+    /// Fingerprints the user trusted in this run that couldn't be saved: they're
+    /// trusted until the program exits, whatever the file says meanwhile, and take the
+    /// place of the file's entry for the same host.
+    unsaved: BTreeMap<String, String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -280,6 +284,7 @@ impl TrustStore {
             path,
             hosts,
             saves: true,
+            unsaved: BTreeMap::new(),
         })
     }
 
@@ -297,6 +302,7 @@ impl TrustStore {
                         path,
                         hosts: BTreeMap::new(),
                         saves: true,
+                        unsaved: BTreeMap::new(),
                     },
                     TrustLoad::Reset {
                         moved_to,
@@ -325,6 +331,7 @@ impl TrustStore {
             path: path.into(),
             hosts: BTreeMap::new(),
             saves: false,
+            unsaved: BTreeMap::new(),
         }
     }
 
@@ -350,7 +357,8 @@ impl TrustStore {
         let Some(fp) = normalize_fingerprint(fingerprint) else {
             return TrustStatus::Unknown;
         };
-        match self.hosts.get(&host_key(host, port)) {
+        let key = host_key(host, port);
+        match self.unsaved.get(&key).or_else(|| self.hosts.get(&key)) {
             Some(known) if *known == fp => TrustStatus::Trusted,
             // Including an entry that can't be read: it's still a pin.
             Some(known) => TrustStatus::Changed {
@@ -360,21 +368,31 @@ impl TrustStore {
         }
     }
 
-    /// Trust `fingerprint` for host:port (replacing any previous one) and save. It's
-    /// trusted for the rest of this run even if saving fails.
+    /// Trust `fingerprint` for host:port (replacing any previous one) and save. If
+    /// saving fails it's trusted for the rest of this run all the same, in place of
+    /// any previous one, through reloads and other hosts' saves.
     pub fn remember(&mut self, host: &str, port: u16, fingerprint: &str) -> io::Result<()> {
         let fp = normalize_fingerprint(fingerprint)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad fingerprint"))?;
         let key = host_key(host, port);
-        self.hosts.insert(key.clone(), fp.clone());
-        self.update(|hosts| hosts.insert(key, fp.clone()).as_ref() != Some(&fp))
-            .map(drop)
+        let saved =
+            self.update(|hosts| hosts.insert(key.clone(), fp.clone()).as_ref() != Some(&fp));
+        match saved {
+            Ok(_) => {
+                self.unsaved.remove(&key);
+                Ok(())
+            }
+            Err(e) => {
+                self.unsaved.insert(key, fp);
+                Err(e)
+            }
+        }
     }
 
-    /// Forget host:port and save. Returns whether it was known.
+    /// Forget host:port, for this run too, and save. Returns whether it was known.
     pub fn forget(&mut self, host: &str, port: u16) -> io::Result<bool> {
         let key = host_key(host, port);
-        let was = self.hosts.remove(&key).is_some();
+        let was = self.unsaved.remove(&key).is_some() | self.hosts.remove(&key).is_some();
         if !self.saves {
             return Ok(was);
         }
@@ -668,6 +686,58 @@ mod tests {
             TrustStore::load(&path).unwrap().check("b.lan", 3389, &a),
             TrustStatus::Trusted
         );
+    }
+
+    #[test]
+    fn a_certificate_that_couldnt_be_saved_stays_trusted_for_the_run() {
+        let d = Dir::new("unsaved");
+        let path = d.0.join("known-hosts.toml");
+        let (a, b, x) = (
+            fingerprint_sha256(b"a"),
+            fingerprint_sha256(b"b"),
+            fingerprint_sha256(b"x"),
+        );
+        let mut s = TrustStore::load(&path).unwrap();
+        s.remember("pc.lan", 3389, &a).unwrap();
+        // The user replaces it with b while another process holds the lock.
+        let held = lock(&path).unwrap();
+        assert!(s.remember("pc.lan", 3389, &b).is_err());
+        drop(held);
+        // Re-reading the file (before every prompt) and saving another host (which
+        // takes in the file's entries) keep b, in place of a.
+        s.reload().unwrap();
+        s.remember("other.lan", 3389, &x).unwrap();
+        s.reload().unwrap();
+        assert_eq!(s.check("pc.lan", 3389, &b), TrustStatus::Trusted);
+        assert_eq!(
+            s.check("pc.lan", 3389, &a),
+            TrustStatus::Changed {
+                previous: normalize_fingerprint(&b).unwrap()
+            }
+        );
+        // Nothing else is trusted: not for another host, nor another fingerprint.
+        assert_eq!(s.check("new.lan", 3389, &b), TrustStatus::Unknown);
+        assert!(matches!(
+            s.check("pc.lan", 3389, &x),
+            TrustStatus::Changed { .. }
+        ));
+        // Only this run: another process (or the next run) still has a.
+        assert_eq!(
+            TrustStore::load(&path).unwrap().check("pc.lan", 3389, &a),
+            TrustStatus::Trusted
+        );
+        // Saved once the lock is free, and forgetting removes it from both.
+        s.remember("pc.lan", 3389, &b).unwrap();
+        assert_eq!(
+            TrustStore::load(&path).unwrap().check("pc.lan", 3389, &b),
+            TrustStatus::Trusted
+        );
+        let held = lock(&path).unwrap();
+        assert!(s.remember("pc.lan", 3389, &x).is_err());
+        drop(held);
+        assert!(s.forget("pc.lan", 3389).unwrap());
+        assert_eq!(s.check("pc.lan", 3389, &x), TrustStatus::Unknown);
+        assert_eq!(s.check("pc.lan", 3389, &b), TrustStatus::Unknown);
     }
 
     #[test]
