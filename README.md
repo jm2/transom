@@ -127,7 +127,7 @@ Windows' PowerShell, see [SECURITY.md](SECURITY.md#verifying-a-download)):
 
 ```sh
 f=transom-macos-aarch64.dmg
-sha256sum --check --ignore-missing SHA256SUMS.txt
+sha256sum --check --ignore-missing SHA256SUMS.txt &&
 commit="$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" && [ -n "$commit" ] &&
 gh attestation verify "$f" --repo jm2/transom \
     --signer-workflow jm2/transom/.github/workflows/release.yml \

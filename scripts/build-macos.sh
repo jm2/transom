@@ -391,7 +391,8 @@ export GDK_PIXBUF_MODULEDIR="$R/lib/gdk-pixbuf-2.0/2.10.0/loaders"
 # libraries) holds. OpenSSL's configuration (which can load any library) and provider
 # modules (the legacy provider: MD4 and RC4, for NTLM); GIO modules (none bundled);
 # no D-Bus system bus in Homebrew's prefix. CA certificates: Mozilla's, bundled, unless
-# SSL_CERT_FILE or SSL_CERT_DIR is set (launchctl setenv) to add an organisation's.
+# SSL_CERT_FILE is set (launchctl setenv) to replace them; an SSL_CERT_DIR set there
+# adds its certificates to the bundled ones.
 export OPENSSL_CONF="$R/etc/ssl/openssl.cnf"
 export OPENSSL_MODULES="$R/lib/ossl-modules"
 export SSL_CERT_FILE="${SSL_CERT_FILE:-$R/etc/ssl/cert.pem}"

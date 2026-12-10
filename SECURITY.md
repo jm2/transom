@@ -36,10 +36,10 @@ MSYS2 ship them), which FreeRDP checks server certificates against by default, a
 OpenSSL's legacy provider (MD4 and RC4, for RDP licensing and NTLM). The macOS package
 also has its own OpenSSL configuration (empty), which OpenSSL reads rather than files
 in Homebrew's prefix; the Windows package has none, and OpenSSL looks for one only in
-the install folder. Environment variables you set still win: `SSL_CERT_FILE` or
-`SSL_CERT_DIR` (on macOS, with `launchctl setenv`) replaces the bundled certificates,
-for example to trust an organisation's CA, and on Windows `OPENSSL_CONF` and
-`OPENSSL_MODULES` are honoured too.
+the install folder. Environment variables you set still win (on macOS, set them with
+`launchctl setenv`): `SSL_CERT_FILE` replaces the bundled certificates, for example to
+trust only an organisation's CA, while `SSL_CERT_DIR` adds a directory of certificates
+to them; on Windows `OPENSSL_CONF` and `OPENSSL_MODULES` are honoured too.
 
 The Rust crates Transom builds are checked against the RustSec advisory database: CI
 checks the tree on every pull request and push to `main`, and the
@@ -63,7 +63,7 @@ On Linux or macOS, in bash or zsh (on macOS, `shasum -a 256` in place of `sha256
 
 ```sh
 f=transom-macos-aarch64.dmg
-sha256sum --check --ignore-missing SHA256SUMS.txt
+sha256sum --check --ignore-missing SHA256SUMS.txt &&
 commit="$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" && [ -n "$commit" ] &&
 gh attestation verify "$f" --repo jm2/transom \
     --signer-workflow jm2/transom/.github/workflows/release.yml \
