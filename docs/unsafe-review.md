@@ -39,7 +39,7 @@ Findings go in issues linked from [#18](https://github.com/jm2/transom/issues/18
    - dmabuf file descriptors have exactly one owner.
 6. **Signatures and layouts.**
    - Each `extern "C"` function must match the prototype the C side expects. PubSub handlers are registered through a variadic function, so the compiler checks nothing there.
-   - `#[repr(C)]` mirrors must match the C layout. `StateChangedArgs` mirrors FreeRDP 3.27's `StateChangedEventArgs`; the event's recorded size guards it.
+   - `#[repr(C)]` mirrors must match the C layout. `StateChangedArgs` mirrors FreeRDP's `StateChangedEventArgs`: a compile-time check compares its size and field offsets with the bindings, and the event's recorded size guards it at run time.
 
 ## Tier 1: server data reaches the code
 

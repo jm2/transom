@@ -874,7 +874,7 @@ unsafe fn apply_settings(
 
     // TLS 1.2 or later, and OpenSSL security level 2 (112-bit keys) or higher, for the
     // server and the RD Gateway alike. FreeRDP's defaults have changed between versions
-    // (3.15 allowed TLS 1.0 and level 1), and since 3.33 an administrator's
+    // (3.15 allowed TLS 1.0 and level 1) and could again, and an administrator's
     // settings-defaults-client.json can set either. Transom only raises them: a
     // stricter value from that file (TLS 1.3 only, say) stays.
     const TLS1_2_VERSION: u16 = 0x0303; // OpenSSL's TLS1_2_VERSION
@@ -974,8 +974,9 @@ unsafe extern "C" fn redirect(instance: *mut ffi::freerdp) -> ffi::BOOL {
             s,
             ffi::FreeRDP_ServerHostname,
         ));
-        // The server chose this name. FreeRDP 3.33 validates it, older versions
-        // don't, and FreeRDP reads `/…` and `|N` as local sockets (`valid_host`).
+        // The server chose this name. FreeRDP validates it too; `valid_host` holds it
+        // to the rules for a host from a file or link: no `/…` or `|N`, which FreeRDP
+        // reads as local sockets, and no address disguised as another.
         if !valid_host(&target) {
             tracing::warn!("refusing a redirection to an invalid host name");
             return FALSE;
@@ -994,14 +995,23 @@ type DisconnectedHandler =
     unsafe extern "C" fn(*mut c_void, *const ffi::ChannelDisconnectedEventArgs);
 type StateHandler = unsafe extern "C" fn(*mut c_void, *const StateChangedArgs);
 
-/// FreeRDP 3.27's `StateChangedEventArgs`, declared here because the oldest headers
-/// we build against lack its fields; libraries that old never send the event.
+/// FreeRDP's `StateChangedEventArgs` (3.27 and later, so every version Transom runs
+/// with), declared with the names the handler uses; checked against the headers'
+/// layout below.
 #[repr(C)]
 struct StateChangedArgs {
     e: ffi::wEventArgs,
     old_state: ffi::CONNECTION_STATE,
     new_state: ffi::CONNECTION_STATE,
 }
+
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    type Theirs = ffi::StateChangedEventArgs;
+    assert!(size_of::<StateChangedArgs>() == size_of::<Theirs>());
+    assert!(offset_of!(StateChangedArgs, old_state) == offset_of!(Theirs, oldState));
+    assert!(offset_of!(StateChangedArgs, new_state) == offset_of!(Theirs, newState));
+};
 
 /// Server Redirection PDU flags (MS-RDPBCGR 2.2.13.1): the redirection names the
 /// account to log in with.
@@ -1031,11 +1041,12 @@ unsafe extern "C" fn pre_connect(instance: *mut ffi::freerdp) -> ffi::BOOL {
         {
             return FALSE;
         }
-        // FreeRDP 3.27+ announces each step of the connection sequence; older
-        // versions don't, and the UI then shows fewer stages.
+        // FreeRDP announces each step of the connection sequence (since 3.27, older
+        // than any Transom runs with). Without it the UI only shows fewer stages, so
+        // failing to subscribe doesn't stop the connection.
         let progress: StateHandler = on_state_change;
         if ffi::PubSub_Subscribe(ps, c"StateChanged".as_ptr(), progress) < 0 {
-            tracing::debug!("no StateChanged event (FreeRDP < 3.27): fewer progress stages");
+            tracing::debug!("no StateChanged event: fewer progress stages");
         }
         // DNS, TCP and TLS happen before FreeRDP's first state change.
         if let Some(state) = state(ctx) {

@@ -75,6 +75,7 @@ fn main() {
         .allowlist_type("rdpMonitor")
         .allowlist_type("ChannelConnectedEventArgs")
         .allowlist_type("ChannelDisconnectedEventArgs")
+        .allowlist_type("StateChangedEventArgs")
         .allowlist_type("FreeRDP_Settings_Keys_.*")
         .allowlist_type("rdp_auth_reason")
         .allowlist_var("FreeRDP_.*")
