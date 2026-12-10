@@ -32,8 +32,12 @@ releases have known security problems a server can exploit (on Debian 13, the .d
 takes it from trixie-backports).
 
 The macOS and Windows packages also carry Mozilla's CA certificates (as Homebrew and
-MSYS2 ship them), which FreeRDP checks server certificates against, and point OpenSSL at
-them and at the package's own configuration and modules, never at files elsewhere.
+MSYS2 ship them), which FreeRDP checks server certificates against by default, and
+OpenSSL's own configuration and modules, which OpenSSL uses rather than files in
+Homebrew's prefix. Environment variables you set still win: `SSL_CERT_FILE` or
+`SSL_CERT_DIR` (on macOS, with `launchctl setenv`) replaces the bundled certificates,
+for example to trust an organisation's CA, and on Windows `OPENSSL_CONF` and
+`OPENSSL_MODULES` are honoured too.
 
 The Rust crates Transom builds are checked against the RustSec advisory database on
 every change and daily, both main's and the latest release's
@@ -54,18 +58,23 @@ workflow, the release tag and its commit. Check a download against both:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS.txt
+# The tag's commit; stop if it can't be looked up (an empty digest isn't checked).
+commit="$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" && [ -n "$commit" ] &&
 gh attestation verify transom-amd64.deb --repo jm2/transom \
     --signer-workflow jm2/transom/.github/workflows/release.yml \
-    --source-ref refs/tags/vX.Y.Z \
-    --source-digest "$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" \
+    --source-ref refs/tags/vX.Y.Z --source-digest "$commit" \
     --deny-self-hosted-runners
 ```
 
-(v0.1.3 and earlier were built by a run on `main`: for those, use
-`--source-ref refs/heads/main`.) A `SHA256SUMS.txt` downloaded from the same page only
-proves the download wasn't damaged; the attestation, checked by `gh` against GitHub's
-signing service, is what shows that Transom's release workflow built the file from
-that tag.
+A `SHA256SUMS.txt` downloaded from the same page only proves the download wasn't
+damaged; the attestation, checked by `gh` against GitHub's signing service, is what
+shows that Transom's release workflow built the file from that tag.
+
+v0.1.3 and earlier were built by a run on `main`, and their provenance records the
+commit `main` was at when the release ran (for v0.1.2, a later one than its tag's), not
+the tag. For those, leave out `--source-digest` and use `--source-ref refs/heads/main`:
+that shows Transom's release workflow built the file, in a run on `main`, but not that
+it was built from the tag.
 
 The Flatpak is a single-file bundle, not a repository: `flatpak update` updates its
 GNOME runtime but never Transom itself. Install each new release's bundle to update

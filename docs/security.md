@@ -165,6 +165,8 @@ provider (MD4 and RC4, for NTLM and RDP licensing). Homebrew's libraries name fi
 Homebrew's prefix (OpenSSL's configuration, which can load any library; its CA
 certificates and modules; GIO's modules), so the macOS launcher points them into the
 app, and CI checks the app with Homebrew moved aside (`scripts/check-macos-bundle.sh`).
+The bundled CA certificates are a default: an `SSL_CERT_FILE` or `SSL_CERT_DIR` in your
+environment replaces them (on Windows, so do `OPENSSL_CONF` and `OPENSSL_MODULES`).
 Two compiled-in paths remain that no setting redirects. FreeRDP and WinPR read
 system-wide settings from a configuration directory, without checking who owns the
 files: one there can change any FreeRDP default, accept every server certificate

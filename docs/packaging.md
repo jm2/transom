@@ -25,14 +25,17 @@ commit, and creates a **draft** release from exactly those assets, checked again
 provenance:
 
 ```sh
+# The tag's commit; stop if it can't be looked up (an empty digest isn't checked).
+commit="$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" && [ -n "$commit" ] &&
 gh attestation verify <file> --repo jm2/transom \
     --signer-workflow jm2/transom/.github/workflows/release.yml \
-    --source-ref refs/tags/vX.Y.Z \
-    --source-digest "$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" \
+    --source-ref refs/tags/vX.Y.Z --source-digest "$commit" \
     --deny-self-hosted-runners
 ```
 
-(v0.1.3 and earlier ran on `main`: `--source-ref refs/heads/main` for those.)
+(v0.1.3 and earlier ran on `main`, and their provenance records `main`'s commit at the
+time, not the tag's: for those, `--source-ref refs/heads/main` without
+`--source-digest`.)
 
 The release's and CI's build containers are pinned by digest, each with the tag it was
 taken from and the date; the daily Bundled libraries workflow opens an issue when a

@@ -124,14 +124,17 @@ file to the release workflow and the release tag's commit; verify a download wit
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS.txt
+# The tag's commit; stop if it can't be looked up (an empty digest isn't checked).
+commit="$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" && [ -n "$commit" ] &&
 gh attestation verify transom-amd64.deb --repo jm2/transom \
     --signer-workflow jm2/transom/.github/workflows/release.yml \
-    --source-ref refs/tags/vX.Y.Z \
-    --source-digest "$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" \
+    --source-ref refs/tags/vX.Y.Z --source-digest "$commit" \
     --deny-self-hosted-runners
 ```
 
-(For v0.1.3 and earlier, built by a run on `main`, use `--source-ref refs/heads/main`.)
+(v0.1.3 and earlier were built by a run on `main`, and their provenance records `main`'s
+commit, not the tag's: for those, use `--source-ref refs/heads/main` without
+`--source-digest`, which shows the release workflow built them but not from which tag.)
 None of the packages updates itself: install each new release to update. That includes
 the Flatpak, which is a single-file bundle rather than a repository, so `flatpak update`
 updates its runtime but not Transom. [SECURITY.md](SECURITY.md#verifying-a-download) has
