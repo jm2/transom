@@ -1526,9 +1526,9 @@ fn decode_local_text(bytes: &[u8], mime: &str) -> String {
 
 /// The local clipboard's image as a PNG, read without decoding it: at most
 /// [`MAX_CLIP_BYTES`], and of at most `MAX_IMAGE_PIXELS` by its header (a small file
-/// can declare a huge image). An image GDK holds only decoded is encoded by it. Only
-/// `image/png` is read: [`ClipboardBridge::local_formats`] offers images to the remote
-/// only when the clipboard has one, or holds a texture GDK encodes as one.
+/// can declare a huge image). Only `image/png` is read:
+/// [`ClipboardBridge::local_formats`] offers images to the remote only when the
+/// clipboard has one, or holds a texture ([`local_texture`]).
 async fn read_local_png(cb: &gdk::Clipboard) -> Option<Vec<u8>> {
     let (stream, _) = cb
         .read_future(&["image/png"], glib::Priority::DEFAULT)
@@ -1556,7 +1556,7 @@ fn decode_local_png(png: Vec<u8>) -> Option<gdk::Texture> {
 /// application made, whose metadata (text chunks, EXIF with where a photo was taken,
 /// and so on) stays on this computer. Run off the main thread.
 fn reencode_png(png: Vec<u8>) -> Option<Vec<u8>> {
-    within_limit(decode_local_png(png)?.save_to_png_bytes().to_vec())
+    texture_to_png(&decode_local_png(png)?)
 }
 
 /// A PNG checked by [`read_local_png`] as a `CF_DIB`, if that fits in
@@ -1571,8 +1571,54 @@ fn png_to_dib(png: Vec<u8>) -> Option<Vec<u8>> {
         );
         return None;
     }
-    let tex = decode_local_png(png)?;
-    let mut dl = gdk::TextureDownloader::new(&tex);
+    texture_to_dib(&decode_local_png(png)?)
+}
+
+/// The local clipboard's image when it holds one as a texture (copied in this
+/// process, so already decoded): taken as it is, rather than have GDK encode it as a
+/// PNG before its size is checked.
+fn local_texture(cb: &gdk::Clipboard) -> Option<gdk::Texture> {
+    if !cb.formats().contains_type(gdk::Texture::static_type()) {
+        return None;
+    }
+    cb.content()?
+        .value(gdk::Texture::static_type())
+        .ok()?
+        .get()
+        .ok()
+}
+
+fn texture_size(tex: &gdk::Texture) -> Option<(u32, u32)> {
+    Some((
+        u32::try_from(tex.width()).ok()?,
+        u32::try_from(tex.height()).ok()?,
+    ))
+}
+
+/// `tex` as a PNG, if it has at most `MAX_IMAGE_PIXELS` (checked before encoding) and
+/// the PNG fits in [`MAX_CLIP_BYTES`]. Run off the main thread.
+fn texture_to_png(tex: &gdk::Texture) -> Option<Vec<u8>> {
+    let (w, h) = texture_size(tex)?;
+    if u64::from(w) * u64::from(h) > clipboard::MAX_IMAGE_PIXELS {
+        tracing::debug!(w, h, "local clipboard image too large; not sent");
+        return None;
+    }
+    within_limit(tex.save_to_png_bytes().to_vec())
+}
+
+/// `tex` as a `CF_DIB`, if that fits in [`MAX_CLIP_BYTES`] (checked before converting).
+/// Run off the main thread.
+fn texture_to_dib(tex: &gdk::Texture) -> Option<Vec<u8>> {
+    let (w, h) = texture_size(tex)?;
+    if !clipboard::dib_fits(w, h) {
+        tracing::debug!(
+            w,
+            h,
+            "local clipboard image too large for a bitmap; not sent"
+        );
+        return None;
+    }
+    let mut dl = gdk::TextureDownloader::new(tex);
     dl.set_format(gdk::MemoryFormat::R8g8b8a8);
     let (bytes, stride) = dl.download_bytes();
     let (w, h) = (w as usize, h as usize);
@@ -1589,8 +1635,9 @@ fn png_to_dib(png: Vec<u8>) -> Option<Vec<u8>> {
 
 /// Read the local clipboard in `format`, within [`MAX_CLIP_BYTES`] before and after
 /// converting it: text and HTML are read as bytes up to the limit, and images as PNG
-/// bytes whose size is checked before anything decodes them; then they're decoded,
-/// off the main thread, and encoded again as a PNG or a bitmap.
+/// bytes whose size is checked before anything decodes them, or as a texture already
+/// decoded whose size is checked before anything encodes it; then, off the main
+/// thread, they're encoded (again) as a PNG or a bitmap.
 async fn read_local(cb: &gdk::Clipboard, format: ClipFormat) -> Option<Vec<u8>> {
     match format {
         ClipFormat::Text => {
@@ -1625,19 +1672,25 @@ async fn read_local(cb: &gdk::Clipboard, format: ClipFormat) -> Option<Vec<u8>> 
             within_limit(clipboard::encode_html(&html))
         }
         ClipFormat::Png => {
-            let png = read_local_png(cb).await?;
-            gio::spawn_blocking(move || reencode_png(png))
-                .await
-                .ok()
-                .flatten()
+            let encode: Box<dyn FnOnce() -> Option<Vec<u8>> + Send> = match local_texture(cb) {
+                Some(tex) => Box::new(move || texture_to_png(&tex)),
+                None => {
+                    let png = read_local_png(cb).await?;
+                    Box::new(move || reencode_png(png))
+                }
+            };
+            gio::spawn_blocking(encode).await.ok().flatten()
         }
         ClipFormat::Files => None, // handled by read_local_files
         ClipFormat::Dib => {
-            let png = read_local_png(cb).await?;
-            gio::spawn_blocking(move || png_to_dib(png))
-                .await
-                .ok()
-                .flatten()
+            let convert: Box<dyn FnOnce() -> Option<Vec<u8>> + Send> = match local_texture(cb) {
+                Some(tex) => Box::new(move || texture_to_dib(&tex)),
+                None => {
+                    let png = read_local_png(cb).await?;
+                    Box::new(move || png_to_dib(png))
+                }
+            };
+            gio::spawn_blocking(convert).await.ok().flatten()
         }
     }
 }
@@ -1820,6 +1873,36 @@ mod tests {
         let again = new_private_dir(&root).unwrap_err();
         assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn textures_are_size_checked_before_converting() {
+        let tex = gdk::MemoryTexture::new(
+            2,
+            1,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_owned(vec![255u8, 0, 0, 255, 0, 0, 255, 128]),
+            8,
+        )
+        .upcast::<gdk::Texture>();
+        let dib = texture_to_dib(&tex).unwrap();
+        let img = clipboard::dib_to_image(&dib).unwrap();
+        assert_eq!(img.rgba, [255, 0, 0, 255, 0, 0, 255, 128]);
+        let png = texture_to_png(&tex).unwrap();
+        assert_eq!(clipboard::png_dimensions(&png), Some((2, 1)));
+        // One whose bitmap would be past the limit isn't downloaded at all (the
+        // pixels, never touched, aren't even in memory).
+        let (w, h) = (4096, 4097);
+        let big = gdk::MemoryTexture::new(
+            w,
+            h,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_owned(vec![0u8; (w * h * 4) as usize]),
+            (w * 4) as usize,
+        )
+        .upcast::<gdk::Texture>();
+        assert!(!clipboard::dib_fits(w as u32, h as u32));
+        assert_eq!(texture_to_dib(&big), None);
     }
 
     #[test]
