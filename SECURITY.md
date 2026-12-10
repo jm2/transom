@@ -39,7 +39,7 @@ in Homebrew's prefix; the Windows package has none, and OpenSSL looks for one on
 the install folder. Environment variables you set still win (on macOS, set them with
 `launchctl setenv`): `SSL_CERT_FILE` replaces the bundled certificates, for example to
 trust only an organisation's CA, while `SSL_CERT_DIR` adds a directory of certificates
-to them; on Windows `OPENSSL_CONF` and `OPENSSL_MODULES` are honoured too.
+to them (prepared with `openssl rehash`, which OpenSSL needs to find them); on Windows `OPENSSL_CONF` and `OPENSSL_MODULES` are honoured too.
 
 The Rust crates Transom builds are checked against the RustSec advisory database: CI
 checks the tree on every pull request and push to `main`, and the
