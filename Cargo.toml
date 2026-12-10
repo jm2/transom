@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/transom-view-core",
     "crates/transom-view-freerdp",
+    "crates/transom-view-ironrdp",
     "crates/transom-view",
     "crates/transom-view-capi",
     "crates/transom-macos",
@@ -22,6 +23,7 @@ authors = ["Transom Contributors"]
 [workspace.dependencies]
 transom-view-core = { path = "crates/transom-view-core", version = "0.1.3" }
 transom-view-freerdp = { path = "crates/transom-view-freerdp", version = "0.1.3" }
+transom-view-ironrdp = { path = "crates/transom-view-ironrdp", version = "0.1.3" }
 transom-view = { path = "crates/transom-view", version = "0.1.3" }
 transom-macos = { path = "crates/transom-macos", version = "0.1.3" }
 
