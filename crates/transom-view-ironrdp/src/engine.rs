@@ -24,6 +24,7 @@ use ironrdp_graphics::pointer::DecodedPointer;
 use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use ironrdp_pdu::nego::SecurityProtocol;
+use ironrdp_pdu::rdp::server_redirection::{ServerRedirectionFlags, ServerRedirectionPdu};
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{
     ActiveStage, ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason,
@@ -40,6 +41,7 @@ use transom_view_core::engine::{
 };
 use transom_view_core::geometry::{DesktopRequest, Size, remote_desktop_size_ok};
 use transom_view_core::monitors::RemoteMonitor;
+use transom_view_core::text::for_display;
 use transom_view_core::trust::{self, CertInfo};
 
 use crate::{input, tls};
@@ -48,6 +50,9 @@ use crate::{input, tls};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// After a disconnect request, how long to wait for the server to close.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// Server redirections followed per connection, so two servers can't bounce the client
+/// between them forever (#27).
+const MAX_REDIRECTIONS: u32 = 5;
 
 /// The IronRDP backend.
 #[derive(Debug, Default, Clone, Copy)]
@@ -160,9 +165,74 @@ struct Session {
     signal: Arc<Signal>,
 }
 
-/// What ended the active stage.
+/// What ended a connection.
 enum End {
     Reason(DisconnectReason),
+    /// A Server Redirection PDU: connect again, where it says.
+    Redirect(Box<ServerRedirectionPdu>),
+}
+
+/// Where a connection goes: the server the user chose, or a redirection's target.
+#[derive(Debug, Clone, Default)]
+struct Hop {
+    host: String,
+    port: u16,
+    /// The routing token for the X.224 Connection Request.
+    load_balance_info: Option<String>,
+    /// The session to reconnect to (Client Cluster Data).
+    session_id: Option<u32>,
+    /// Sent in place of the password.
+    password_cookie: Option<Vec<u8>>,
+    username: Option<String>,
+    domain: Option<String>,
+}
+
+impl Hop {
+    /// The next hop after `pdu` ([MS-RDPBCGR] 3.1.5.2: target name first, then
+    /// addresses; `NO_REDIRECT` keeps the server and only adds the routing token).
+    fn follow(&self, pdu: &ServerRedirectionPdu) -> Result<Self, DisconnectReason> {
+        if pdu
+            .flags
+            .contains(ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED)
+        {
+            return Err(DisconnectReason::Protocol(
+                "the server hands the session over with RDSTLS (as gnome-remote-desktop's \
+                 remote login does), which the released IronRDP doesn't support yet"
+                    .into(),
+            ));
+        }
+        let host = if pdu.flags.contains(ServerRedirectionFlags::NO_REDIRECT) {
+            None
+        } else {
+            pdu.target_fqdn
+                .clone()
+                .or_else(|| pdu.target_net_address.clone())
+                .or_else(|| {
+                    pdu.target_net_addresses
+                        .as_ref()
+                        .and_then(|a| a.first().cloned())
+                })
+                .filter(|h| !h.trim().is_empty())
+        };
+        let load_balance_info = match &pdu.load_balance_info {
+            Some(lb) => {
+                let token = lb.strip_suffix(b"\r\n").unwrap_or(lb);
+                Some(String::from_utf8(token.to_vec()).map_err(|_| {
+                    DisconnectReason::Protocol("the redirection's routing token isn't text".into())
+                })?)
+            }
+            None => None,
+        };
+        Ok(Self {
+            host: host.map_or_else(|| self.host.clone(), |h| h.trim().to_owned()),
+            port: self.port,
+            load_balance_info,
+            session_id: Some(pdu.session_id),
+            password_cookie: pdu.password.clone(),
+            username: pdu.username.clone().or_else(|| self.username.clone()),
+            domain: pdu.domain.clone().or_else(|| self.domain.clone()),
+        })
+    }
 }
 
 impl Session {
@@ -171,9 +241,7 @@ impl Session {
     }
 
     async fn run(self) -> DisconnectReason {
-        let reason = match self.connect_and_serve().await {
-            Ok(End::Reason(r)) | Err(r) => r,
-        };
+        let reason = self.connect_and_serve().await.unwrap_or_else(|r| r);
         self.emit(EngineEvent::Disconnected(reason.clone()));
         reason
     }
@@ -195,10 +263,43 @@ impl Session {
         self.abortable(wait).await.and_then(Result::ok).flatten()
     }
 
-    async fn connect_and_serve(&self) -> Result<End, DisconnectReason> {
+    /// Connect, following redirections, and serve the session.
+    async fn connect_and_serve(&self) -> Result<DisconnectReason, DisconnectReason> {
+        let mut hop = Hop {
+            host: self.cfg.host.clone(),
+            port: self.cfg.port,
+            ..Hop::default()
+        };
+        // Asked for once, on the first connection that needs them, then reused.
+        let mut creds = None;
+        for redirections in 0.. {
+            match self.connect_once(&hop, &mut creds).await? {
+                End::Reason(r) => return Ok(r),
+                End::Redirect(_) if redirections == MAX_REDIRECTIONS => {
+                    return Err(DisconnectReason::Protocol(format!(
+                        "the server redirected the connection more than {MAX_REDIRECTIONS} times"
+                    )));
+                }
+                End::Redirect(pdu) => {
+                    hop = hop.follow(&pdu)?;
+                    tracing::info!(target = %hop.host, session = ?hop.session_id, "server redirection");
+                    self.emit(EngineEvent::Redirecting {
+                        target: for_display(&format!("{}:{}", hop.host, hop.port)),
+                    });
+                }
+            }
+        }
+        unreachable!("the loop returns")
+    }
+
+    async fn connect_once(
+        &self,
+        hop: &Hop,
+        creds: &mut Option<Option<UiCredentials>>,
+    ) -> Result<End, DisconnectReason> {
         let local = || DisconnectReason::Local;
-        let host = self.cfg.host.clone();
-        let port = self.cfg.port;
+        let host = hop.host.clone();
+        let port = hop.port;
         self.emit(EngineEvent::Progress(ConnectStage::Contacting));
 
         let tcp = self
@@ -219,7 +320,14 @@ impl Session {
                 DrdynvcClient::new()
                     .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
                     .with_dynamic_channel(GraphicsPipelineClient::new(Box::new(Gfx), None)),
-            );
+            )
+            .with_cluster_data(cluster_data(hop.session_id));
+        if let Some(lb) = &hop.load_balance_info {
+            connector = connector.with_load_balance_info(lb.clone());
+        }
+        if let Some(cookie) = &hop.password_cookie {
+            connector = connector.with_redirection_password_cookie(cookie.clone());
+        }
 
         let mut framed = TokioFramed::new(tcp);
         let should_upgrade = self
@@ -250,7 +358,19 @@ impl Session {
 
         // Credentials only now, after the certificate is settled: with NLA they go
         // into CredSSP, otherwise into the Client Info PDU inside TLS.
-        let creds = self.credentials(&host, nla).await?;
+        if creds.is_none() {
+            *creds = Some(self.credentials(&host, nla).await?);
+        }
+        let mut creds = creds.clone().flatten();
+        if let Some(c) = &mut creds {
+            // A redirection can name the account on the target.
+            if let Some(u) = &hop.username {
+                c.username.clone_from(u);
+            }
+            if hop.domain.is_some() {
+                c.domain.clone_from(&hop.domain);
+            }
+        }
         if let Some(c) = &creds {
             connector.config.credentials = Credentials::UsernamePassword {
                 username: c.username.clone(),
@@ -281,12 +401,7 @@ impl Session {
             .map_err(connector_error)?;
         let result = match outcome {
             ironrdp_connector::ConnectionOutcome::Connected(r) => r,
-            ironrdp_connector::ConnectionOutcome::Redirected(_) => {
-                return Err(DisconnectReason::Protocol(
-                    "the server redirected the connection, which the IronRDP engine doesn't follow yet"
-                        .into(),
-                ));
-            }
+            ironrdp_connector::ConnectionOutcome::Redirected(pdu) => return Ok(End::Redirect(pdu)),
         };
         self.serve(framed, result).await
     }
@@ -445,7 +560,7 @@ impl Session {
             )));
         }
         let frame =
-            SharedFrame::try_new(size).map_err(|e| DisconnectReason::Protocol(e.to_string()))?;
+            SharedFrame::try_new(size).map_err(|e| DisconnectReason::Protocol(describe(&e)))?;
         let stage = ActiveStageBuilder {
             static_channels: result.static_channels,
             user_channel_id: result.user_channel_id,
@@ -496,7 +611,7 @@ impl Session {
                     let outputs = active
                         .stage
                         .process(&mut active.image, action, &payload, None)
-                        .map_err(|e| DisconnectReason::Protocol(e.to_string()))?;
+                        .map_err(|e| DisconnectReason::Protocol(describe(&e)))?;
                     if let Some(end) = self.handle_outputs(&mut active, outputs).await? {
                         return Ok(end);
                     }
@@ -545,19 +660,18 @@ impl Session {
                         self.emit(EngineEvent::Pointer(PointerEvent::Image(img)));
                     }
                 }
-                ActiveStageOutput::DeactivateAll => self.reactivate(a).await?,
+                ActiveStageOutput::DeactivateAll => {
+                    if let Some(end) = self.reactivate(a).await? {
+                        return Ok(Some(end));
+                    }
+                }
                 ActiveStageOutput::Terminate(reason) => {
                     return Ok(Some(End::Reason(match reason {
                         GracefulDisconnectReason::UserInitiated => DisconnectReason::Local,
                         r => DisconnectReason::Remote(r.description()),
                     })));
                 }
-                ActiveStageOutput::ServerRedirection(_) => {
-                    return Err(DisconnectReason::Protocol(
-                        "the server redirected the session, which the IronRDP engine doesn't follow yet"
-                            .into(),
-                    ));
-                }
+                ActiveStageOutput::ServerRedirection(pdu) => return Ok(Some(End::Redirect(pdu))),
                 other => tracing::trace!(?other, "ignored"),
             }
         }
@@ -589,7 +703,7 @@ impl Session {
             a.frame
                 .lock()
                 .try_resize(size)
-                .map_err(|e| DisconnectReason::Protocol(e.to_string()))?;
+                .map_err(|e| DisconnectReason::Protocol(describe(&e)))?;
             a.size = size;
             self.emit(EngineEvent::DesktopResized(size));
         }
@@ -624,7 +738,7 @@ impl Session {
 
     /// The Deactivation-Reactivation Sequence (a server-side resize without the
     /// graphics pipeline, or a reconnection to another session).
-    async fn reactivate(&self, a: &mut Active) -> Result<(), DisconnectReason> {
+    async fn reactivate(&self, a: &mut Active) -> Result<Option<End>, DisconnectReason> {
         use ironrdp_connector::connection_activation::ConnectionActivationState;
         let mut seq = a.activation.create();
         let mut buf = WriteBuf::new();
@@ -662,13 +776,10 @@ impl Session {
                         desktop_size.width,
                         desktop_size.height,
                     );
-                    return self.publish(a, &[]);
+                    return self.publish(a, &[]).map(|()| None);
                 }
-                ConnectionActivationState::Redirected { .. } => {
-                    return Err(DisconnectReason::Protocol(
-                        "the server redirected the session, which the IronRDP engine doesn't follow yet"
-                            .into(),
-                    ));
+                ConnectionActivationState::Redirected { redirection } => {
+                    return Ok(Some(End::Redirect(redirection.clone())));
                 }
                 _ => {}
             }
@@ -719,7 +830,7 @@ impl Session {
         let outputs = a
             .stage
             .process_fastpath_input(&mut a.image, events)
-            .map_err(|e| DisconnectReason::Protocol(e.to_string()))?;
+            .map_err(|e| DisconnectReason::Protocol(describe(&e)))?;
         for out in outputs {
             if let ActiveStageOutput::ResponseFrame(bytes) = out {
                 a.write(&bytes).await?;
@@ -783,8 +894,37 @@ fn connector_error(e: ironrdp_connector::ConnectorError) -> DisconnectReason {
             tracing::info!(error = %e, "sign-in failed");
             DisconnectReason::AuthenticationFailed
         }
-        _ => DisconnectReason::Protocol(e.to_string()),
+        _ => DisconnectReason::Protocol(describe(&e)),
     }
+}
+
+/// Client Cluster Data: redirection supported, and the session to reconnect to.
+fn cluster_data(session_id: Option<u32>) -> ironrdp_pdu::gcc::ClientClusterData {
+    use ironrdp_pdu::gcc::{ClientClusterData, RedirectionFlags, RedirectionVersion};
+    let mut flags = RedirectionFlags::REDIRECTION_SUPPORTED;
+    if session_id.is_some() {
+        flags |= RedirectionFlags::REDIRECTED_SESSION_FIELD_VALID;
+    }
+    ClientClusterData {
+        flags,
+        redirection_version: RedirectionVersion::V5,
+        redirected_session_id: session_id.unwrap_or(0),
+    }
+}
+
+/// An error and its causes, for the disconnect message and logs.
+fn describe(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        let part = s.to_string();
+        if !text.contains(&part) {
+            text.push_str(": ");
+            text.push_str(&part);
+        }
+        source = s.source();
+    }
+    text
 }
 
 fn clamp_u16(v: u32) -> u16 {
@@ -880,6 +1020,78 @@ mod tests {
             bottom: 5,
         };
         assert_eq!(to_rect(&outside, size), None);
+    }
+
+    fn redirection(flags: ServerRedirectionFlags) -> ServerRedirectionPdu {
+        ServerRedirectionPdu {
+            session_id: 7,
+            flags,
+            target_net_address: Some("192.0.2.10".into()),
+            load_balance_info: Some(b"Cookie: msts=1\r\n".to_vec()),
+            username: Some("alice".into()),
+            domain: None,
+            password: None,
+            target_fqdn: Some("rds2.example.org".into()),
+            target_netbios_name: None,
+            tsv_url: None,
+            redirection_guid: None,
+            target_certificate: None,
+            target_net_addresses: None,
+        }
+    }
+
+    fn first_hop() -> Hop {
+        Hop {
+            host: "rds.example.org".into(),
+            port: 3390,
+            ..Hop::default()
+        }
+    }
+
+    #[test]
+    fn redirection_prefers_the_target_name_and_keeps_the_port() {
+        let next = first_hop()
+            .follow(&redirection(ServerRedirectionFlags::TARGET_FQDN))
+            .unwrap();
+        assert_eq!((next.host.as_str(), next.port), ("rds2.example.org", 3390));
+        assert_eq!(next.load_balance_info.as_deref(), Some("Cookie: msts=1"));
+        assert_eq!(next.session_id, Some(7));
+        assert_eq!(next.username.as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn no_redirect_keeps_the_server() {
+        let next = first_hop()
+            .follow(&redirection(ServerRedirectionFlags::NO_REDIRECT))
+            .unwrap();
+        assert_eq!(next.host, "rds.example.org");
+        assert!(next.load_balance_info.is_some());
+    }
+
+    #[test]
+    fn rdstls_redirection_is_refused_with_a_reason() {
+        let err = first_hop()
+            .follow(&redirection(
+                ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED,
+            ))
+            .unwrap_err();
+        assert!(matches!(err, DisconnectReason::Protocol(m) if m.contains("RDSTLS")));
+    }
+
+    #[test]
+    fn cluster_data_names_the_session_only_when_redirected() {
+        use ironrdp_pdu::gcc::RedirectionFlags;
+        assert!(
+            !cluster_data(None)
+                .flags
+                .contains(RedirectionFlags::REDIRECTED_SESSION_FIELD_VALID)
+        );
+        let d = cluster_data(Some(9));
+        assert!(
+            d.flags
+                .contains(RedirectionFlags::REDIRECTED_SESSION_FIELD_VALID)
+        );
+        assert_eq!(d.redirected_session_id, 9);
     }
 
     #[test]
