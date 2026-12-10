@@ -148,4 +148,67 @@ mod tests {
         });
         assert!(String::from_utf8_lossy(&out.0.lock().unwrap()).contains("hunter2"));
     }
+
+    /// What Transom's own crates log, at every level.
+    fn transom_events() {
+        tracing::trace!(target: "transom", "trace line");
+        tracing::debug!(target: "transom", "debug line");
+        tracing::info!(target: "transom", "info line");
+        tracing::debug!(target: "transom::window", "window debug");
+        tracing::debug!(target: "transom_view::clipboard", "clipboard debug");
+        tracing::debug!(target: "transom_view_freerdp::engine", "freerdp debug");
+        tracing::trace!(target: "transom_view_ironrdp::engine", "ironrdp trace");
+        let span = tracing::debug_span!(target: "transom_view", "connect", host = "h");
+        span.in_scope(|| tracing::debug!(target: "transom_view", "in a span"));
+    }
+
+    /// The lines without their timestamps.
+    fn lines(out: &Capture) -> Vec<String> {
+        String::from_utf8_lossy(&out.0.lock().unwrap())
+            .lines()
+            .map(|l| l.split_once(' ').map_or(l, |(_, rest)| rest).to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn transoms_own_targets_are_as_rust_log_says() {
+        // The cap only holds back `sspi`: for Transom's targets the capped subscriber
+        // writes exactly what the same EnvFilter writes without it.
+        for directives in [
+            "transom=debug", // README: `RUST_LOG=transom=debug transom`
+            "transom=trace",
+            "transom_view_ironrdp=trace,transom=info",
+            "debug",
+            "info",
+        ] {
+            let capped = Capture::default();
+            let sub = subscriber(EnvFilter::new(directives), capped.clone());
+            tracing::subscriber::with_default(sub, transom_events);
+            let plain = Capture::default();
+            let sub = tracing_subscriber::fmt()
+                .with_env_filter(EnvFilter::new(directives))
+                .with_writer(plain.clone())
+                .finish();
+            tracing::subscriber::with_default(sub, transom_events);
+            let (capped, plain) = (lines(&capped), lines(&plain));
+            assert!(!plain.is_empty(), "RUST_LOG={directives}");
+            assert_eq!(capped, plain, "RUST_LOG={directives}");
+        }
+        // And `transom=debug` covers every Transom crate (EnvFilter targets match as
+        // prefixes), down to debug.
+        let out = Capture::default();
+        let sub = subscriber(EnvFilter::new("transom=debug"), out.clone());
+        tracing::subscriber::with_default(sub, transom_events);
+        let out = lines(&out).join("\n");
+        for line in [
+            "debug line",
+            "window debug",
+            "clipboard debug",
+            "freerdp debug",
+            "in a span",
+        ] {
+            assert!(out.contains(line), "{line}:\n{out}");
+        }
+        assert!(!out.contains("trace line") && !out.contains("ironrdp trace"));
+    }
 }
