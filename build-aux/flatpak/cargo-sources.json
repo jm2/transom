@@ -2095,6 +2095,19 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/ironrdp-cliprdr/ironrdp-cliprdr-0.9.0.crate",
+    "sha256": "56772c18e4bceb03aa81157cd663080f5b88bc0983c8a4eae6a5784fbce33e85",
+    "dest": "cargo/vendor/ironrdp-cliprdr-0.9.0"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"56772c18e4bceb03aa81157cd663080f5b88bc0983c8a4eae6a5784fbce33e85\", \"files\": {}}",
+    "dest": "cargo/vendor/ironrdp-cliprdr-0.9.0",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/ironrdp-connector/ironrdp-connector-0.12.0.crate",
     "sha256": "0c7dc2114dd834136536b8381219fd192ceeda66039b9c7f391a468e3d046271",
     "dest": "cargo/vendor/ironrdp-connector-0.12.0"
@@ -2823,14 +2836,14 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/p521/p521-0.14.0.crate",
-    "sha256": "4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449",
-    "dest": "cargo/vendor/p521-0.14.0"
+    "url": "https://static.crates.io/crates/p521/p521-0.14.1.crate",
+    "sha256": "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08",
+    "dest": "cargo/vendor/p521-0.14.1"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449\", \"files\": {}}",
-    "dest": "cargo/vendor/p521-0.14.0",
+    "contents": "{\"package\": \"8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08\", \"files\": {}}",
+    "dest": "cargo/vendor/p521-0.14.1",
     "dest-filename": ".cargo-checksum.json"
   },
   {

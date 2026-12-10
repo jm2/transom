@@ -34,7 +34,9 @@ fn main() -> ExitCode {
         flag("--password-file"),
         flag("--trust"),
     ) else {
-        eprintln!("usage: cliptest HOST[:PORT] USER --password-file F --trust SHA256");
+        eprintln!(
+            "usage: cliptest HOST[:PORT] USER --password-file F --trust SHA256 [--engine freerdp|ironrdp]"
+        );
         return ExitCode::from(2);
     };
     let secs = flag("--seconds").and_then(|s| s.parse().ok()).unwrap_or(25);
@@ -68,7 +70,13 @@ fn main() -> ExitCode {
         redirections: Default::default(),
     };
     let (tx, rx) = mpsc::channel();
-    let engine = FreeRdpEngine::new(std::env::temp_dir().join("transom-cliptest-freerdp"));
+    let engine: Box<dyn RdpEngine> = if flag("--engine").as_deref() == Some("ironrdp") {
+        Box::new(transom_view_ironrdp::IronRdpEngine::new())
+    } else {
+        Box::new(FreeRdpEngine::new(
+            std::env::temp_dir().join("transom-cliptest-freerdp"),
+        ))
+    };
     let handle = match engine.connect(config, Box::new(move |e| drop(tx.send(e)))) {
         Ok(h) => h,
         Err(e) => {

@@ -26,7 +26,7 @@ win push tests/servers/windows/clip-probe.ps1 'C:\transom\clip-probe.ps1'
 echo "--- engine path ($TARGET)"
 cargo build -q -p transom-view-freerdp --example cliptest
 target/debug/examples/cliptest "$T_ADDR" "$T_USER" --password-file "$T_PW" --trust "$T_FP" \
-    --seconds 30 > "$STATE/cliptest.out" 2>&1 &
+    --seconds 30 --engine "$ENGINE" > "$STATE/cliptest.out" 2>&1 &
 client=$!
 sleep 8
 r=$(clip paste-text); echo "probe: $r"
@@ -49,7 +49,7 @@ demo_run() { # extra demo args… (background; sets $demo)
         -v "$STATE:/state:Z" \
         --entrypoint /inner.sh transom-test-grd \
         "$T_ADDR" "$T_USER" --password-file /state/target.pw --trust "$T_FP" \
-        --size 1200x800 "$@" &
+        --size 1200x800 --engine "$ENGINE" "$@" &
     demo=$!
 }
 demo_run --clip-test --quit-after-ms 40000 >"$STATE/widget-clip.log" 2>&1
@@ -88,7 +88,7 @@ podman run --rm --network host --userns=keep-id \
     -v "$STATE:/state:Z" \
     --entrypoint /inner.sh transom-test-grd \
     "$T_ADDR" "$T_USER" --password-file /state/target.pw --trust "$T_FP" \
-    --size 1600x1000 --file-clip-test --quit-after-ms 45000 >"$STATE/widget-files.log" 2>&1 &
+    --size 1600x1000 --file-clip-test --quit-after-ms 45000 --engine "$ENGINE" >"$STATE/widget-files.log" 2>&1 &
 demo=$!
 sleep 30   # focus and files offered at ~14 s, Ctrl+V at ~21 s, then the copy
 clip hash-pasted > "$STATE/files-pasted.json"

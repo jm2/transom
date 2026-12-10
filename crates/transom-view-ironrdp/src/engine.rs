@@ -6,6 +6,7 @@
 //! layout with scale factors, keyboard and mouse input. Not yet: server redirection,
 //! clipboard, audio, devices, RD Gateway, Kerberos.
 
+use std::cell::RefCell;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -29,11 +30,13 @@ use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{
     ActiveStage, ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason,
 };
+use ironrdp_svc::{SvcMessage, SvcProcessorMessages};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed};
 use secrecy::ExposeSecret as _;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
-use transom_view_core::config::{CertPolicy, SecurityMode, SessionConfig};
+use transom_view_core::clipboard::ClipFormat;
+use transom_view_core::config::{CertPolicy, ClipboardMode, SecurityMode, SessionConfig};
 use transom_view_core::engine::{
     AuthKind, AuthRequest, CertDecision, CertPrompt, ConnectStage, Credentials as UiCredentials,
     DisconnectReason, EngineCommand, EngineError, EngineEvent, EngineHandle, EventSink, Finished,
@@ -44,6 +47,7 @@ use transom_view_core::monitors::RemoteMonitor;
 use transom_view_core::text::for_display;
 use transom_view_core::trust::{self, CertInfo};
 
+use crate::cliprdr::Clipboard;
 use crate::{input, tls};
 
 /// Connecting (TCP, then TLS) gives up after this long.
@@ -105,6 +109,7 @@ impl RdpEngine for IronRdpEngine {
                     sink,
                     rx,
                     signal: thread_signal,
+                    clip_local: RefCell::default(),
                 };
                 // `run` sends `Disconnected` itself.
                 let reason = runtime.block_on(session.run());
@@ -163,6 +168,9 @@ struct Session {
     sink: EventSink,
     rx: mpsc::Receiver<EngineCommand>,
     signal: Arc<Signal>,
+    /// What the local clipboard offers, carried over to the next connection after a
+    /// redirection.
+    clip_local: RefCell<Vec<ClipFormat>>,
 }
 
 /// What ended a connection.
@@ -322,6 +330,10 @@ impl Session {
                     .with_dynamic_channel(GraphicsPipelineClient::new(Box::new(Gfx), None)),
             )
             .with_cluster_data(cluster_data(hop.session_id));
+        if self.cfg.clipboard != ClipboardMode::Off {
+            connector =
+                connector.with_static_channel(Clipboard::new(self.clip_local.borrow().clone()));
+        }
         if let Some(lb) = &hop.load_balance_info {
             connector = connector.with_load_balance_info(lb.clone());
         }
@@ -608,11 +620,17 @@ impl Session {
                         Err(_) if active.closing => return Ok(End::Reason(DisconnectReason::Local)),
                         Err(e) => return Err(DisconnectReason::Network(e.to_string())),
                     };
+                    // When the frame arrived: without it, IronRDP answers the server's
+                    // bandwidth probes with no measurement, which the server reads as 0 kbps
+                    // (Windows then holds back parts of the session while it re-measures).
+                    let received_at = active.framed.last_read_at();
                     let outputs = active
                         .stage
-                        .process(&mut active.image, action, &payload, None)
+                        .process(&mut active.image, action, &payload, received_at)
                         .map_err(|e| DisconnectReason::Protocol(describe(&e)))?;
-                    if let Some(end) = self.handle_outputs(&mut active, outputs).await? {
+                    let end = self.handle_outputs(&mut active, outputs).await?;
+                    self.clipboard_events(&mut active);
+                    if let Some(end) = end {
                         return Ok(end);
                     }
                 }
@@ -661,6 +679,7 @@ impl Session {
                     }
                 }
                 ActiveStageOutput::DeactivateAll => {
+                    tracing::debug!("deactivate all: reactivating");
                     if let Some(end) = self.reactivate(a).await? {
                         return Ok(Some(end));
                     }
@@ -771,6 +790,7 @@ impl Session {
                             "invalid static channel chunk size".into(),
                         ));
                     }
+                    tracing::debug!(?desktop_size, "reactivated");
                     a.image = DecodedImage::new(
                         PixelFormat::BgrX32,
                         desktop_size.width,
@@ -807,16 +827,77 @@ impl Session {
                     }
                 }
                 EngineCommand::VideoUnsupported => {} // no hardware video in this engine
-                EngineCommand::ClipboardLocalFormats(_)
-                | EngineCommand::ClipboardRequest(_)
-                | EngineCommand::ClipboardReply { .. }
-                | EngineCommand::ClipboardFileRequest { .. }
-                | EngineCommand::ClipboardFileReply { .. } => {
-                    tracing::debug!("clipboard isn't supported by the IronRDP engine yet");
+                EngineCommand::ClipboardLocalFormats(f) => {
+                    if self.cfg.clipboard.to_remote() {
+                        self.clipboard(a, |c| c.set_local_formats(f)).await?;
+                    }
+                }
+                EngineCommand::ClipboardRequest(format) => {
+                    if !self.clipboard(a, |c| c.request(format)).await? {
+                        self.emit(EngineEvent::ClipboardRemoteData { format, data: None });
+                    }
+                }
+                EngineCommand::ClipboardReply { format, data } => {
+                    self.clipboard(a, |c| c.reply(format, data)).await?;
+                }
+                EngineCommand::ClipboardFileRequest {
+                    stream_id,
+                    index,
+                    range,
+                } => {
+                    if !self
+                        .clipboard(a, |c| c.file_request(stream_id, index, range))
+                        .await?
+                    {
+                        self.emit(EngineEvent::ClipboardFileData {
+                            stream_id,
+                            data: None,
+                        });
+                    }
+                }
+                EngineCommand::ClipboardFileReply { stream_id, data } => {
+                    self.clipboard(a, |c| c.file_reply(stream_id, data)).await?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Run `f` on the clipboard channel and send what it produces. `false` if the
+    /// session has no clipboard channel.
+    async fn clipboard(
+        &self,
+        a: &mut Active,
+        f: impl FnOnce(&mut Clipboard) -> Vec<SvcMessage>,
+    ) -> Result<bool, DisconnectReason> {
+        let Some(c) = a.stage.get_svc_processor_mut::<Clipboard>() else {
+            return Ok(false);
+        };
+        let messages = f(c);
+        self.clipboard_events(a);
+        if messages.is_empty() || a.closing {
+            return Ok(true);
+        }
+        let bytes = a
+            .stage
+            .process_svc_processor_messages(SvcProcessorMessages::<Clipboard>::new(messages))
+            .map_err(|e| DisconnectReason::Protocol(describe(&e)))?;
+        a.write(&bytes).await?;
+        Ok(true)
+    }
+
+    /// Pass on what the clipboard channel has for the UI.
+    fn clipboard_events(&self, a: &mut Active) {
+        let Some(c) = a.stage.get_svc_processor_mut::<Clipboard>() else {
+            return;
+        };
+        let mut local = self.clip_local.borrow_mut();
+        local.clear();
+        local.extend_from_slice(c.local());
+        drop(local);
+        for ev in c.take_events() {
+            self.emit(ev);
+        }
     }
 
     async fn send_input(
@@ -855,6 +936,8 @@ impl Session {
                 return Ok(());
             }
         };
+        let ready = a.stage.display_control_ready();
+        tracing::debug!(?monitors, ?ready, "monitor layout");
         match a.stage.encode_monitor_layout(&layout) {
             Some(Ok(bytes)) => a.write(&bytes).await,
             Some(Err(e)) => {

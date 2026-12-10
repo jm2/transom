@@ -5,6 +5,7 @@
 //! [`RdpEngine`]: transom_view_core::engine::RdpEngine
 #![forbid(unsafe_code)]
 
+mod cliprdr;
 mod engine;
 mod input;
 mod tls;
