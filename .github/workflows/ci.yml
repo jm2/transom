@@ -103,7 +103,7 @@ jobs:
             libavcodec-dev libavutil-dev patchelf squashfs-tools binutils libglib2.0-bin \
             librsvg2-common dconf-gsettings-backend openssl-provider-legacy adwaita-icon-theme \
             cmake ninja-build libssl-dev libkrb5-dev libicu-dev libopus-dev libpulse-dev \
-            libcups2-dev libpcsclite-dev libusb-1.0-0-dev libswscale-dev libsystemd-dev
+            libcups2-dev libpcsclite-dev libusb-1.0-0-dev libswscale-dev libsystemd-dev python3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -239,6 +239,11 @@ jobs:
         env:
           CARGO_BUILD_TARGET: aarch64-apple-darwin
         run: scripts/build-macos.sh --dmg --no-build
+      # Homebrew's libraries look in Homebrew's prefix for OpenSSL's configuration, CA
+      # certificates and legacy provider, and GIO's modules: the bundle must use its own.
+      # Run it with /opt/homebrew moved aside and decoys in its place.
+      - name: Check the bundle runs without Homebrew
+        run: scripts/check-macos-bundle.sh --hide-homebrew dist/Transom.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: transom-macos-aarch64
@@ -290,6 +295,8 @@ jobs:
             ${{ matrix.pkg_prefix }}-pkg-config
             ${{ matrix.pkg_prefix }}-clang
             ${{ matrix.pkg_prefix }}-toolchain
+            ${{ matrix.pkg_prefix }}-python
+            ${{ matrix.pkg_prefix }}-ca-certificates
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable

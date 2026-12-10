@@ -280,6 +280,17 @@ if ($installerOnly) {
         if (-not (Test-Path (Join-Path $prefix 'share\icons\Adwaita\index.theme'))) {
             Need-Package 'the Adwaita icon theme' 'adwaita-icon-theme'
         }
+        # Bundled for OpenSSL (see the staging below).
+        if (-not (Test-Path (Join-Path $prefix 'etc\ssl\cert.pem'))) {
+            Need-Package "OpenSSL's CA certificates ($prefix\etc\ssl\cert.pem)" 'ca-certificates'
+        }
+        if (-not (Test-Path (Join-Path $prefix 'lib\ossl-modules\legacy.dll'))) {
+            Need-Package "OpenSSL's legacy provider ($prefix\lib\ossl-modules\legacy.dll)" 'openssl'
+        }
+        # scripts/bundled-versions.py --closure, after bundling: CI must not skip it.
+        if ($env:GITHUB_ACTIONS -eq 'true' -and -not (Test-Path (Join-Path $prefixBin 'python.exe'))) {
+            Need-Package "python.exe in $prefixBin, for scripts\bundled-versions.py --closure" 'python'
+        }
     }
 }
 
@@ -409,11 +420,31 @@ $loadersSrc = Join-Path $prefix 'lib\gdk-pixbuf-2.0'
 $loadersDst = Join-Path $dist 'lib\gdk-pixbuf-2.0'
 Copy-Item -Recurse $loadersSrc $loadersDst
 
-# DLL closure from PE import tables (exe, gdbus, pixbuf loaders), breadth first.
+# OpenSSL. MSYS2's finds its directories relative to its own DLL (bin\), so in the
+# bundle: etc\ssl\ (OPENSSLDIR) and lib\ossl-modules\. Bundled there:
+#  - CA certificates (Mozilla's list, as MSYS2's ca-certificates installs it) for
+#    FreeRDP's certificate check, which reads OpenSSL's, never the Windows certificate
+#    store: without them, no server certificate verified, even one from a public CA;
+#  - the legacy provider (MD4 and RC4), which WinPR loads: RDP licensing (Remote Desktop
+#    Session Hosts), and NTLM should WinPR's SSPI be used rather than Windows' own.
+# No openssl.cnf: OpenSSL then looks for etc\ssl\openssl.cnf in the install folder only.
+$ssl = Join-Path $dist 'etc\ssl'
+New-Item -ItemType Directory -Force $ssl | Out-Null
+Copy-Item (Join-Path $prefix 'etc\ssl\cert.pem') $ssl
+$caCount = @(Select-String -LiteralPath (Join-Path $ssl 'cert.pem') -Pattern '-----BEGIN CERTIFICATE-----' -SimpleMatch).Count
+if ($caCount -lt 100) { Fail "$prefix\etc\ssl\cert.pem holds $caCount certificates: reinstall $pkgPrefix-ca-certificates" }
+$osslModules = Join-Path $dist 'lib\ossl-modules'
+New-Item -ItemType Directory -Force $osslModules | Out-Null
+Copy-Item (Join-Path $prefix 'lib\ossl-modules\legacy.dll') $osslModules
+Info "bundled $caCount CA certificates and OpenSSL's legacy provider"
+
+# DLL closure from PE import tables (exe, gdbus, pixbuf loaders, OpenSSL's legacy
+# provider), breadth first.
 $queue = [System.Collections.Generic.Queue[string]]::new()
 $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 Get-ChildItem $bin -Filter *.exe | ForEach-Object { $queue.Enqueue($_.FullName) }
 Get-ChildItem $loadersDst -Recurse -Filter *.dll | ForEach-Object { $queue.Enqueue($_.FullName) }
+Get-ChildItem $osslModules -Filter *.dll | ForEach-Object { $queue.Enqueue($_.FullName) }
 while ($queue.Count -gt 0) {
     $file = $queue.Dequeue()
     $imports = & (Join-Path $prefixBin 'llvm-readobj.exe') --coff-imports $file |
@@ -552,6 +583,24 @@ function Write-BundledPackages([string]$Root, [string]$Msys2Root, [string]$MsysE
 }
 $count = Write-BundledPackages $dist $Msys2Root $msysEnv "Transom $version for Windows ($msysEnv): bundled MSYS2 packages"
 Info "recorded $count MSYS2 packages in BUNDLED-PACKAGES.txt"
+
+# Every library FreeRDP, WinPR and FFmpeg link must be one the daily Bundled libraries
+# check watches (or be listed there as deliberately not watched, with the reason). With
+# MSYS2's Python ($pkgPrefix-python), else one on PATH; CI requires MSYS2's.
+$python = Join-Path $prefixBin 'python.exe'
+if (-not (Test-Path $python)) {
+    $python = Get-Command python3, python -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1 -ExpandProperty Source
+}
+if ($python) {
+    $ErrorActionPreference = 'Continue'   # PowerShell 5.1: redirected stderr is an error
+    & $python -I (Join-Path $repo 'scripts\bundled-versions.py') --closure msys2 $dist
+    $closure = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($closure -ne 0) { Fail 'a library FreeRDP, WinPR or FFmpeg links isn''t tracked: see scripts\bundled-versions.py' }
+} else {
+    Write-Warning "no Python ($pkgPrefix-python): the check that FreeRDP's, WinPR's and FFmpeg's libraries are tracked was skipped"
+}
 
 # ---- zip / installer -------------------------------------------------------------
 $zip = Join-Path $repo 'dist\transom-windows.zip'
