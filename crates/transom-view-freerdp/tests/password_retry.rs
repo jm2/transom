@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The saved password goes to a server without asking only over NLA (or without it
+//! when the profile chose exactly that). FreeRDP keeps the password it was given for
+//! NLA, and connects again by itself when a connection is lost while connecting, or
+//! when a server redirects. A server, or a network attacker answering for one, that
+//! drops the first connection once NLA has started and offers only TLS on the retry
+//! must get a prompt, not the password.
+//!
+//! Needs `python3` and `openssl` (the fake server and its throwaway certificate), so
+//! Linux only: the engine code it covers is the same everywhere.
+#![cfg(target_os = "linux")]
+
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use transom_view_core::config::{
+    AudioMode, CertPolicy, ClipboardMode, SecurityMode, SessionConfig,
+};
+use transom_view_core::engine::{AuthKind, CertDecision, EngineEvent, RdpEngine};
+use transom_view_core::geometry::{FitMode, LogicalSize, ScaleMode, desktop_request};
+use transom_view_core::secrecy::SecretString;
+use transom_view_freerdp::FreeRdpEngine;
+
+#[test]
+fn a_retry_without_nla_asks_before_sending_the_saved_password() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("password-retry");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    let made = Command::new("openssl")
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        ])
+        .args(["-subj", "/CN=fake-rdp-server", "-keyout"])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("this test needs the openssl command");
+    assert!(made.success(), "openssl couldn't make a test certificate");
+
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake_rdp_server.py");
+    let mut server = Command::new("python3")
+        .arg("-I")
+        .arg(&script)
+        .arg(&cert)
+        .arg(&key)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("this test needs python3");
+    let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
+    let first = lines.next().unwrap().unwrap();
+    let port: u16 = first
+        .strip_prefix("port ")
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("fake server said {first:?}"));
+
+    let config = SessionConfig {
+        host: "127.0.0.1".into(),
+        port,
+        username: Some("alice".into()),
+        domain: None,
+        password: Some(SecretString::from("saved-password".to_string())),
+        security: SecurityMode::Negotiate,
+        cert_policy: CertPolicy::Verify,
+        scale_mode: ScaleMode::MatchLocal,
+        fit_mode: FitMode::Fit,
+        clipboard: ClipboardMode::Off,
+        audio: AudioMode::Off,
+        microphone: false,
+        kerberos: false,
+        initial: desktop_request(ScaleMode::MatchLocal, LogicalSize::new(800.0, 600.0), 1.0),
+        monitors: Vec::new(),
+        gateway: None,
+        video_decode: Default::default(),
+        redirections: Default::default(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let engine = FreeRdpEngine::new(dir.join("freerdp"));
+    let handle = engine
+        .connect(config, Box::new(move |e| drop(tx.send(e))))
+        .expect("connect");
+
+    let mut prompts = Vec::new();
+    let start = Instant::now();
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the connection didn't end"
+        );
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            // The fake server's certificate: accept it for this connection only.
+            Ok(EngineEvent::CertificatePrompt(p)) => {
+                let _ = p.reply.send(CertDecision::AcceptOnce);
+            }
+            // Record the prompt and answer no (dropping the request cancels it).
+            Ok(EngineEvent::AuthRequired(r)) => prompts.push((r.kind, r.unprotected)),
+            Ok(EngineEvent::Connected { .. }) => panic!("the fake server can't connect"),
+            Ok(EngineEvent::Disconnected(_)) => break,
+            _ => {}
+        }
+    }
+    drop(handle);
+
+    let said: Vec<String> = lines.map_while(Result::ok).collect();
+    let _ = server.wait();
+    // The scenario happened: FreeRDP had the saved password for NLA, then retried.
+    assert!(
+        said.iter().any(|l| l == "first: nla"),
+        "fake server: {said:?}"
+    );
+    assert!(
+        !said.iter().any(|l| l == "second: none"),
+        "FreeRDP didn't retry: {said:?}"
+    );
+    // On the retry, which offered only TLS, Transom was asked (and said no) before
+    // anything went on: the password never left.
+    assert_eq!(prompts, [(AuthKind::Server, true)], "fake server: {said:?}");
+    assert!(
+        said.iter().any(|l| l == "second: closed"),
+        "fake server: {said:?}"
+    );
+}
