@@ -844,21 +844,32 @@ unsafe fn apply_settings(
     }
 
     // TLS 1.2 or later, and OpenSSL security level 2 (112-bit keys) or higher, for the
-    // server and the RD Gateway alike. Set here rather than left to FreeRDP's defaults,
-    // which have changed between versions (3.0 allowed TLS 1.0) and which, on Windows,
-    // the registry can lower (`TlsSecLevel`).
+    // server and the RD Gateway alike. FreeRDP's defaults have changed between versions
+    // (3.15 allowed TLS 1.0 and level 1), and since 3.33 an administrator's
+    // settings-defaults-client.json can set either. Transom only raises them: a
+    // stricter value from that file (TLS 1.3 only, say) stays.
     const TLS1_2_VERSION: u16 = 0x0303; // OpenSSL's TLS1_2_VERSION
     const TLS_SECLEVEL_112BIT: u32 = 2; // FREERDP_TLS_SECLEVEL_112BIT
+    const TLS_SECLEVEL_MAX: u32 = 5; // OpenSSL's highest; tls.c casts the value to int
+    // SAFETY: `s` is the non-null settings of `ctx`, used only by this thread before
+    // the session starts. FreeRDP_TLSMinVersion is a UINT16 key, as the getter needs
+    // (bindgen types every key as c_int, so the compiler can't check that).
+    let min = unsafe { ffi::freerdp_settings_get_uint16(s, ffi::FreeRDP_TLSMinVersion) };
     let set_u16 = |key: ffi::FreeRDP_Settings_Keys_UInt16, v: u16| -> Result<(), String> {
-        // SAFETY: `s` is valid.
+        // SAFETY: as above; callers pass UINT16 keys only (a wrong one makes the
+        // setter return FALSE).
         let ok = unsafe { ffi::freerdp_settings_set_uint16(s, key, v) } != 0;
         ok.then_some(())
             .ok_or_else(|| format!("setting u16 key {key} failed"))
     };
-    set_u16(ffi::FreeRDP_TLSMinVersion, TLS1_2_VERSION)?;
-    // SAFETY: `s` is valid.
+    // 0 means "the lowest the TLS library supports", so max() covers it.
+    set_u16(ffi::FreeRDP_TLSMinVersion, min.max(TLS1_2_VERSION))?;
+    // SAFETY: as above; FreeRDP_TlsSecLevel is a UINT32 key.
     let level = unsafe { ffi::freerdp_settings_get_uint32(s, ffi::FreeRDP_TlsSecLevel) };
-    set_u32(ffi::FreeRDP_TlsSecLevel, level.max(TLS_SECLEVEL_112BIT))?;
+    set_u32(
+        ffi::FreeRDP_TlsSecLevel,
+        level.clamp(TLS_SECLEVEL_112BIT, TLS_SECLEVEL_MAX),
+    )?;
 
     #[cfg(target_os = "windows")]
     let os = ffi::OSMAJORTYPE_WINDOWS;

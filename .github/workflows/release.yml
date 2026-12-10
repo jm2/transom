@@ -114,7 +114,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-24.04 }
+          # Not ubuntu-24.04: there about half of x86_64 builds failed updating
+          # the SDK ("Invalid cross-device link"); CI's 26.04 rarely does.
+          - { arch: x86_64, runner: ubuntu-26.04 }
           - { arch: aarch64, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
