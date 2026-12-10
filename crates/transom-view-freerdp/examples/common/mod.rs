@@ -21,13 +21,17 @@ impl PrivateDir {
         for attempt in 0u32..100 {
             let n = random.hash_one((std::process::id(), std::time::SystemTime::now(), attempt));
             let path = base.join(format!("{prefix}-{n:016x}"));
-            let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
             // Not recursive: an existing directory or link is an error, never reused.
+            // (On Windows the temporary directory is the user's own.)
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut b = std::fs::DirBuilder::new();
+                b.mode(0o700);
+                b
+            };
+            #[cfg(not(unix))]
+            let builder = std::fs::DirBuilder::new();
             match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
