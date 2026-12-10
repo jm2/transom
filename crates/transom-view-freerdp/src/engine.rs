@@ -843,6 +843,23 @@ unsafe fn apply_settings(
         }
     }
 
+    // TLS 1.2 or later, and OpenSSL security level 2 (112-bit keys) or higher, for the
+    // server and the RD Gateway alike. Set here rather than left to FreeRDP's defaults,
+    // which have changed between versions (3.0 allowed TLS 1.0) and which, on Windows,
+    // the registry can lower (`TlsSecLevel`).
+    const TLS1_2_VERSION: u16 = 0x0303; // OpenSSL's TLS1_2_VERSION
+    const TLS_SECLEVEL_112BIT: u32 = 2; // FREERDP_TLS_SECLEVEL_112BIT
+    let set_u16 = |key: ffi::FreeRDP_Settings_Keys_UInt16, v: u16| -> Result<(), String> {
+        // SAFETY: `s` is valid.
+        let ok = unsafe { ffi::freerdp_settings_set_uint16(s, key, v) } != 0;
+        ok.then_some(())
+            .ok_or_else(|| format!("setting u16 key {key} failed"))
+    };
+    set_u16(ffi::FreeRDP_TLSMinVersion, TLS1_2_VERSION)?;
+    // SAFETY: `s` is valid.
+    let level = unsafe { ffi::freerdp_settings_get_uint32(s, ffi::FreeRDP_TlsSecLevel) };
+    set_u32(ffi::FreeRDP_TlsSecLevel, level.max(TLS_SECLEVEL_112BIT))?;
+
     #[cfg(target_os = "windows")]
     let os = ffi::OSMAJORTYPE_WINDOWS;
     #[cfg(target_os = "macos")]

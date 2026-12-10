@@ -13,6 +13,7 @@ use transom_view::core::geometry::{FitMode, ScaleMode};
 use transom_view::core::profile::{Gateway, Profile};
 use transom_view::core::rdpfile::{split_host_port, valid_host};
 use transom_view::core::secrecy::SecretString;
+use transom_view::core::text::for_display;
 use transom_view::core::trust::TrustStatus;
 
 /// Ask whether to trust a certificate the system CA couldn't validate.
@@ -208,17 +209,20 @@ pub fn confirm_untrusted(
     source: &str,
     done: impl FnOnce(Option<Profile>) + 'static,
 ) -> adw::AlertDialog {
-    let heading = format!("Connect to {}?", profile.host);
+    // Everything shown here comes from the file or link: drop the control, bidi and
+    // invisible characters that could make a name read as something else.
+    let heading = format!("Connect to {}?", for_display(&profile.host));
     let body = format!(
-        "This connection comes from {source}. Connect only if you trust where it came from."
+        "This connection comes from {}. Connect only if you trust where it came from.",
+        for_display(source)
     );
     let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
     let group = adw::PreferencesGroup::new();
-    // Rows are plain text: every value here comes from the file or link.
+    // Rows are plain text (no markup).
     let row = |title: &str, value: &str| {
         let r = adw::ActionRow::builder()
             .title(title)
-            .subtitle(value)
+            .subtitle(for_display(value))
             .use_markup(false)
             .subtitle_selectable(true)
             .build();
@@ -290,6 +294,9 @@ pub fn confirm_untrusted(
 pub enum EditorResult {
     Saved(Box<Profile>),
     Deleted(String),
+    /// Forget the profile's saved password (the dialog stays open), then call back
+    /// with the outcome.
+    ForgetPassword(String, Box<dyn FnOnce(Result<(), String>)>),
 }
 
 const SCALE_CHOICES: &[(&str, ScaleMode)] = &[
@@ -386,6 +393,18 @@ pub fn profile_editor(
     general.add(&user);
     general.add(&domain);
     page.add(&general);
+    // Without this, the only way to forget a saved password is to log in with
+    // Remember Password off.
+    let forget = adw::ButtonRow::builder()
+        .title("_Forget Saved Password")
+        .use_underline(true)
+        .build();
+    forget.add_css_class("destructive-action");
+    if !is_new && crate::secrets::AVAILABLE {
+        let group = adw::PreferencesGroup::new();
+        group.add(&forget);
+        page.add(&group);
+    }
 
     let display = adw::PreferencesGroup::builder().title("Display").build();
     let scale = combo("Scaling", SCALE_CHOICES, profile.scale);
@@ -528,6 +547,28 @@ pub fn profile_editor(
     host.connect_changed(move |_| validate());
 
     let done = Rc::new(done);
+    let id = profile.id.clone();
+    let f = done.clone();
+    forget.connect_activated(move |row| {
+        row.set_sensitive(false);
+        let row = row.downgrade();
+        let reply = move |result: Result<(), String>| {
+            let Some(row) = row.upgrade() else { return };
+            match result {
+                Ok(()) => row.set_title("Saved Password Forgotten"),
+                Err(e) => {
+                    row.set_sensitive(true);
+                    let alert = adw::AlertDialog::new(
+                        Some("Couldn't Forget the Password"),
+                        Some(&format!("The keyring reported: {e}")),
+                    );
+                    alert.add_response("close", "_Close");
+                    alert.present(Some(&row));
+                }
+            }
+        };
+        f(EditorResult::ForgetPassword(id.clone(), Box::new(reply)));
+    });
     let d = done.clone();
     let original = profile.clone();
     save.connect_clicked(glib::clone!(

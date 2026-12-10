@@ -314,11 +314,11 @@ pub fn sanitize_relative_path(raw: &str) -> Option<String> {
 /// override characters (which can disguise `exe.txt` as `txt.exe`), and not a Windows
 /// device name (`CON`, `COM1.txt`, …), which opens a device instead of a file there.
 fn safe_component(p: &str) -> bool {
-    const BIDI: &[char] = &[
-        '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}',
-        '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
-    ];
-    if p.contains(':') || p.chars().any(|c| c.is_control() || BIDI.contains(&c)) {
+    use crate::text::BIDI_CONTROLS;
+    if p.contains(':')
+        || p.chars()
+            .any(|c| c.is_control() || BIDI_CONTROLS.contains(&c))
+    {
         return false;
     }
     let stem = p

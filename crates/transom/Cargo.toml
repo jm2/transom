@@ -17,6 +17,11 @@ transom-view-freerdp.workspace = true
 # tracing-subscriber: RUST_LOG-controlled logging to stderr.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi"] }
 
+[target.'cfg(unix)'.dependencies]
+# rustix: turn off core dumps at startup (setrlimit) without unsafe code; already in
+# the tree through transom-view.
+rustix = { version = "1.1", default-features = false, features = ["process", "std"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # libsecret: password storage on Linux (Secret Service; works in Flatpak via the portal).
 libsecret = "0.9"

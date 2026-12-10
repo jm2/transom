@@ -15,6 +15,7 @@ pub mod keys;
 pub mod monitors;
 pub mod profile;
 pub mod rdpfile;
+pub mod text;
 pub mod tiles;
 pub mod trust;
 pub mod video;

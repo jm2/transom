@@ -9,8 +9,9 @@ use gtk::{gdk, gio, glib};
 use transom_view::TransomView;
 use transom_view::core::config::SecurityMode;
 use transom_view::core::profile::Profile;
-use transom_view::core::rdpfile::RdpFile;
+use transom_view::core::rdpfile::{MAX_INPUT_BYTES, RdpFile};
 use transom_view::core::secrecy::SecretString;
+use transom_view::core::text::for_display;
 
 use crate::app::{AppState, app_shortcuts};
 use crate::dialogs::{self, EditorResult};
@@ -756,6 +757,8 @@ impl MainWindow {
         name: &str,
         password: Option<SecretString>,
     ) {
+        // The file's name is shown, and becomes the connection's name.
+        let name = for_display(name);
         match RdpFile::parse_bytes(bytes)
             .ok()
             .and_then(|f| Profile::from_rdp(&f))
@@ -828,7 +831,12 @@ impl MainWindow {
                         w.toast(&format!("Couldn't delete: {e}"));
                     }
                     w.state
-                        .secret_op(async move { crate::secrets::clear(&id).await });
+                        .secret_op(async move { crate::secrets::clear_logged(&id).await });
+                }
+                EditorResult::ForgetPassword(id, reply) => {
+                    w.state
+                        .secret_op(async move { reply(crate::secrets::clear(&id).await) });
+                    return;
                 }
             }
             w.state.refresh_all();
@@ -851,24 +859,29 @@ impl MainWindow {
             let (Some(w), Ok(file)) = (weak.upgrade(), res) else {
                 return;
             };
-            let name = file
-                .basename()
-                .map(|b| b.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            file.load_contents_async(gio::Cancellable::NONE, move |res| match res {
-                Ok((bytes, _)) => {
-                    match RdpFile::parse_bytes(&bytes)
-                        .ok()
-                        .and_then(|f| Profile::from_rdp(&f))
-                    {
-                        Some(mut p) => {
-                            p.name = name.trim_end_matches(".rdp").to_string();
-                            w.edit_profile(p, true);
+            let name = for_display(
+                &file
+                    .basename()
+                    .map(|b| b.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
+            glib::spawn_future_local(async move {
+                match read_rdp_file(&file).await {
+                    Ok(bytes) => {
+                        match RdpFile::parse_bytes(&bytes)
+                            .ok()
+                            .and_then(|f| Profile::from_rdp(&f))
+                        {
+                            Some(mut p) => {
+                                p.name = name.trim_end_matches(".rdp").to_string();
+                                w.edit_profile(p, true);
+                            }
+                            None => w.toast(&format!("{name} isn't a valid .rdp file")),
                         }
-                        None => w.toast(&format!("{name} isn't a valid .rdp file")),
                     }
+                    // GIO's message can name the file's full path.
+                    Err(e) => w.toast(&for_display(&format!("Couldn't read {name}: {e}"))),
                 }
-                Err(e) => w.toast(&format!("Couldn't read {name}: {e}")),
             });
         });
     }
@@ -900,5 +913,32 @@ impl MainWindow {
                 w.toast(&format!("Couldn't save screenshot: {e}"));
             }
         });
+    }
+}
+
+/// Read an `.rdp` file, at most [`MAX_INPUT_BYTES`] of it, without blocking the main
+/// loop: a FIFO, a device such as `/dev/zero` or a huge file mustn't hang the window
+/// or fill memory before the size is checked.
+pub async fn read_rdp_file(file: &gio::File) -> Result<Vec<u8>, String> {
+    let stream = file
+        .read_future(glib::Priority::DEFAULT)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = stream
+            .read_bytes_future(64 * 1024, glib::Priority::DEFAULT)
+            .await
+            .map_err(|e| e.to_string())?;
+        if chunk.is_empty() {
+            return Ok(bytes);
+        }
+        if bytes.len() + chunk.len() > MAX_INPUT_BYTES {
+            return Err(format!(
+                "it's larger than {} KiB, the most an .rdp file may be",
+                MAX_INPUT_BYTES / 1024
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
     }
 }

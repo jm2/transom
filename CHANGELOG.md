@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Windows: the `.rdp` file and `rdp://` link handlers the installer registers pass the
+  file or link after `--`, so a link with quotes in it can't add command-line options.
+  Before, such a link could add `--password-file`, and the first line of that file
+  would have been used as the password for the link's server (after the confirmation
+  dialog). Installing the next release with the file and link association selected
+  (the installer keeps your earlier choice) updates the handlers.
+- The dialog before connecting from a file or link no longer shows control, bidi and
+  invisible characters in the names it shows, which could make a file name, user name
+  or domain read as something else.
+- `.rdp` files are read without blocking the window and only up to the 1 MiB an `.rdp`
+  file may be, so opening a FIFO, a device or a huge file can't hang Transom or fill its
+  memory.
+- Connections require TLS 1.2 or later and OpenSSL security level 2, set explicitly
+  rather than left to FreeRDP's defaults.
+- Linux and macOS: Transom turns off core dumps, which would hold the session's
+  password. Set `TRANSOM_CORE_DUMPS=1` to keep them when debugging a crash.
+
+### Added
+
+- Forget Saved Password in the connection editor, so a saved password can be removed
+  without connecting.
+
 ## [0.1.3] — 2026-12-07
 
 A security release for the self-contained packages (Flatpak, AppImage, macOS, Windows).
