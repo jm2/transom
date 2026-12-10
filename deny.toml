@@ -48,6 +48,61 @@ deny = [
     { crate = "transom-macos", wrappers = ["transom"], reason = "GPL-3.0-or-later; only the transom app may depend on it" },
 ]
 
+# Code that runs on the build machine: build scripts and proc-macros run with the
+# builder's privileges (the release workflow's included), so each one is a reviewed
+# decision, not something a dependency update adds silently.
+#
+# allow-build-scripts: every crate whose build script may run. A crate that adds a build
+# script, or a new dependency with one, fails `cargo deny check` until it is listed
+# here: add ONE line, `"crate-name",` (in alphabetical order, no version, so updates
+# need no edit), after reading its build.rs. (The workspace's own crates aren't checked.)
+#
+# Proc-macro crates can't be listed here (cargo-deny allow-lists build scripts only); they
+# are listed in PROC_MACROS in scripts/build-time-crates.py, which scripts/verify.sh
+# runs: a new proc-macro is one line there.
+#
+# executables = "deny": a crate that executes at build time (build script or
+# proc-macro) must not ship native executables or archives (prebuilt binaries the build
+# could run or link instead of compiling from source).
+[bans.build]
+executables = "deny"
+include-archives = true
+allow-build-scripts = [
+    "bindgen",
+    "cairo-sys-rs",
+    "clang-sys",
+    "crc32fast",
+    "crossbeam-utils",
+    "field-offset",
+    "gdk-pixbuf-sys",
+    "gdk4-sys",
+    "gdk4-win32-sys",
+    "getrandom",
+    "gio-sys",
+    "glib-sys",
+    "gobject-sys",
+    "graphene-sys",
+    "gsk4-sys",
+    "gtk4-sys",
+    "libadwaita-sys",
+    "libc",
+    "libsecret-sys",
+    "memoffset",
+    "num-traits",
+    "objc2",
+    "pango-sys",
+    "prettyplease",
+    "proc-macro2",
+    "quote",
+    "rustix",
+    "serde",
+    "serde_core",
+    "system-deps",
+    "target-lexicon",
+    "thiserror",
+    "vswhom-sys",
+]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
