@@ -273,6 +273,10 @@ TXT
     done < <(cut -f1 "$work/owned" | LC_ALL=C sort -u)
 } > "$DOC/BUNDLED-PACKAGES.txt"
 info "recorded FreeRDP $freerdp_version (built from source) and $(cut -f1 "$work/owned" | sort -u | wc -l) Debian packages in BUNDLED-PACKAGES.txt"
+# Every library FreeRDP, WinPR and FFmpeg link must be one the daily Bundled libraries
+# check watches (or be listed there as deliberately not watched, with the reason).
+python3 -I scripts/bundled-versions.py --closure debian "$APPDIR" \
+    || fail "a library FreeRDP, WinPR or FFmpeg links isn't tracked: see scripts/bundled-versions.py"
 
 # ---- smoke test, image ----
 # Binding every symbol at startup catches a library that is too old for another.

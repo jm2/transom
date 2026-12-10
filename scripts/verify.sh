@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Run before every commit (PLAN.md §9): fmt, clippy -D warnings, tests, cargo-deny,
-# and that the generated Rust crate licence file matches Cargo.lock.
+# Run before every commit (PLAN.md §9): fmt, clippy -D warnings, tests, cargo-deny
+# (with deny.toml's allow-list of crates whose build scripts run), the allow-list of
+# proc-macro crates, and that the generated Rust crate licence file matches Cargo.lock.
 #
 #   scripts/verify.sh          # whole workspace (needs FreeRDP 3 + GTK 4 dev files)
 #   scripts/verify.sh --core   # only transom-view-core (no system deps; used on macOS/Windows CI)
@@ -32,6 +33,9 @@ else
     echo "warning: cargo-deny not installed (cargo install --locked cargo-deny); skipping" >&2
 fi
 
+step "proc-macro crates (scripts/build-time-crates.py)"
+python3 -I scripts/build-time-crates.py
+
 if command -v cargo-about >/dev/null 2>&1; then
     step "Rust crate licences (build-aux/packaging/RUST-CRATE-LICENSES.txt)"
     scripts/gen-licenses.sh --check
@@ -43,6 +47,7 @@ step "script tests"
 python3 -I scripts/test_release_check.py
 python3 -I scripts/test_unsafe_inventory.py
 python3 -I scripts/test_bundled_versions.py
+python3 -I scripts/test_workflow_pins.py
 
 step "unsafe sites justified (docs/unsafe-review.md)"
 summary=$(python3 -I scripts/unsafe-inventory.py | tail -1)

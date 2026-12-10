@@ -215,6 +215,7 @@ if (( APPIMAGE )); then
         check_cmd mksquashfs "squashfs-tools"
         check_cmd readelf "binutils"
         check_cmd glib-compile-schemas "libglib2.0-bin"
+        check_cmd python3 "python3"   # scripts/bundled-versions.py --closure
         # FreeRDP's build (build-aux/appimage/build-freerdp.sh).
         check_cmd cmake "cmake"
         check_cmd ninja "ninja-build"

@@ -225,17 +225,41 @@ Transom's privileges, next to your saved passwords and certificate trust.
 
 | Package | What contains an exploited engine |
 |---|---|
-| Flatpak | The sandbox: no home directory or host files (folders only through the file chooser), only Transom's own secrets (the Secret portal), device sockets only when you grant them |
+| Flatpak | The sandbox: no home directory or host files (folders only through the file chooser), only Transom's own secrets (the Secret portal), device sockets only when you grant them; but see [its limits](#what-the-flatpak-sandbox-doesnt-contain): in an X11 session your other windows, and always the microphone |
 | AppImage, .deb, .rpm, Arch, macOS, Windows | Nothing: it runs as you, with your keyring and files |
 
 This is how other Linux RDP clients (Remmina, GNOME Connections) work too. For servers
-you don't control or don't trust, use the Flatpak.
+you don't control or don't trust, use the Flatpak, in a Wayland session.
 
 **Planned, not yet implemented:** the engine moves into a separate helper process,
 sandboxed on Linux (landlock, seccomp, no session bus, device access passed in only
 when a connection uses it), then on macOS and Windows. An exploited engine would then
 hold one session, not your account. [#18](https://github.com/jm2/transom/issues/18)
 tracks the work.
+
+### What the Flatpak sandbox doesn't contain
+
+Three of the Flatpak's permissions reach past the sandbox, and an exploited engine has
+them too:
+
+- **`--socket=fallback-x11`.** In an X11 session (not Wayland), Transom is an X client
+  of your X server, and X11 doesn't separate its clients: an exploited engine could read
+  the keys you type into other windows, read their contents, and send them keys and
+  clicks (in a terminal, that is running commands as you). In a Wayland session this
+  permission isn't used, and Wayland keeps clients apart. Use a Wayland session for
+  servers you don't trust.
+- **`--socket=pulseaudio`.** The sound server is shared whole, not one stream: an
+  exploited engine could record from the microphone at any time, whatever the
+  connection's microphone setting (that setting is enforced inside Transom, which the
+  exploit controls), and play sound. Flatpak has no narrower audio permission yet.
+- **`--share=ipc`.** The host's System V and POSIX IPC (shared memory, semaphores,
+  message queues), which X11's shared-memory extension needs: an exploited engine could
+  open segments your other programs created without restricting them to their owner. It
+  matters only with the X11 fallback, and goes when that does.
+
+Dropping the X11 fallback would make the Flatpak Wayland-only, and dropping sound would
+lose remote audio and the microphone; both are kept, and documented here, until the
+engine runs in its own sandboxed process (above), which won't have them.
 
 ## Bundled libraries
 
@@ -249,7 +273,33 @@ tracks the work.
 Transom rebuilds and releases when one of these libraries publishes a security fix
 ([SECURITY.md](../SECURITY.md)); a daily workflow
 ([bundled-libraries.yml](../.github/workflows/bundled-libraries.yml), with
-`scripts/bundled-versions.py`) opens an issue when their versions move.
+`scripts/bundled-versions.py`) opens an issue when their versions move. Every library
+FreeRDP, WinPR and FFmpeg link is either watched or listed as deliberately not watched
+(encoders, which only encode), and building a package fails otherwise
+(`bundled-versions.py --closure`).
+
+The macOS and Windows packages bring Mozilla's CA certificates and OpenSSL's legacy
+provider (MD4 and RC4, for NTLM and RDP licensing). Homebrew's libraries name files in
+Homebrew's prefix (OpenSSL's configuration, which can load any library; its CA
+certificates and modules; GIO's modules), so the macOS launcher points them into the
+app, and CI checks the app with Homebrew moved aside (`scripts/check-macos-bundle.sh`).
+The bundled CA certificates are a default: an `SSL_CERT_FILE` in your environment
+replaces them, and an `SSL_CERT_DIR` adds its certificates to them (a directory
+prepared with `openssl rehash`, which OpenSSL needs to find them; on Windows,
+`OPENSSL_CONF` and `OPENSSL_MODULES` are honoured too).
+Two compiled-in paths remain that no setting redirects. FreeRDP and WinPR read
+system-wide settings from a configuration directory, without checking who owns the
+files: one there can change any FreeRDP default, accept every server certificate
+(`certificates.json`) or weaken NTLM (`ntlm.json`). On macOS the directory is inside
+Homebrew's FreeRDP keg (`/opt/homebrew/Cellar/freerdp/<version>/etc`, and WinPR's
+keyboard map beside it), which only an
+account that can write to Homebrew's prefix can create. On Windows it is
+`C:\ProgramData\FreeRDP`, and WinPR also reads a keyboard map from
+`\clang64\share\WinPR` on the current drive; Windows lets every account create
+folders in `C:\ProgramData` and `C:\`, so on a computer other people log in to, an
+administrator should create `C:\ProgramData\FreeRDP` and `C:\clang64` and let only
+administrators write to them. Making the packages do this, or building FreeRDP without
+these paths, is still to do.
 
 ## The engine's `unsafe` code
 

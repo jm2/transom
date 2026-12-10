@@ -6,9 +6,10 @@
 #
 # The bundle is relocatable: every non-system dylib is copied into
 # Contents/Frameworks and referenced as @executable_path/../Frameworks/…; a small
-# launcher (Contents/MacOS/Transom) points GTK at Contents/Resources and writes the
-# GDK-Pixbuf loader cache for wherever the app is, then execs transom-bin. Code
-# signing is ad hoc (no Developer ID or notarisation yet, as in the sibling apps).
+# launcher (Contents/MacOS/Transom) points GTK, OpenSSL and GIO at Contents/Resources
+# and writes the GDK-Pixbuf loader cache for wherever the app is, then execs
+# transom-bin. Code signing is ad hoc (no Developer ID or notarisation yet, as in the
+# sibling apps). scripts/check-macos-bundle.sh checks the result runs without Homebrew.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/lib/build.sh
@@ -109,6 +110,7 @@ if (( BUNDLE )); then
         check_cmd "$t" "Xcode's command line tools: xcode-select --install"
     done
     check_cmd realpath "macOS 13 or later, or brew install coreutils"
+    check_cmd python3 "Xcode's command line tools: xcode-select --install"
     [[ -x $BREW/bin/gdk-pixbuf-query-loaders ]] || problem "gdk-pixbuf-query-loaders: brew install gdk-pixbuf"
     [[ -f $BREW/share/icons/Adwaita/index.theme ]] || problem "the Adwaita icon theme: brew install adwaita-icon-theme"
     check_cmd glib-compile-schemas "brew install glib"
@@ -183,6 +185,36 @@ for d in "$C"/Resources/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.dylib; do
     [[ -f ${d%.dylib}.so ]] && rm -f "$d"
 done
 iconutil -c icns data/transom.iconset -o "$C/Resources/transom.icns"
+
+# ---- OpenSSL: configuration, CA certificates, provider modules ----
+# Homebrew's libcrypto reads its configuration (which can load any library), CA
+# certificates and provider modules from Homebrew's prefix (OPENSSLDIR, MODULESDIR):
+# on a Mac with Homebrew, whatever is there, which the bundle didn't ship; on one
+# without, nothing, so no CA certificates and no legacy provider. The launcher points
+# OpenSSL at these instead:
+#  - an empty configuration (WinPR loads the default and legacy providers itself);
+#  - Mozilla's CA certificates, as Homebrew's ca-certificates formula ships them (the
+#    same list on every Mac, updated with each release; not the keychain, whose trust
+#    settings OpenSSL can't read: an export would trust what the user distrusted);
+#  - the legacy provider (MD4 and RC4: WinPR's NTLM, and Homebrew's FreeRDP has no
+#    Kerberos, so every NLA login is NTLM; also RDP licensing), from the keg the
+#    bundled libcrypto comes from (WinPR's, checked after the dylib closure).
+mkdir -p "$C/Resources/etc/ssl" "$C/Resources/lib/ossl-modules"
+cat > "$C/Resources/etc/ssl/openssl.cnf" <<'CNF'
+# Transom's OpenSSL configuration: the launcher sets OPENSSL_CONF to this file, so that
+# OpenSSL reads no other. Empty on purpose: WinPR loads the default and legacy providers
+# itself, from the bundle (OPENSSL_MODULES).
+CNF
+ca_src=$BREW/opt/ca-certificates/share/ca-certificates/cacert.pem
+[[ -f $ca_src ]] || fail "missing $ca_src (brew install ca-certificates)"
+cp -L "$ca_src" "$C/Resources/etc/ssl/cert.pem"
+(( $(grep -c 'BEGIN CERTIFICATE' "$C/Resources/etc/ssl/cert.pem") >= 100 )) \
+    || fail "$ca_src holds fewer than 100 certificates"
+crypto_src=$(otool -L "$BREW/opt/freerdp/lib/libwinpr3.dylib" | awk '$1 ~ /\/libcrypto\.[0-9]+\.dylib$/ { print $1; exit }')
+[[ -n $crypto_src ]] || fail "WinPR ($BREW/opt/freerdp/lib/libwinpr3.dylib) doesn't link libcrypto"
+legacy_src=$(dirname "$crypto_src")/ossl-modules/legacy.dylib
+[[ -f $legacy_src ]] || fail "OpenSSL's legacy provider not found: $legacy_src"
+cp -L "$legacy_src" "$C/Resources/lib/ossl-modules/legacy.dylib"
 cp COPYING build-aux/packaging/THIRD-PARTY-NOTICES.txt build-aux/packaging/RUST-CRATE-LICENSES.txt \
     "$C/Resources/"
 
@@ -228,6 +260,10 @@ while IFS= read -r -d '' l; do
     # Loaders are dlopen()ed by path; give any that carry a Homebrew install name a local one.
     [[ -n $(otool -D "$l" | tail -n +2) ]] && install_name_tool -id "@loader_path/$(basename "$l")" "$l" 2>/dev/null
 done < <(find "$C/Resources/lib/gdk-pixbuf-2.0" \( -name '*.so' -o -name '*.dylib' \) -print0)
+l=$C/Resources/lib/ossl-modules/legacy.dylib   # loaded by path, like the loaders
+chmod u+w "$l"; queue+=("$l")
+printf '%s\t%s\n' "$legacy_src" Resources/lib/ossl-modules/legacy.dylib >> "$work/binaries"
+[[ -n $(otool -D "$l" | tail -n +2) ]] && install_name_tool -id "@loader_path/legacy.dylib" "$l" 2>/dev/null
 passes=0
 while (( ${#queue[@]} )); do
     next=()
@@ -238,6 +274,17 @@ while (( ${#queue[@]} )); do
     (( ++passes < 40 )) || fail "dylib closure didn't converge"
 done
 info "bundled $(ls "$C/Frameworks" | wc -l | tr -d ' ') dylibs"
+# The legacy provider must be the bundled libcrypto's own (one keg, one version).
+bundled_crypto=$(awk -F'\t' '$2 ~ /^Frameworks\/libcrypto\.[0-9]+\.dylib$/ { print $1 }' "$work/binaries")
+[[ -n $bundled_crypto && $(realpath "$bundled_crypto") == "$(realpath "$crypto_src")" ]] \
+    || fail "the bundled libcrypto ($bundled_crypto) isn't WinPR's ($crypto_src)"
+# Absolute LC_RPATHs (libjpeg's names its Cellar keg) would make dyld search Homebrew's
+# prefix for any @rpath reference: every reference is rewritten above, so drop them.
+while IFS= read -r -d '' f; do
+    while IFS= read -r p; do
+        install_name_tool -delete_rpath "$p" "$f" 2>/dev/null || fail "couldn't drop LC_RPATH $p from $f"
+    done < <(otool -l "$f" | awk '/cmd LC_RPATH/ { r = 1 } r && $1 == "path" { if ($2 !~ /^@/) print $2; r = 0 }')
+done < <(find "$C/MacOS" "$C/Frameworks" "$C/Resources/lib" -type f \( -name '*.dylib' -o -name '*.so' -o -perm -u+x \) -print0)
 
 # ---- bundled Homebrew packages ----
 # Record the formula and exact version (the Cellar keg) behind every bundled file, so
@@ -318,8 +365,12 @@ info "recording bundled Homebrew packages"
 CELLAR=$(realpath "$(brew --cellar)")
 write_bundled_packages "$CELLAR" "$C/Resources" "Transom $VERSION for macOS: bundled Homebrew packages" \
     "$BREW/share/icons/Adwaita" "$BREW/share/icons/hicolor" "$BREW/lib/gdk-pixbuf-2.0" \
-    "$BREW"/share/glib-2.0/schemas/*.xml
+    "$BREW"/share/glib-2.0/schemas/*.xml "$ca_src"
 info "recorded $(grep -c '^  Bundled:' "$C/Resources/BUNDLED-PACKAGES.txt") Homebrew formulae in BUNDLED-PACKAGES.txt"
+# Every library FreeRDP, WinPR and FFmpeg link must be one the daily Bundled libraries
+# check watches (or be listed there as deliberately not watched, with the reason).
+python3 -I scripts/bundled-versions.py --closure homebrew "$C" \
+    || fail "a library FreeRDP, WinPR or FFmpeg links isn't tracked: see scripts/bundled-versions.py"
 
 # ---- launcher, Info.plist ----
 cat > "$C/MacOS/Transom" <<'SH'
@@ -336,6 +387,18 @@ cache_dir="${HOME}/Library/Caches/io.github.jm2.Transom"
 mkdir -p "$cache_dir"
 export GDK_PIXBUF_MODULE_FILE="$cache_dir/loaders.cache"
 export GDK_PIXBUF_MODULEDIR="$R/lib/gdk-pixbuf-2.0/2.10.0/loaders"
+# OpenSSL and GIO: the bundle's files, never what Homebrew's prefix (compiled into the
+# libraries) holds. OpenSSL's configuration (which can load any library) and provider
+# modules (the legacy provider: MD4 and RC4, for NTLM); GIO modules (none bundled);
+# no D-Bus system bus in Homebrew's prefix. CA certificates: Mozilla's, bundled, unless
+# SSL_CERT_FILE is set (launchctl setenv) to replace them; an SSL_CERT_DIR set there
+# adds its certificates to the bundled ones.
+export OPENSSL_CONF="$R/etc/ssl/openssl.cnf"
+export OPENSSL_MODULES="$R/lib/ossl-modules"
+export SSL_CERT_FILE="${SSL_CERT_FILE:-$R/etc/ssl/cert.pem}"
+export SSL_CERT_DIR="${SSL_CERT_DIR:-$R/etc/ssl/certs}"
+export GIO_MODULE_DIR="$R/lib/gio/modules"
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=/var/run/dbus/system_bus_socket"
 # GLib prints debug messages on stdout: keep them out of the cache.
 G_MESSAGES_DEBUG= "$C/MacOS/gdk-pixbuf-query-loaders" > "$GDK_PIXBUF_MODULE_FILE.tmp" 2>/dev/null \
     && mv "$GDK_PIXBUF_MODULE_FILE.tmp" "$GDK_PIXBUF_MODULE_FILE"
@@ -393,6 +456,9 @@ while IFS= read -r -d '' f; do machos+=("$f"); done \
     < <(find "$C/Frameworks" "$C/Resources/lib" -type f \( -name '*.dylib' -o -name '*.so' \) -print0)
 if otool -L "${machos[@]}" | grep -E "^\s+($BREW|/usr/local|/opt/homebrew|@rpath/)"; then
     fail "the bundle still references Homebrew libraries"
+fi
+if otool -l "${machos[@]}" | awk '/cmd LC_RPATH/ { r = 1 } r && $1 == "path" { r = 0; if ($2 !~ /^@/) { print; bad = 1 } } END { exit !bad }'; then
+    fail "the bundle still has an absolute LC_RPATH"
 fi
 info "wrote $APP (minimum macOS ${minos:-12.0})"
 

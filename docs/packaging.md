@@ -7,18 +7,45 @@
 | Fedora 44+ | RPM | `build-aux/rpm/transom.spec` (offline, `scripts/dist.sh` tarballs); Packit → COPR (`.packit.yaml`) | Requires FreeRDP ≥ 3.33.1 (`freerdp-libs >= 2:3.33.1`: Fedora's FreeRDP has epoch 2). Release workflow also builds an RPM with `cargo generate-rpm` (`scripts/build-linux.sh --rpm`) |
 | Debian 13 with trixie-backports | .deb | `cargo deb -p transom` (`scripts/build-linux.sh --deb`), against trixie-backports' FreeRDP | Requires FreeRDP ≥ 3.33.1 (`libfreerdp3-3`, `libfreerdp-client3-3`, `libwinpr3-3`): Debian 13's own 3.15 has known security problems, and every Ubuntu release so far is too old (25.10: 3.16, 26.04: 3.32.2) |
 | Arch Linux | pkg.tar.zst | `build-aux/arch/PKGBUILD` (committed HEAD, `scripts/build-linux.sh --arch-pkg`); `build-aux/arch/PKGBUILD.aur` (AUR, release tarball) | Requires `freerdp>=2:3.33.1` (Arch's FreeRDP has epoch 2) |
-| macOS 13+ (Apple silicon) | .app / .dmg | `scripts/build-macos.sh --dmg` (Homebrew) | Ad-hoc signed; not notarised yet |
-| Windows 10/11 x64, arm64 | portable .zip, Inno Setup installer | `scripts/build-windows.ps1 [-InnoSetup]` (MSYS2 CLANG64/CLANGARM64) | The installer registers `.rdp` and `rdp://` (optional task, off by default) |
+| macOS 13+ (Apple silicon) | .app / .dmg | `scripts/build-macos.sh --dmg` (Homebrew) | Ad-hoc signed; not notarised yet. Brings Mozilla's CA certificates, an empty OpenSSL configuration and OpenSSL's legacy provider; the launcher points OpenSSL and GIO at them, not at Homebrew's prefix (`scripts/check-macos-bundle.sh --hide-homebrew` checks, in CI) |
+| Windows 10/11 x64, arm64 | portable .zip, Inno Setup installer | `scripts/build-windows.ps1 [-InnoSetup]` (MSYS2 CLANG64/CLANGARM64) | Unsigned. The installer registers `.rdp` and `rdp://` (optional task, off by default). Brings Mozilla's CA certificates (`etc\ssl\cert.pem`) and OpenSSL's legacy provider (`lib\ossl-modules\`), where MSYS2's relocatable OpenSSL looks |
 
 The three `scripts/build-*` helpers take the same modes as Tributary's and Balun's
 (`--help` / `-Help` lists them) and check every build dependency before building, naming
-the packages to install for anything missing. `.github/workflows/release.yml` builds all
-of these. Run with no tag, it packages the
-selected branch as a dry run. Run with a release tag, it builds every package from the
-tagged source, writes `SHA256SUMS.txt` over the exact asset list, attests build provenance
-(`gh attestation verify <file> --repo jm2/transom --signer-workflow
-jm2/transom/.github/workflows/release.yml`), and creates a **draft** release with the
-assets and the tag's changelog section.
+the packages to install for anything missing; the AppImage, macOS and Windows bundlers
+also fail if FreeRDP, WinPR or FFmpeg links a library `scripts/bundled-versions.py`
+neither watches nor lists as deliberately unwatched (`--closure`).
+`.github/workflows/release.yml` builds all of these. Run with no tag, it packages the
+selected branch as a dry run. Run on a release tag (the tag as the workflow's ref, and
+as its `tag` input), it checks that the tag is annotated and its commit is on `main`,
+builds every package from that commit, writes `SHA256SUMS.txt` over the exact asset
+list, attests build provenance, verifies each asset's attestation names the tag and its
+commit, and creates a **draft** release from exactly those assets, checked against
+`SHA256SUMS.txt`, with the tag's changelog section. Run again on the tag, it replaces
+the draft's assets; it refuses a published release, and a draft holding any other
+file (delete that file from the draft first). Anyone can check an asset's provenance:
+
+```sh
+# The tag's commit; stop if it can't be looked up (an empty digest isn't checked).
+commit="$(gh api repos/jm2/transom/commits/vX.Y.Z --jq .sha)" && [ -n "$commit" ] &&
+gh attestation verify <file> --repo jm2/transom \
+    --signer-workflow jm2/transom/.github/workflows/release.yml \
+    --source-ref refs/tags/vX.Y.Z --source-digest "$commit" \
+    --deny-self-hosted-runners
+```
+
+(v0.1.3 and earlier ran on `main`, and their provenance records `main`'s commit at the
+time, not the tag's: for those, `--source-ref refs/heads/main` without
+`--source-digest`.)
+
+The release's and CI's build containers are pinned by digest, each with the tag it was
+taken from and the date; the daily Bundled libraries workflow opens an issue when a
+pinned tag moves (`scripts/container-pins.py --check`; `--update` re-pins). The
+Flatpak's (and the AppImage's) FreeRDP and pcsc-lite tarballs are pinned by SHA-256:
+take a new pin from `scripts/verify-upstream.sh URL`, which first checks the tarball's
+OpenPGP signature against the project's key, committed in `build-aux/upstream-keys/`
+with its fingerprint pinned in the script; CI runs it over the current pins whenever
+one of them, a key or the script changes (`upstream-signatures.yml`).
 
 ### Cutting a release
 
@@ -34,7 +61,8 @@ assets and the tag's changelog section.
    against them. Merge it.
 2. Tag the merge commit on `main` with an annotated tag and push it:
    `git tag -a vX.Y.Z -m "Transom vX.Y.Z" && git push origin vX.Y.Z`.
-3. Run the workflow: `gh workflow run release.yml -f tag=vX.Y.Z`.
+3. Run the workflow on the tag: `gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
+   (Run from a branch with a tag, it stops: the provenance would name the branch.)
 4. Check the draft release (assets, notes), then publish it. Publishing starts Packit's
    COPR builds (`.packit.yaml`); release tags can't be moved or deleted afterwards.
 
