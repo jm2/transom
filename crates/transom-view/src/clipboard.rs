@@ -44,6 +44,9 @@ const MAX_FILE_CHUNK: u32 = 8 * 1024 * 1024;
 const FILE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the remote has to deliver the clipboard content it announced.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Whether files are copied and pasted. Android refuses file names on its clipboard (the
+/// app that puts them there is stopped with a `FileUriExposedException`).
+const FILES: bool = !cfg!(target_os = "android");
 /// How long a read of the local clipboard (or the walk of the files on it) may take
 /// before the remote's request is answered with a failure.
 const LOCAL_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -342,7 +345,10 @@ impl ClipboardBridge {
         if f.contain_mime_type("text/html") {
             out.push(ClipFormat::Html);
         }
-        if f.contains_type(gdk::FileList::static_type()) || f.contain_mime_type("text/uri-list") {
+        if FILES
+            && (f.contains_type(gdk::FileList::static_type())
+                || f.contain_mime_type("text/uri-list"))
+        {
             out.push(ClipFormat::Files);
         }
         // Only images [`read_local_image`] reads: GDK lists a texture for any image
@@ -602,7 +608,7 @@ impl ClipboardBridge {
         let mut want: VecDeque<ClipFormat> =
             [ClipFormat::Files, ClipFormat::Text, ClipFormat::Html]
                 .into_iter()
-                .filter(|f| formats.contains(f))
+                .filter(|f| formats.contains(f) && (FILES || *f != ClipFormat::Files))
                 .collect();
         if formats.contains(&ClipFormat::Png) {
             want.push_back(ClipFormat::Png);

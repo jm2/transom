@@ -20,10 +20,11 @@ use transom_view_core::geometry::{
     self, DesktopRequest, FitMode, LayoutTracker, LogicalSize, Point, ScaleMode, Size, Viewport,
     WheelAccumulator,
 };
-use transom_view_core::keymap::{self, Scancode};
+use transom_view_core::keymap::{self, ENTER, Scancode};
 use transom_view_core::keys::{HeldKeys, KeyOut, ModifierEvents};
 use transom_view_core::monitors::RemoteMonitor;
 use transom_view_core::secrecy::SecretString;
+use transom_view_core::touch::{Phase, Touch, TouchOut};
 
 use crate::clipboard::PlatformClipboard;
 use crate::tiles::TileCache;
@@ -32,12 +33,22 @@ use crate::tiles::TileCache;
 const LAYOUT_DEBOUNCE: Duration = Duration::from_millis(150);
 /// Logical size used for the initial request if the widget isn't allocated yet.
 const FALLBACK_LOGICAL: LogicalSize = LogicalSize::new(1024.0, 768.0);
-/// RDP wheel units per surface pixel of smooth (touchpad) scrolling.
-const WHEEL_UNITS_PER_PIXEL: f64 = 120.0 / 12.0;
+/// RDP wheel units per surface pixel of smooth (touchpad) scrolling. Android has already
+/// scaled the fingers' movement to the content's.
+const WHEEL_UNITS_PER_PIXEL: f64 = if cfg!(target_os = "android") {
+    WHEEL_UNITS_PER_CONTENT_PIXEL
+} else {
+    120.0 / 12.0
+};
+/// The same for content that follows the fingers: a wheel notch is three lines of text.
+const WHEEL_UNITS_PER_CONTENT_PIXEL: f64 = 120.0 / 60.0;
+/// How long a finger has to stay put on a touchscreen for a right click.
+const LONG_PRESS: Duration = Duration::from_millis(500);
 
 type AuthHandler = Box<dyn Fn(&TransomView, AuthRequest)>;
 type CertHandler = Box<dyn Fn(&TransomView, CertPrompt)>;
 type KeyboardProbe = Rc<dyn Fn() -> PlatformKeyboard>;
+type ScanCodeProbe = Rc<dyn Fn(u32, u32) -> Option<u32>>;
 
 /// What the platform knows about the physical keyboard that GDK doesn't say: set with
 /// [`TransomView::set_platform_keyboard`].
@@ -52,6 +63,9 @@ pub struct PlatformKeyboard {
 enum PhysicalKey {
     /// These keys: one, except on Windows (see [`transom_view_core::winkeys::Taken`]).
     Keys(Vec<Scancode>),
+    /// A key of an on-screen keyboard, which has no position (Android).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Virtual(Option<Scancode>),
     /// No scancode: send the character, if any.
     Unknown,
 }
@@ -93,6 +107,24 @@ mod imp {
         /// See [`super::TransomView::set_platform_keyboard`]; a follower uses its
         /// leader's.
         pub(super) keyboard_probe: RefCell<Option<KeyboardProbe>>,
+        /// See [`super::TransomView::set_platform_scan_code`]; likewise.
+        pub(super) scan_code_probe: RefCell<Option<ScanCodeProbe>>,
+        touch: RefCell<Touch>,
+        long_press: RefCell<Option<glib::SourceId>>,
+        /// The on-screen keyboard's connection, from `show_keyboard` until focus leaves.
+        pub(super) osk: RefCell<Option<gtk::IMMulticontext>>,
+        /// Set while it covers part of the view.
+        covered: Cell<Option<Covered>>,
+        allocated: Cell<(i32, i32)>,
+    }
+
+    /// An on-screen keyboard takes away the lower part of the window. The remote desktop
+    /// keeps its size, or windows there would move each time; the picture moves up instead.
+    #[derive(Clone, Copy)]
+    struct Covered {
+        /// The view's height without the keyboard, and how far up the picture is.
+        full: i32,
+        up: f64,
     }
 
     #[derive(Default)]
@@ -216,6 +248,9 @@ mod imp {
                 id.remove();
             }
             inner.handle = None;
+            drop(inner);
+            self.stop_long_press();
+            self.hide_keyboard();
         }
     }
 
@@ -226,6 +261,7 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
+            self.keyboard_moved(width, height);
             self.schedule_layout();
         }
 
@@ -240,6 +276,12 @@ mod imp {
                 });
                 self.inner.borrow_mut().scale_watch = Some((surface, id));
             }
+        }
+
+        fn unmap(&self) {
+            // GTK won't tell this view the end of the fingers on it.
+            self.end_touch();
+            self.parent_unmap();
         }
 
         fn unrealize(&self) {
@@ -372,7 +414,10 @@ mod imp {
             let obj = self.obj();
             if obj.width() > 0 && obj.height() > 0 {
                 let snap = self.origin_snap(self.scale());
-                LogicalSize::new(obj.width() as f64 - snap.0, obj.height() as f64 - snap.1)
+                LogicalSize::new(
+                    obj.width() as f64 - snap.0,
+                    self.picture_height() as f64 - snap.1,
+                )
             } else {
                 FALLBACK_LOGICAL
             }
@@ -412,16 +457,58 @@ mod imp {
                 ((obj.width() as f64 - snap.0) * scale + 1e-3)
                     .floor()
                     .max(0.0) as u32,
-                ((obj.height() as f64 - snap.1) * scale + 1e-3)
+                ((self.picture_height() as f64 - snap.1) * scale + 1e-3)
                     .floor()
                     .max(0.0) as u32,
             );
+            let mut viewport = geometry::viewport(desktop, dev, fit, (0.0, 0.0));
+            if let Some(covered) = self.covered.get() {
+                viewport.offset_y -= (covered.up * scale).round();
+            }
             Geometry {
                 scale,
                 snap,
-                viewport: geometry::viewport(desktop, dev, fit, (0.0, 0.0)),
+                viewport,
                 desktop,
             }
+        }
+
+        /// The view's height, with any part an on-screen keyboard covers.
+        fn picture_height(&self) -> i32 {
+            let height = self.obj().height();
+            self.covered.get().map_or(height, |c| c.full.max(height))
+        }
+
+        /// The view has a new size: is that the on-screen keyboard coming or going?
+        fn keyboard_moved(&self, width: i32, height: i32) {
+            let (old_width, old_height) = self.allocated.replace((width, height));
+            let covered = self.covered.get();
+            let full = covered.map_or(old_height, |c| c.full);
+            if self.osk.borrow().is_none() || width != old_width || height >= full {
+                self.covered.set(None);
+                if covered.is_some() && width == old_width {
+                    // The user put it away. Not from inside an allocation.
+                    let weak = self.obj().downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(obj) = weak.upgrade()
+                            && obj.imp().covered.get().is_none()
+                        {
+                            obj.imp().hide_keyboard();
+                        }
+                    });
+                }
+                return;
+            }
+            let up = covered.map(|c| c.up).or_else(|| {
+                // Not covered yet, so this has the picture where the user saw it.
+                self.covered.set(Some(Covered { full, up: 0.0 }));
+                let g = self.current_geometry()?;
+                let y = self.inner.borrow().pointer.y as f64 * g.viewport.ratio;
+                let at = (g.viewport.offset_y + y) / g.scale;
+                Some(geometry::uncover(full as f64, height as f64, at))
+            });
+            let up = up.unwrap_or(0.0);
+            self.covered.set(Some(Covered { full, up }));
         }
 
         /// The view that owns the session: the leader for a follower, else self.
@@ -756,6 +843,8 @@ mod imp {
             self.clipboard.stop();
             self.pending_cert.borrow_mut().take();
             self.pending_auth.borrow_mut().take();
+            self.stop_long_press();
+            self.touch.take();
             let mut inner = self.inner.borrow_mut();
             if let Some(id) = inner.layout_timer.take() {
                 id.remove();
@@ -877,6 +966,7 @@ mod imp {
             focus.connect_leave(move |_| {
                 if let Some(obj) = weak.upgrade() {
                     obj.imp().release_all();
+                    obj.imp().hide_keyboard();
                 }
             });
             obj.add_controller(focus);
@@ -919,6 +1009,10 @@ mod imp {
             let down = match ev.event_type() {
                 gdk::EventType::ButtonPress => true,
                 gdk::EventType::ButtonRelease => false,
+                gdk::EventType::TouchBegin => return self.on_touch(ev, Phase::Down),
+                gdk::EventType::TouchUpdate => return self.on_touch(ev, Phase::Move),
+                gdk::EventType::TouchEnd => return self.on_touch(ev, Phase::Up),
+                gdk::EventType::TouchCancel => return self.on_touch(ev, Phase::Cancel),
                 _ => return glib::Propagation::Proceed,
             };
             let Some(bev) = ev.downcast_ref::<gdk::ButtonEvent>() else {
@@ -961,6 +1055,68 @@ mod imp {
             glib::Propagation::Stop
         }
 
+        /// A finger on a touchscreen.
+        fn on_touch(&self, ev: &gdk::Event, phase: Phase) -> glib::Propagation {
+            if phase == Phase::Down {
+                self.obj().grab_focus();
+            }
+            let finger = ev.event_sequence().as_ptr() as usize;
+            let Some(at) = self.event_position(ev).filter(|_| self.connected()) else {
+                return glib::Propagation::Proceed;
+            };
+            let out = self.touch.borrow_mut().event(finger, phase, at, ev.time());
+            if phase == Phase::Down && self.touch.borrow().pressing() {
+                let weak = self.obj().downgrade();
+                let id = glib::timeout_add_local_once(LONG_PRESS, move || {
+                    if let Some(obj) = weak.upgrade() {
+                        let imp = obj.imp();
+                        imp.long_press.take();
+                        let out = imp.touch.borrow_mut().long_press();
+                        imp.send_touch(out);
+                    }
+                });
+                self.long_press.replace(Some(id));
+            } else if !self.touch.borrow().pressing() {
+                self.stop_long_press();
+            }
+            self.send_touch(out);
+            glib::Propagation::Stop
+        }
+
+        /// Forget the fingers down, and let go of what they hold.
+        fn end_touch(&self) {
+            self.stop_long_press();
+            let out = self.touch.borrow_mut().reset();
+            self.send_touch(out);
+        }
+
+        fn stop_long_press(&self) {
+            if let Some(id) = self.long_press.take() {
+                id.remove();
+            }
+        }
+
+        fn send_touch(&self, out: Vec<TouchOut>) {
+            for o in out {
+                match o {
+                    TouchOut::Move((x, y)) => self.on_motion(x, y),
+                    TouchOut::Button { button, down, at } => {
+                        self.on_motion(at.0, at.1);
+                        let Point { x, y } = self.inner.borrow().pointer;
+                        self.send(EngineCommand::Input(InputEvent::MouseButton {
+                            button,
+                            down,
+                            x,
+                            y,
+                        }));
+                    }
+                    TouchOut::Scroll { dx, dy } => {
+                        self.scroll(WHEEL_UNITS_PER_CONTENT_PIXEL, -dx, -dy)
+                    }
+                }
+            }
+        }
+
         fn on_scroll(&self, unit: gdk::ScrollUnit, dx: f64, dy: f64) -> glib::Propagation {
             if !self.connected() {
                 return glib::Propagation::Proceed;
@@ -969,6 +1125,12 @@ mod imp {
                 gdk::ScrollUnit::Surface => WHEEL_UNITS_PER_PIXEL,
                 _ => geometry::WHEEL_NOTCH as f64,
             };
+            self.scroll(k, dx, dy);
+            glib::Propagation::Stop
+        }
+
+        /// Turn the remote's wheels, `k` units for each step of `dx` and `dy`.
+        fn scroll(&self, k: f64, dx: f64, dy: f64) {
             let (v, hz, p) = {
                 let mut inner = self.inner.borrow_mut();
                 // GTK: +dy = down; RDP: + = away from the user. Horizontal: both + = right.
@@ -990,7 +1152,6 @@ mod imp {
                     y: p.y,
                 }));
             }
-            glib::Propagation::Stop
         }
 
         fn on_key(
@@ -1019,32 +1180,93 @@ mod imp {
                             })
                             .collect()
                     };
-                    for o in out {
-                        self.send(EngineCommand::Input(match o {
-                            KeyOut::Key { scancode, down } => InputEvent::Key {
-                                scancode: scancode.code,
-                                extended: scancode.extended,
-                                down,
-                            },
-                            KeyOut::Pause => InputEvent::Pause,
-                        }));
-                    }
+                    self.send_keys(out);
                 }
-                PhysicalKey::Unknown => {
+                PhysicalKey::Virtual(Some(sc)) => {
+                    let out = self.inner.borrow_mut().held_keys.virtual_key(sc, down);
+                    self.send_keys(out);
+                }
+                PhysicalKey::Virtual(None) | PhysicalKey::Unknown => {
                     if down && let Some(ch) = keyval.to_unicode() {
-                        let mut buf = [0u16; 2];
-                        for &unit in ch.encode_utf16(&mut buf).iter() {
-                            for d in [true, false] {
-                                self.send(EngineCommand::Input(InputEvent::Unicode {
-                                    code_unit: unit,
-                                    down: d,
-                                }));
-                            }
-                        }
+                        self.send_char(ch);
                     }
                 }
             }
             glib::Propagation::Stop
+        }
+
+        fn send_keys(&self, keys: Vec<KeyOut>) {
+            for k in keys {
+                self.send(EngineCommand::Input(match k {
+                    KeyOut::Key { scancode, down } => InputEvent::Key {
+                        scancode: scancode.code,
+                        extended: scancode.extended,
+                        down,
+                    },
+                    KeyOut::Pause => InputEvent::Pause,
+                }));
+            }
+        }
+
+        fn send_char(&self, ch: char) {
+            let mut buf = [0u16; 2];
+            for &unit in ch.encode_utf16(&mut buf).iter() {
+                for down in [true, false] {
+                    self.send(EngineCommand::Input(InputEvent::Unicode {
+                        code_unit: unit,
+                        down,
+                    }));
+                }
+            }
+        }
+
+        /// Text from the on-screen keyboard. With Ctrl, Alt or Windows held it's a
+        /// shortcut, which needs keys: those of a US keyboard.
+        fn type_text(&self, text: &str) {
+            if !self.connected() {
+                return;
+            }
+            for ch in text.chars() {
+                let shortcut = self.inner.borrow().held_keys.shortcut_held();
+                let key = match ch {
+                    '\n' => Some(ENTER),
+                    _ if shortcut => keymap::us_ascii(ch).map(|(key, _shift)| key),
+                    _ => None,
+                };
+                match key {
+                    Some(key) => {
+                        let out = self.inner.borrow_mut().held_keys.virtual_key(key, true);
+                        self.send_keys(out);
+                    }
+                    None => self.send_char(ch),
+                }
+            }
+        }
+
+        pub(super) fn show_keyboard(&self) {
+            let obj = self.obj();
+            obj.grab_focus();
+            let im = self.osk.borrow_mut().take().unwrap_or_else(|| {
+                let im = gtk::IMMulticontext::new();
+                let weak = obj.downgrade();
+                im.connect_commit(move |_, text| {
+                    if let Some(obj) = weak.upgrade() {
+                        obj.imp().type_text(text);
+                    }
+                });
+                im.set_client_widget(Some(&*obj));
+                im.focus_in();
+                im
+            });
+            im.activate_osk(None::<&gdk::Event>);
+            self.osk.replace(Some(im));
+        }
+
+        fn hide_keyboard(&self) {
+            if let Some(im) = self.osk.take() {
+                im.focus_out();
+                im.set_client_widget(None::<&gtk::Widget>);
+            }
         }
 
         /// The physical key behind a GDK key event.
@@ -1066,7 +1288,15 @@ mod imp {
                 };
                 keymap::from_macos(keycode, iso)
             };
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "android")]
+            let sc = {
+                let probe = self.source().imp().scan_code_probe.borrow().clone();
+                match probe.and_then(|p| p(keycode, time)) {
+                    Some(code) => keymap::from_evdev(code),
+                    None => return PhysicalKey::Virtual(keymap::from_android(keycode)),
+                }
+            };
+            #[cfg(not(any(target_os = "macos", target_os = "android")))]
             let sc = keymap::from_hardware_keycode(keycode);
             sc.map_or(PhysicalKey::Unknown, |sc| PhysicalKey::Keys(vec![sc]))
         }
@@ -1097,6 +1327,7 @@ mod imp {
         /// Release everything we think is held, so nothing sticks on the remote
         /// side when focus leaves.
         pub(super) fn release_all(&self) {
+            self.end_touch();
             let (keys, buttons, p) = {
                 let mut inner = self.inner.borrow_mut();
                 (
@@ -1369,6 +1600,20 @@ impl TransomView {
     /// session; followers use it too. Without it, keyboards are taken to be ANSI.
     pub fn set_platform_keyboard(&self, f: impl Fn() -> PlatformKeyboard + 'static) {
         self.imp().keyboard_probe.replace(Some(Rc::new(f)));
+    }
+
+    /// Tell the view how to find the position of a key on Android, where GDK reports a key
+    /// code that depends on the keyboard's layout. `f` gets a key event's code and time
+    /// and gives the scan code (`KEY_*` in Linux's `input-event-codes.h`), or `None` for
+    /// a key of an on-screen keyboard. Set it on the view that owns the session.
+    pub fn set_platform_scan_code(&self, f: impl Fn(u32, u32) -> Option<u32> + 'static) {
+        self.imp().scan_code_probe.replace(Some(Rc::new(f)));
+    }
+
+    /// Show the system's on-screen keyboard, whose text goes to the remote computer. It
+    /// hides when keyboard focus leaves the view.
+    pub fn show_keyboard(&self) {
+        self.imp().show_keyboard();
     }
 
     /// Send the Super/Command keys to the remote as Ctrl, so a Mac user's ⌘C and
