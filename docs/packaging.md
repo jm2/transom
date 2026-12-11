@@ -101,7 +101,7 @@ prerelease has the same one as its release, and minor and patch numbers stop at 
 ### Updating the Android libraries
 
 `build-aux/android/subprojects/` has one Meson wrap for each library. Most come from
-Meson's WrapDB: update those with `meson wrap update NAME` in that directory (freetype2,
+Meson's WrapDB: update those with `meson wrap update NAME` in `build-aux/android` (freetype2,
 fribidi, gdk-pixbuf, libpng, libtiff, libxml2, pcre2, pixman, proxy-libintl). WrapDB is
 behind for the rest, so edit their wraps by hand: GNOME's releases (GLib, GTK,
 libadwaita, Pango) with the SHA-256 that download.gnome.org lists, cairo, HarfBuzz and

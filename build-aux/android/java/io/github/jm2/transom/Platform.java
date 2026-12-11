@@ -190,13 +190,25 @@ final class Platform implements Application.ActivityLifecycleCallbacks {
     // ---- activities --------------------------------------------------------------
 
     private static final Set<String> asked = new HashSet<>();
+    /** Permissions to ask for once the user has answered about the last one. */
+    private static final List<String> toAsk = new ArrayList<>();
+    /** Android is asking the user about a permission, and drops other requests meanwhile. */
+    private static boolean asking;
 
     /** Asks for a permission Transom doesn't have, once each time it runs. */
     private static void ask(String permission) {
         if (current != null
                 && current.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED
                 && asked.add(permission)) {
-            current.requestPermissions(new String[] {permission}, 0);
+            toAsk.add(permission);
+            askNext();
+        }
+    }
+
+    private static void askNext() {
+        if (!asking && current != null && !toAsk.isEmpty()) {
+            asking = true;
+            current.requestPermissions(new String[] {toAsk.remove(0)}, 0);
         }
     }
 
@@ -237,6 +249,12 @@ final class Platform implements Application.ActivityLifecycleCallbacks {
         current = activity;
         waiting.forEach(Runnable::run);
         waiting.clear();
+        // Android's question covers the window, which is back once it has been answered.
+        if (asking) {
+            asking = false;
+            SessionService.refresh();
+        }
+        askNext();
     }
 
     @Override

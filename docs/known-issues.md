@@ -60,12 +60,23 @@ be reported upstream and re-checked.
   microphone only through a foreground service of the microphone type, and Transom's is
   of the special-use type, so the remote computer gets silence until the window is back.
 
+## Android: Import Connection waits for a file its app must download
+
+- Found 2026-12-11 in review, not tried yet: GTK 4.24's files on Android crash when
+  read away from the main thread, so Import Connection reads the file there, and the
+  window doesn't respond until the app it belongs to (a cloud drive, say) has
+  downloaded it. Opening the file from that app ("Open with Transom") reads it in the
+  background.
+
 ## Android: Google's developer verification
 
-- From 2026-09-30 in Brazil, Indonesia, Singapore and Thailand, and in 2027 everywhere,
-  certified Android devices install apps only from developers Google has verified,
-  except with `adb` or a one-time "advanced flow" (a restart and a 24-hour wait).
-  Transom's package name and key aren't registered
+- Since 2026-09-30, certified Android devices in Brazil, Indonesia, Singapore and
+  Thailand install apps from some app stores (Google Play, Galaxy Store, and those of
+  Honor, OPPO, Transsion, vivo and Xiaomi) only from developers Google has verified.
+  That doesn't cover Transom's APKs from this project's releases yet. Google plans to
+  check every app on certified devices everywhere in 2027; then an unverified app
+  installs only with `adb` or a one-time "advanced flow" (a restart and a 24-hour
+  wait). Transom's package name and key aren't registered
   (https://developer.android.com/developer-verification).
 
 ## gnome-remote-desktop: Unicode keyboard input limited to the session keymap

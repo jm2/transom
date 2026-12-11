@@ -22,7 +22,14 @@ import java.util.Arrays;
 public final class OpenActivity extends Activity {
     /** The most Transom reads of an .rdp file; one byte more tells it the file is larger. */
     private static final int MAX_SIZE = 1024 * 1024;
-    /** Files still being read. */
+    /**
+     * The most files read at once. Another app could send endless files that never
+     * finish, each holding a thread and a buffer.
+     */
+    private static final int MAX_READING = 4;
+    /** Files being read, in every OpenActivity (all on the main thread). */
+    private static int readingAll;
+    /** Files this one is still reading. */
     private int reading;
 
     @Override
@@ -43,30 +50,41 @@ public final class OpenActivity extends Activity {
         if (uri != null && "rdp".equalsIgnoreCase(uri.getScheme())) {
             Platform.open(Platform.LINK, intent.getDataString(), null);
         } else if (uri != null && "content".equals(uri.getScheme())) {
-            // The other app may have to download it first.
-            reading++;
-            new Thread(() -> {
-                try {
-                    String name = name(uri);
-                    byte[] content = read(uri);
-                    runOnUiThread(() -> Platform.open(Platform.FILE, name, content));
-                } catch (Exception e) {
-                    Log.w(Platform.TAG, "reading a file from another app", e);
-                    runOnUiThread(() -> Toast.makeText(this, R.string.unreadable, Toast.LENGTH_LONG).show());
-                }
-                runOnUiThread(() -> {
-                    if (--reading == 0) {
-                        finish();
-                    }
-                });
-            }).start();
+            if (readingAll >= MAX_READING) {
+                Log.w(Platform.TAG, "too many files from other apps at once");
+                Toast.makeText(this, R.string.unreadable, Toast.LENGTH_LONG).show();
+            } else {
+                read(uri);
+            }
         }
         if (reading == 0) {
             finish();
         }
     }
 
-    private byte[] read(Uri uri) throws IOException {
+    /** On a thread of its own: the other app may have to download it first. */
+    private void read(Uri uri) {
+        reading++;
+        readingAll++;
+        new Thread(() -> {
+            try {
+                String name = name(uri);
+                byte[] content = content(uri);
+                runOnUiThread(() -> Platform.open(Platform.FILE, name, content));
+            } catch (Exception e) {
+                Log.w(Platform.TAG, "reading a file from another app", e);
+                runOnUiThread(() -> Toast.makeText(this, R.string.unreadable, Toast.LENGTH_LONG).show());
+            }
+            runOnUiThread(() -> {
+                readingAll--;
+                if (--reading == 0) {
+                    finish();
+                }
+            });
+        }).start();
+    }
+
+    private byte[] content(Uri uri) throws IOException {
         byte[] buffer = new byte[MAX_SIZE + 1];
         int size = 0;
         try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -77,12 +95,15 @@ public final class OpenActivity extends Activity {
         return Arrays.copyOf(buffer, size);
     }
 
+    /** The file's name. Its app needn't tell, even when it lets Transom read the file. */
     private String name(Uri uri) {
         try (Cursor c = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME},
                 null, null, null)) {
             if (c != null && c.moveToFirst() && c.getString(0) != null) {
                 return c.getString(0);
             }
+        } catch (RuntimeException e) {
+            Log.w(Platform.TAG, "no name for a file from another app", e);
         }
         return "connection.rdp";
     }

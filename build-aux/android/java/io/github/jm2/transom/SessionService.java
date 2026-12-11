@@ -36,6 +36,13 @@ public final class SessionService extends Service {
         }
     }
 
+    /** Shows the notification again: Android hides one posted before notifications were allowed. */
+    static void refresh() {
+        if (running != null) {
+            running.show();
+        }
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         running = this;

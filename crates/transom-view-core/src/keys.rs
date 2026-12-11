@@ -159,6 +159,21 @@ impl HeldKeys {
         out
     }
 
+    /// A key for a character of an on-screen keyboard while a shortcut is held, with
+    /// Shift around it if the character needs Shift and none is held.
+    pub fn virtual_shortcut(&mut self, key: Scancode, shift: bool) -> Vec<KeyOut> {
+        let shift = shift && !self.held.values().any(|v| MODIFIERS[..2].contains(v));
+        let mut out = Vec::new();
+        if shift {
+            out.extend(self.virtual_key(MODIFIERS[0], true));
+        }
+        out.extend(self.virtual_key(key, true));
+        if shift {
+            out.extend(self.virtual_key(MODIFIERS[0], false));
+        }
+        out
+    }
+
     /// Forget every held key, returning the remote keys to release.
     pub fn release_all(&mut self) -> Vec<Scancode> {
         let keys: HashSet<Scancode> = self.held.drain().map(|(_, sent)| sent).collect();
@@ -208,6 +223,31 @@ mod tests {
         assert!(h.shortcut_held());
         assert_eq!(h.virtual_key(LEFT_CTRL, false), [key(LEFT_CTRL, false)]);
         assert!(!h.shortcut_held());
+    }
+
+    #[test]
+    fn a_shortcut_symbol_gets_its_shift() {
+        let mut h = HeldKeys::default();
+        let (slash, shift) = keymap::us_ascii('?').unwrap();
+        assert!(shift);
+        h.virtual_key(LEFT_CTRL, true);
+        assert_eq!(
+            h.virtual_shortcut(slash, true),
+            [
+                key(LSHIFT, true),
+                key(slash, true),
+                key(slash, false),
+                key(LSHIFT, false)
+            ]
+        );
+        // Not twice, and the user's own Shift stays down.
+        h.virtual_key(LSHIFT, true);
+        assert_eq!(
+            h.virtual_shortcut(slash, true),
+            [key(slash, true), key(slash, false)]
+        );
+        assert!(h.held.contains_key(&LSHIFT));
+        assert_eq!(h.virtual_shortcut(A, false), [key(A, true), key(A, false)]);
     }
 
     #[test]

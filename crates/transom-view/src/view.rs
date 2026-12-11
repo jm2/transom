@@ -122,8 +122,11 @@ mod imp {
     /// keeps its size, or windows there would move each time; the picture moves up instead.
     #[derive(Clone, Copy)]
     struct Covered {
-        /// The view's height without the keyboard, and how far up the picture is.
+        /// The view's height without the keyboard.
         full: i32,
+        /// Where the user was typing, as a height in the picture before it moved.
+        at: Option<f64>,
+        /// How far up the picture is.
         up: f64,
     }
 
@@ -499,16 +502,24 @@ mod imp {
                 }
                 return;
             }
-            let up = covered.map(|c| c.up).or_else(|| {
-                // Not covered yet, so this has the picture where the user saw it.
-                self.covered.set(Some(Covered { full, up: 0.0 }));
-                let g = self.current_geometry()?;
-                let y = self.inner.borrow().pointer.y as f64 * g.viewport.ratio;
-                let at = (g.viewport.offset_y + y) / g.scale;
-                Some(geometry::uncover(full as f64, height as f64, at))
-            });
-            let up = up.unwrap_or(0.0);
-            self.covered.set(Some(Covered { full, up }));
+            let at = match covered {
+                Some(c) => c.at,
+                None => {
+                    // Not covered yet, so this has the picture where the user saw it.
+                    self.covered.set(Some(Covered {
+                        full,
+                        at: None,
+                        up: 0.0,
+                    }));
+                    self.current_geometry().map(|g| {
+                        let y = self.inner.borrow().pointer.y as f64 * g.viewport.ratio;
+                        (g.viewport.offset_y + y) / g.scale
+                    })
+                }
+            };
+            // Again each time the keyboard changes height.
+            let up = at.map_or(0.0, |at| geometry::uncover(full as f64, height as f64, at));
+            self.covered.set(Some(Covered { full, at, up }));
         }
 
         /// The view that owns the session: the leader for a follower, else self.
@@ -1229,13 +1240,20 @@ mod imp {
             for ch in text.chars() {
                 let shortcut = self.inner.borrow().held_keys.shortcut_held();
                 let key = match ch {
-                    '\n' => Some(ENTER),
-                    _ if shortcut => keymap::us_ascii(ch).map(|(key, _shift)| key),
+                    '\n' => Some((ENTER, false)),
+                    _ if shortcut => keymap::us_ascii(ch),
                     _ => None,
                 };
                 match key {
-                    Some(key) => {
-                        let out = self.inner.borrow_mut().held_keys.virtual_key(key, true);
+                    Some((key, shift)) => {
+                        // A capital letter is more likely the keyboard's own Shift, for
+                        // the start of a sentence, than a shortcut with Shift.
+                        let shift = shift && !ch.is_ascii_alphabetic();
+                        let out = self
+                            .inner
+                            .borrow_mut()
+                            .held_keys
+                            .virtual_shortcut(key, shift);
                         self.send_keys(out);
                     }
                     None => self.send_char(ch),
