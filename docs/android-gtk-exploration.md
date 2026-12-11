@@ -370,7 +370,7 @@ Tested between the probe and Chrome on the emulator:
 |---|---|
 | APK (debug, per ABI) | Transom 202 MB arm64-v8a, 196 MB x86_64; demo 234/227 MB; probe 168/161 MB |
 | Why so big | Gradle's `stripDebugDebugSymbols` reports "Unable to strip the following libraries, packaging them as they are". The arm64 libraries are 199 MB unstripped and **68 MB** after `llvm-strip --strip-unneeded` (21 MB zipped). Largest stripped: libgtk-4 15 MB, libtransom 11 MB, libharfbuzz-subset 5.1 MB, libcrypto 5.1 MB. 40 libraries in all. |
-| Start-up, Transom | From `am start` to the main window on screen (pixel poll, ±0.3 s): **warm 2.1–2.3 s** (n=5), **cold 7.4–8.0 s** after `pm clear` (n=3). Cold includes GTK's asset copy and the fontconfig cache. Android's own `TotalTime` is 1.07 s, its first frame, before GTK draws. |
+| Start-up, Transom | From `am start` to the main window on screen (`startup-time.sh`, pixel poll, ±0.3 s): **warm 2.1–2.3 s** (n=5), **cold 7.4–8.0 s** after `pm clear` (n=3). Cold includes GTK's asset copy and the fontconfig cache. Android's own `TotalTime` is 1.07 s, its first frame, before GTK draws. |
 | Start-up, demo | 1.5 s from launch to the first picture from grd (local server) |
 | Memory (PSS) | Transom idle **72 MB** (RSS 196 MB); probe 90 MB; demo with a connected 2560×1488 grd session **220 MB** (native heap 166 MB, RSS 347 MB) |
 | CPU | 0% idle with a session open; busy repaint above |

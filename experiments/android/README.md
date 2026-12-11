@@ -23,6 +23,7 @@ apps.
 | `rust/view-demo` | `transom-view-demo`: `crates/transom-view/examples/transom-view-demo.rs`, copied at build time with its argument parsing and audio settings swapped for Android-friendly ones (see its `build.rs`). |
 | `check-pattern.py` | Finds the probe's pattern in a screenshot and counts the pixels that are exactly right. Exits 0 when every one is. |
 | `scale-check.sh` | Runs the probe at several display densities and checks each with `check-pattern.py`. |
+| `startup-time.sh` | Times a launch to the first visible main window by polling `screencap`. |
 
 ### Linking a Rust binary as an Android app
 
