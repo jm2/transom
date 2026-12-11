@@ -3,8 +3,11 @@
 // 256x256 textures the way GTK's GL renderer does, draws them, and deletes them either
 // straight away, some frames later, or after the GPU is idle. Prints the kgsl
 // (Adreno) memory mapped into this process. Run from `adb shell`; see ../README.md.
+// Formats: rgba; bgra, which is what GTK uses for TransomView's B8G8R8X8 tiles; and r8,
+// which is what it uses for the planes of I420 video.
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +31,10 @@ static GLuint shader(GLenum t, const char *s) {
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "now";
   int frames = argc > 2 ? atoi(argv[2]) : 600;
+  const char *fmt = argc > 3 ? argv[3] : "bgra";
+  int r8 = !strcmp(fmt, "r8"), bgra = !strcmp(fmt, "bgra"), bpp = r8 ? 1 : 4;
+  if (!r8 && !bgra && strcmp(fmt, "rgba")) return 2;
+  GLenum internal = r8 ? GL_R8 : bgra ? GL_BGRA_EXT : GL_RGBA8, format = r8 ? GL_RED : bgra ? GL_BGRA_EXT : GL_RGBA;
   // now: delete right after drawing. N: delete N frames later. finish: glFinish, then delete.
   // reuse: never delete, upload into the same textures.
   int finish = !strcmp(mode, "finish"), reuse = !strcmp(mode, "reuse");
@@ -62,9 +69,9 @@ int main(int argc, char **argv) {
       if (fresh) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, T, T, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexImage2D(GL_TEXTURE_2D, 0, internal, T, T, 0, format, GL_UNSIGNED_BYTE, NULL);
       }
-      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, T, T, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, T, T, format, GL_UNSIGNED_BYTE, px);
       glUniform4f(glGetUniformLocation(p, "r"), -1 + i * .4f, -1, .4f, .2f);
       glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
@@ -81,6 +88,6 @@ int main(int argc, char **argv) {
     usleep(8000);
   }
   long end = kgsl_kb(); glFinish(); sleep(2); glFlush();
-  printf("%-7s %d frames: kgsl %ld MB after 30 frames, %ld MB at the end, %ld MB 2 s after glFinish (uploaded %d MB), GL error 0x%x\n",
-         mode, frames, start / 1024, end / 1024, kgsl_kb() / 1024, frames * PER_FRAME / 4, glGetError());
+  printf("%-4s %-7s %d frames: kgsl %ld MB after 30 frames, %ld MB at the end, %ld MB 2 s after glFinish (uploaded %d MB), GL error 0x%x\n",
+         fmt, mode, frames, start / 1024, end / 1024, kgsl_kb() / 1024, frames * PER_FRAME * bpp / 16, glGetError());
 }

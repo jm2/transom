@@ -26,7 +26,8 @@ What stops it being usable:
 
 - **Memory:** with GTK's GL renderer on the phone, graphics memory grows whenever the
   picture changes and isn't given back. Under a heavy load Android killed the app
-  ([details](#the-gl-renderer-leaks-graphics-memory)). The cause isn't known.
+  ([details](#the-gl-renderer-leaks-graphics-memory)). This is a five-day-old bug in GTK's
+  main branch, not in any release, with a one-line fix that works on Linux.
 - **Keyboard:** TransomView reads Android key codes as XKB key codes, so the remote
   gets the wrong keys.
 - **Background:** Android cuts an RDP session's network about 6 s after the app
@@ -60,7 +61,7 @@ open; [Still open](#still-open) lists them with how to run each.
 | Device | Emulator: `google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.F3/13894323:userdebug/dev-keys` (system image android-36 google_apis x86_64 r7). 2560×1600 at 320 dpi (scale 2), 8 vCPUs, 6 GB, hardware keyboard, `-gpu swangle_indirect -no-audio` |
 | Phone | OnePlus 15, CPH2749 (SM8850), LineageOS 24.0-20261202-NIGHTLY (Android 17, API 37), arm64-v8a only; Adreno 840, GLES driver 0842.53; 1272×2772 at 560 dpi (scale 3.5) |
 | Servers | gnome-remote-desktop 51.0 (Fedora 45 lab container, `scripts/test-servers.sh`); Windows 11 evaluation VM (`scripts/winvm.sh`) |
-| Apps | minSdk 31, targetSdk 36, debug builds, arm64-v8a and x86_64 |
+| Apps | minSdk 31, targetSdk 36, arm64-v8a and x86_64. Debug builds: GTK and its stack are compiled **`-O0`** (Pixiewood's default), so the CPU and start-up figures here are worse than an optimised build's |
 
 Pixiewood's wraps follow the main branches of GLib, GTK, libadwaita and the rest, so
 a rerun builds whatever is current. The revisions above are the ones these results
@@ -459,20 +460,39 @@ At 100% Android killed the probe: `reason=3 (LOW_MEMORY)`, RSS 1.4 GB. A real se
 it too, more slowly: a small moving ball took PSS from 270 to 314 MB in 36 s, and it was
 330 MB 25 s after the video ended.
 
-What narrows it down:
+**The cause is a reference leak in GTK main**, and it isn't specific to Android. Commit
+`5873a71c63` (2026-12-05, "uploadop: Store the layout in the op") made
+`gsk_gpu_upload_op_setup()` take its own reference to the image, but
+`gsk_gpu_upload_texture_op_try()` still returns `g_object_ref (image)`. One reference is
+left over, so the GPU copy of every uploaded texture leaks. The fix is `return image;`:
+[`gtk-upload-image-leak.patch`](../experiments/android/patches/gtk-upload-image-leak.patch).
 
-- GTK's own cache doesn't grow. `GSK_DEBUG=cache` reports a steady 50 textures.
-- `GSK_CACHE_TIMEOUT=0`, which frees unused textures before every frame, makes it about
-  four times faster: 79 MB/s of "Gfx dev" against 18 MB/s.
-- `GDK_GL_DISABLE=buffer-storage` and `base-instance` change nothing.
-- The same load on Linux (GTK 4.24.2, GskGLRenderer, amdgpu) is flat, GPU memory included.
-  That is an older GTK than the phone's, so it doesn't clear GTK.
-- `experiments/android/gles-texture-test` creates, draws and deletes the same textures
-  without GTK. On the same phone it stayed at 1–4 MB in every deletion pattern tried. It
-  only sees graphics memory mapped into the process, which is where GTK's growth shows up.
+The probe at the 10% load on Linux (headless mutter, GskGLRenderer, amdgpu), GPU memory
+from the DRM `fdinfo` counters, two runs each:
 
-So it takes something GTK does that the small test doesn't. Not tried: the same GTK
-revision on Linux, another GPU, and drawing to a real window in the small test.
+| GTK | after 9 s | after 18 s | after 27 s |
+|---|---|---|---|
+| `b8a5c277ec`, the commit before | 80, 86 MB | 80, 80 MB | 66, 72 MB |
+| `5873a71c63` | 512, 1140 MB | 1728, 2348 MB | 2920, 3556 MB |
+| `98775b2981` (the phone's) with the fix | 80, 84 MB | 80, 78 MB | 66, 70 MB |
+
+`98775b2981` without the fix grew at the same rate. With it, the 100% load stays flat too.
+As of 2026-12-10 no GTK release contains the commit and GTK main has no fix. **The fixed
+GTK hasn't been run on the phone.**
+
+Dead ends on the way there:
+
+- GTK's own cache looked innocent: `GSK_DEBUG=cache` reports a steady 50 textures. It had
+  dropped its reference; the leftover one isn't the cache's.
+- `GSK_CACHE_TIMEOUT=0` made it about four times faster on the phone, which suggested the
+  driver mishandled textures deleted while in use. It doesn't:
+  `experiments/android/gles-texture-test` does the same without GTK and stays at 1–4 MB on
+  that phone, with RGBA, BGRA and single-channel textures.
+- The first Linux comparison used GTK 4.24.2, which is flat, and so pointed at Android. It
+  was the wrong comparison; the same revision on Linux leaks.
+- The Balun exploration saw flat resident memory while playing video on the same phone and
+  GTK revision. Its frames go through the same function, so they probably leak as well.
+  Resident memory may miss large textures; that wasn't checked.
 
 ### Exits
 
@@ -496,14 +516,15 @@ and those exits were SIGSEGVs in ART's JIT thread.
 | A surface size that fits the screen | Rounded up: up to 2 px cut off at fractional scales | GDK |
 | Icons from the system theme | No icon theme | Transom: bundle the icons it uses |
 | Windows that move and resize | Only on desktop windowing, untested | — |
-| Steady memory in a long session | Graphics memory grows with GskGLRenderer on an Adreno 840 | Unknown: GTK or the driver |
+| Steady memory in a long session | GTK main since 2026-12-05 leaks every uploaded texture | GTK: a one-line fix |
 | A clean exit | SIGABRT at exit | GTK runtime |
 | A vsync-paced frame clock | No Choreographer on the GTK thread | GDK/Android |
 
 ## Possible upstream reports (none filed)
 
-- **GTK (gsk/gpu):** graphics memory grows with GskGLRenderer on an Adreno 840. The cause
-  needs finding first.
+- **GTK (gsk/gpu):** every uploaded texture leaks since `5873a71c63`. The cause, the fix and
+  a comparison are above. GTK's contribution policy requires disclosing AI use and a person
+  who understands the change and stands behind it.
 - **GTK (gdk/android):**
   - The logical surface size is rounded up, so content can extend past the window's
     edge at fractional scales.
@@ -543,9 +564,8 @@ or changes in GTK:
 - **Keystore-backed passwords.**
 - **A clipboard file story.**
 
-System shortcut capture and zero-copy video depend on GTK. So, possibly, does the graphics
-memory leak, and a long session isn't safe until that is fixed. `GSK_RENDERER=cairo` avoids
-it, but its repaint speed on the phone wasn't measured.
+System shortcut capture and zero-copy video depend on GTK. So does the graphics memory
+leak: until GTK main is fixed, a build needs the patch above or an older GTK revision.
 
 The launcher key and freeform windows are unknowns until the Mica is on adb.
 
@@ -561,7 +581,7 @@ Decisions that seem to be the maintainer's, noted and not acted on:
 
 ## Still open
 
-- **The graphics memory leak:** its cause, and whether the Mica's GPU shows it. Watch
+- **The graphics memory fix on the phone:** rebuild the APKs with the patch, then watch
   "Gfx dev" in `adb shell dumpsys meminfo <package>` while the probe is busy.
 
 On the Mica, with the APKs from `build-app.sh`:
@@ -578,6 +598,9 @@ On either device: audio someone can hear, the microphone, battery and long sessi
 
 Ideas not tried:
 
+- an optimised GTK build. Balun's exploration found that `-O2` halves fontconfig's first
+  scan, and that calling `FcInit()` in `main()` before GTK starts keeps that scan from
+  blocking the UI thread, which on a first launch can bring up "isn't responding";
 - a version script for the exported symbols, and stripping in `cargo-build.sh`;
 - the desktop emulator image (`sdk_gpc_x86_64`) for freeform windows;
 - an `AKEYCODE` → scancode table in `transom-view-core` (cheap);
