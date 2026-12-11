@@ -191,11 +191,17 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           image='system-images;android-31;default;x86_64'
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          # avdmanager and the emulator have different defaults for where AVDs are.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           yes | sdkmanager --install emulator "$image" > /dev/null
           echo no | avdmanager create avd -n oldest -k "$image"
           emulator -avd oldest -no-window -no-audio -no-boot-anim -no-snapshot -gpu swangle &
-          timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done' ||
-            { echo "::error::the emulator didn't start"; exit 1; }
+          emulator=$!
+          until [[ $(adb shell getprop sys.boot_completed 2> /dev/null) == 1* ]]; do
+            kill -0 "$emulator" 2> /dev/null || { echo "::error::the emulator stopped"; exit 1; }
+            sleep 2
+          done
           scripts/check-android.sh dist/transom-android-x86_64.apk
           adb emu kill
 
