@@ -14,7 +14,8 @@ sessions against gnome-remote-desktop and Windows 11:
 
 - **Rendering is pixel-exact.** Checked from screenshots at six densities, from 100%
   to 250% including 150%, 175% and 225%, and with in-process checks on real
-  sessions.
+  sessions. At some fractional scales, though, the last one or two pixel rows or
+  columns fall off the screen, because GTK rounds the window size up.
 - **H.264 works**, through FreeRDP's experimental MediaCodec decoder.
 
 What stops it being usable:
@@ -29,11 +30,11 @@ What stops it being usable:
 - **Missing pieces:** the backend has no shortcut inhibiting, no runtime permission
   requests, no vsync source on its thread, and every exit ends in a crash.
 
-The Mica (the Googlebook) never appeared in `adb devices` during the session, so
-**everything below was measured on the emulator**. The hardware questions (GL
-renderer performance, real keyboards and the launcher key, desktop windowing,
-hardware H.264) are still open; [Still open](#still-open) lists them with how to run
-each.
+The Mica (the Googlebook) never appeared in `adb devices`. The OnePlus 15 was paired
+at the end, but another project was using it. So **everything below was measured on
+the emulator**. The hardware questions (GL renderer performance, real keyboards and
+the launcher key, desktop windowing, hardware H.264) are still open;
+[Still open](#still-open) lists them with how to run each.
 
 ![Transom's main window on the emulator](android-gtk-exploration/transom-main.png)
 
@@ -154,20 +155,29 @@ toplevel state ToplevelState(MAXIMIZED | FOCUSED)
 ```
 
 **Fractional scale is reported exactly** (`gdk_surface_get_scale` 1.5, 1.75, 2.25,
-2.5, with the integer scale-factor rounded up), and TransomView's tiles land 1:1.
+2.5, 3.5, with the integer scale-factor rounded up), and TransomView's tiles land 1:1.
 `scale-check.sh` checks the probe's pattern in `screencap` output, which is the real
 composited screen:
 
-| density | GTK scale | TransomView request | exact pixels |
-|---|---|---|---|
-| 160 | 1 | desktop 100%, device 100% | 3,653,120 / 3,653,120 |
-| 240 | 1.5 | 150%, 140% | 3,430,400 / 3,430,400 |
-| 280 | 1.75 | 175%, 180% | 3,320,320 / 3,320,320 |
-| 320 | 2 | 200%, 180% | 3,210,240 / 3,210,240 |
-| 360 | 2.25 | 225%, 180% | 3,097,600 / 3,097,600 |
-| 400 | 2.5 | 250%, 180% | 2,987,520 / 2,987,520 |
+| density | GTK scale | TransomView request | visible on screen | exact pixels |
+|---|---|---|---|---|
+| 160 | 1 | 2560×1427, desktop 100%, device 100% | all | 3,653,120 / 3,653,120 |
+| 240 | 1.5 | 2560×1340, 150%, 140% | all | 3,430,400 / 3,430,400 |
+| 280 | 1.75 | 2560×1298, 175%, 180% | **1297 rows** | 3,320,320 / 3,320,320 |
+| 320 | 2 | 2560×1254, 200%, 180% | all | 3,210,240 / 3,210,240 |
+| 360 | 2.25 | 2560×1212, 225%, 180% | **1210 rows** | 3,097,600 / 3,097,600 |
+| 400 | 2.5 | 2560×1167, 250%, 180% | all | 2,987,520 / 2,987,520 |
+| 560 (1272×2772 screen) | 3.5 | 1274×2194, 350%, 180% | **1272 columns** | 2,605,056 / 2,605,056 (the first 2048 rows; the pattern repeats after that) |
 
-The framebuffer is exact after fullscreen, and after Activity recreation too.
+**The edge is cut off at some scales.** `gdkandroidsurface.c` computes the logical
+size with `ceilf (width / scale)`. At 3.5, a 1272 px window becomes 364 logical
+pixels, which is 1274 device pixels, so the view asks the server for a desktop two
+columns wider than the screen. What is visible is exact, but the last one or two rows
+or columns of the remote desktop can't be seen.
+
+The framebuffer stays exact after Activity recreation. Fullscreen wasn't verified:
+Android's one-time hint was dimming the screen when the screenshot was taken, so the
+checker found no pattern.
 
 ![The probe's coordinate pattern](android-gtk-exploration/probe-pattern.jpg)
 
@@ -276,6 +286,17 @@ Tested between the probe and Chrome on the emulator:
   copy time.
 - Getting remote files out needs a `FileProvider` and `content://` URIs.
   `gdkandroidcontentfile.c` already wraps content URIs as GFiles for reading.
+
+### Phone size
+
+The emulator was set to the OnePlus 15's 1272×2772 at 560 dpi, which is about 364
+logical pixels wide. Transom has no narrow-window breakpoints, and mostly doesn't need
+them: the main window, certificate and login dialogs, connection editor and landscape
+all fit. With a session open the header is tight, and the "Connections" label is cut
+off ("Connecti…"), because the view switcher always uses its wide form. A session at
+this size wasn't tried: on a phone the remote desktop would be 1274×2194 at 350%.
+
+![Login dialog and connection editor at phone size](android-gtk-exploration/transom-phone.png)
 
 ### Windows, tabs and fullscreen
 
@@ -390,6 +411,7 @@ Release builds and R8 weren't tried; debug APKs are what Pixiewood's `build` mak
 | Password storage | None | Transom: Keystore through JNI |
 | Microphone | No manifest mapping, no runtime request API | Pixiewood, GTK (a portal-like permission request) |
 | Zero-copy video | No dmabuf, Vulkan or AHardwareBuffer texture | GDK |
+| A surface size that fits the screen | Rounded up: up to 2 px cut off at fractional scales | GDK |
 | Icons from the system theme | No icon theme | Transom: bundle the icons it uses |
 | Windows that move and resize | Only on desktop windowing, untested | — |
 | A clean exit | SIGABRT at exit | GTK runtime |
@@ -398,6 +420,8 @@ Release builds and R8 weren't tried; debug APKs are what Pixiewood's `build` mak
 ## Possible upstream reports (none filed)
 
 - **GTK (gdk/android):**
+  - The logical surface size is rounded up, so content can extend past the window's
+    edge at fractional scales.
   - `exit()` after `main()` returns aborts in `hwuiTask` (FORTIFY destroyed mutex).
   - The Choreographer source fails for lack of a looper on the GTK thread.
   - `shortcuts-inhibited` is hard-coded.
@@ -452,7 +476,13 @@ Decisions that seem to be the maintainer's, noted and not acted on:
 
 ## Still open
 
-On the Mica (and the OnePlus 15), with the APKs from `build-app.sh`:
+The OnePlus 15 is a CPH2749 on LineageOS 24.0-20261202-NIGHTLY (Android 17, API 37),
+arm64-v8a only, with an Adreno GPU and a 1272×2772 screen at 560 dpi. The Balun
+exploration reports, not checked here, that GTK picks GskGLRenderer on it, and that
+blocking socket reads there can return `EINTR`.
+
+On the Mica and the OnePlus 15, with the arm64 APKs from `build-app.sh` (check the
+Mica's ABI first):
 
 - **The device itself:** `adb shell getprop ro.product.cpu.abilist`,
   `ro.build.fingerprint`, `wm size` and `wm density`.
