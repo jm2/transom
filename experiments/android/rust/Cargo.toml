@@ -1,0 +1,9 @@
+# Rust side of the GTK-on-Android exploration. A workspace of its own, so nothing
+# here joins the main workspace or its CI.
+[workspace]
+resolver = "3"
+members = ["probe", "view-demo"]
+
+[profile.release]
+# Keep panics as unwinds: GTK's runtime calls `main` on its own thread.
+panic = "unwind"

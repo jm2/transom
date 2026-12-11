@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application" xmlns="https://specifications.freedesktop.org/metainfo/1.0">
+  <id>io.github.jm2.transom.explore.ViewDemo</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Transom View Demo</name>
+  <summary>transom-view's demo with FreeRDP, built for Android</summary>
+  <developer id="io.github.jm2">
+    <name>Transom Contributors</name>
+  </developer>
+  <requires>
+    <internet>always</internet>
+  </requires>
+  <releases>
+    <release version="0.0.1" date="2026-12-10"/>
+  </releases>
+</component>

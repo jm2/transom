@@ -1,0 +1,23 @@
+[package]
+name = "transom-view-demo-android"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "transom-view's demo (crates/transom-view/examples) built for Android"
+build = "build.rs"
+
+[[bin]]
+name = "transom-view-demo"
+path = "src/main.rs"
+
+# The example's own dependencies (transom-view's dev-dependencies), at the same
+# versions; no new crates.
+[dependencies]
+gtk = { version = "0.11", package = "gtk4", features = ["v4_16"] }
+glib = "0.22"
+sha2 = "0.11"
+transom-view = { path = "../../../../crates/transom-view" }
+transom-view-core = { path = "../../../../crates/transom-view-core" }
+transom-view-freerdp = { path = "../../../../crates/transom-view-freerdp" }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }

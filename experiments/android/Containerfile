@@ -1,0 +1,17 @@
+# Build environment for the GTK-on-Android exploration (see docs/android-gtk-exploration.md).
+#
+# Pixiewood needs Perl modules that aren't on the build host, so everything that
+# cross-compiles runs in here. The Android SDK, the NDK, rustup and the build trees
+# live in a volume mounted at the same absolute path as on the host
+# ($ANDROID_EXPLORE), so the host's emulator and adb can use the same SDK.
+FROM registry.fedoraproject.org/fedora:45
+
+RUN dnf -y install --setopt=install_weak_deps=False \
+      'perl(Archive::Tar)' 'perl(Glib)' 'perl(Glib::Object::Introspection)' \
+      'perl(IPC::Run)' 'perl(JSON)' 'perl(Set::Scalar)' 'perl(XML::LibXML)' \
+      'perl(XML::LibXSLT)' appstream java-25-openjdk-devel \
+      gcc gcc-c++ glib2 glib2-devel glslc libxml2 meson ninja-build sassc \
+      git cmake unzip which file patch xz python3 python3-packaging pkgconf \
+      gperf bison flex gettext gobject-introspection-devel rustup \
+      perl-FindBin perl-IPC-Cmd perl-File-Compare perl-File-Copy perl-Time-Piece \
+    && dnf clean all

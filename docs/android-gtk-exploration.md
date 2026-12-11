@@ -1,0 +1,489 @@
+# Transom on GTK's Android backend: findings
+
+- Date: 2026-12-10
+- Branch: `explore/android-gtk` (local only). Code: [`experiments/android/`](../experiments/android/README.md).
+- Status: exploration, not a plan. Nothing here changes Transom's Linux, macOS or
+  Windows builds or CI.
+
+## In short
+
+The unmodified Transom client (v0.1.4, `e98a58b`) builds for Android with
+Pixiewood. Its main window, connection flow, certificate and login dialogs, and
+TransomView with FreeRDP 3.34.2 all work on an Android 16 emulator, including real
+sessions against gnome-remote-desktop and Windows 11:
+
+- **Rendering is pixel-exact.** Checked from screenshots at six densities, from 100%
+  to 250% including 150%, 175% and 225%, and with in-process checks on real
+  sessions.
+- **H.264 works**, through FreeRDP's experimental MediaCodec decoder.
+
+What stops it being usable:
+
+- **Keyboard:** TransomView reads Android key codes as XKB key codes, so the remote
+  gets the wrong keys.
+- **Background:** Android cuts an RDP session's network about 6 s after the app
+  goes to the background.
+- **Clipboard:** files can't be copied out of the app, and files from other apps
+  can't be pasted into it.
+- **Passwords:** there's no keyring.
+- **Missing pieces:** the backend has no shortcut inhibiting, no runtime permission
+  requests, no vsync source on its thread, and every exit ends in a crash.
+
+The Mica (the Googlebook) never appeared in `adb devices` during the session, so
+**everything below was measured on the emulator**. The hardware questions (GL
+renderer performance, real keyboards and the launcher key, desktop windowing,
+hardware H.264) are still open; [Still open](#still-open) lists them with how to run
+each.
+
+![Transom's main window on the emulator](android-gtk-exploration/transom-main.png)
+
+## Setup and versions
+
+| | |
+|---|---|
+| Build host | antec: Fedora 45 x86_64, kernel 7.3.8, 32 threads; builds run in a Fedora 45 container (`experiments/android/Containerfile`) |
+| Toolchain | meson 1.12.1, ninja 1.13.2, OpenJDK 25.0.5.1, Rust 1.100.1 (rustup stable), Gradle 9.6.0 and AGP 9.4.1 (from Pixiewood's template) |
+| Android SDK | cmdline-tools 24.0, platform 36, build-tools 36.0.0, NDK **30.0.16248370**, platform-tools 37.0.3, emulator 37.3.10 |
+| Pixiewood | `afb1dd8c1b6194bdc3eb5d52175b97769249d46a` (master, 2026-12-08); mini-studio `8c29019` |
+| GTK | `98775b29819c967307feb346c32369ee69d0783b` (main, 2026-12-10) |
+| Other wraps | GLib `94f25ac` (2026-12-09, with Pixiewood's `hack` patch), libadwaita `50e4639` (main, 1.11.alpha, 2026-12-05), cairo `2b02ee8`, fontconfig `82715a1`, pango `f6fbb7c`, harfbuzz `36cb489` |
+| Rust bindings | gtk4 0.11.5, glib 0.22.11, libadwaita 0.9.2 (Transom's `Cargo.lock`) |
+| FreeRDP | 3.34.2, the Flatpak's source (sha256 `190007b45a08cccc9a46cd1f792e7e67680a2c545398a3a9a3e99b142e64ba94`) |
+| OpenSSL | 4.1.1 (sha256 `cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62`) |
+| Device | Emulator: `google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.F3/13894323:userdebug/dev-keys` (system image android-36 google_apis x86_64 r7). 2560×1600 at 320 dpi (scale 2), 8 vCPUs, 6 GB, hardware keyboard, `-gpu swangle_indirect -no-audio` |
+| Servers | gnome-remote-desktop 51.0 (Fedora 45 lab container, `scripts/test-servers.sh`); Windows 11 evaluation VM (`scripts/winvm.sh`) |
+| Apps | minSdk 31, targetSdk 36, debug builds, arm64-v8a and x86_64 |
+
+Pixiewood's wraps follow the main branches of GLib, GTK, libadwaita and the rest, so
+a rerun builds whatever is current. The revisions above are the ones these results
+came from.
+
+## What was tried, in order
+
+1. **Devices.** The only device on adb was a Pixel 2-class Android 10 box,
+   armeabi-v7a, at 192.168.1.90. The apps need API 31 (Android 12, Pixiewood's
+   `minSdk`), and Pixiewood's output here was arm64-v8a and x86_64 only, so that
+   box was out. The Mica wasn't paired at
+   any point. Everything ran on an x86_64 emulator.
+2. **SDK.** `sdkmanager --licenses` is gone in cmdline-tools 24 (dead end). The new
+   `android` CLI replaces sdkmanager: `android --no-metrics sdk install`. It still
+   spools usage metrics under `~/.android/cli/analytics` even with `--no-metrics`;
+   those were deleted.
+3. **Emulator.** Headless `-gpu host` fails with "Could not start renderer" (dead
+   end). `-gpu swangle_indirect` (SwiftShader behind ANGLE) works, but its EGL lacks
+   `EGL_KHR_surfaceless_context`, so GDK's GL setup fails and GTK renders with
+   **GskCairoRenderer**. Every frame number below is Cairo on a software GPU.
+4. **Baseline: GTK's gtk4-demo**, built as GTK's CI builds it
+   (`build-gtk-demo.sh`). It ran. Two warnings showed up there and in every app
+   since: `AChoreographer: No looper prepared for thread` and
+   `GdkAndroidChoreographerSource: AChoreographer_getInstance() failed`.
+5. **Rust under Pixiewood.** Pixiewood builds a meson project and `dlopen`s the
+   library its manifest names, then calls `main`. A small meson project
+   (`experiments/android/app/`) wraps `cargo build` in a `custom_target`. The binary
+   crate is linked with `-C link-arg=-shared`, which yields a shared object that
+   exports rustc's `main`, so **no application code changes**. gtk4-rs's sys
+   crates find the GTK subproject through meson's `meson-uninstalled` pkg-config
+   files. bindgen (transom-view-freerdp) needs the NDK's libclang plus `--sysroot`,
+   `--target=<triple>31` and `-resource-dir` (otherwise `stddef.h` isn't found).
+6. **The probe** (`rust/probe`): a TransomView fed by a synthetic engine whose
+   frame encodes each pixel's coordinates. The first screenshot check passed at
+   100%. The pattern wrapped at 2048 px and was widened to 4096.
+7. **Start-up: about 12.5 s to the first frame.** GTK's runtime sets the XDG
+   directories through GLib but not `HOME` or `XDG_CACHE_HOME`, so fontconfig had
+   nowhere to keep its cache and rescanned every font on each launch.
+   `android-startup.c` sets both, which brought the probe to 6.8 s cold and 2.6 s
+   warm. Both include the probe's 0.8 s connect delay.
+8. **FreeRDP for Android** (`build-freerdp.sh`), four problems in turn:
+   - With `WITH_LIBRARY_VERSIONING=OFF` the libraries are named `libfreerdp.so`
+     while the `.pc` files still say `-lfreerdp3`. Using `VERSIONING=ON` with
+     `SOVERSIONING=OFF` gives `libfreerdp3.so` with an unversioned SONAME, which is
+     what an APK needs.
+   - The demo aborted in `winpr_int_assert((jniVm))` from
+     `ConvertUtf8NToWChar` → `freerdp_setApplicationDetails`. WinPR's Android
+     Unicode code calls Java through a `JavaVM*` set only in libwinpr's own
+     `JNI_OnLoad`. That never runs when the library is a `DT_NEEDED` dependency of a
+     library GTK loads with `dlopen`. Fixed with `-DWITH_UNICODE_BUILTIN=ON`; WinPR's
+     timezone code already falls back to `getprop` without the JavaVM.
+   - The password file was gone after a reinstall. GTK's runtime **empties the
+     app's `files/` directory whenever the APK's assets change**
+     (`SystemFilesystem.java` compares an asset fingerprint), and every Pixiewood
+     build changes them. `HOME` moved to the data directory root.
+   - NLA failed: "OpenSSL LEGACY provider failed to load, no md4/rc4 support",
+     then `SEC_E_NO_CREDENTIALS`. The legacy provider is a loadable module, and
+     nothing can load it from an APK. OpenSSL's `no-module` option builds it into
+     libcrypto.
+9. **Real session (grd):** `transom-view-demo --check` passed, pixel-exact.
+10. **The full Transom client.** Pixiewood's `no-appstream` patch for libadwaita
+    no longer applies to libadwaita main (dead end), and it isn't needed: libadwaita
+    main doesn't link libappstream any more. With the patch dropped, the client
+    built from scratch in 266 s with no source changes.
+11. **Behaviour:** the density sweep, clipboard, keyboard, windows, lifecycle, IME,
+    audio and microphone, then H.264 against Windows 11, then sizes and timings.
+    The sections below cover each.
+
+## What works and what breaks
+
+### Building
+
+- The three crates build for `aarch64-linux-android` and `x86_64-linux-android`
+  unchanged. The only warning is clang's "argument unused: -pie", from the
+  shared-object trick.
+- Transom's `cfg`s fall through sensibly on `target_os = "android"`: `unix` code
+  (core dumps off) is compiled in, and `secrets.rs` takes its fallback,
+  `AVAILABLE = false`.
+- The bin-as-`.so` trick exports about 23,000 symbols. A version script exporting
+  only `main` (and `JNI_OnLoad`, if one is ever needed) would trim that.
+- Package names are lowercased from the AppStream ID
+  (`io.github.jm2.transom.explore.viewdemo`).
+- Pixiewood derives only `INTERNET` from the metainfo
+  (`<requires><internet>always`). Other permissions have no mapping;
+  `build-app.sh` patches `RECORD_AUDIO` into the generated manifest.
+- Incremental Gradle runs take 10–14 s. A clean Transom build, including GLib, GTK,
+  libadwaita and the rest, takes 266 s.
+
+### Rendering, scale and density
+
+GTK reports the activity window as both the surface and the only "monitor". The
+monitor has no connector, manufacturer or model, and a refresh rate of 0 mHz:
+
+```
+display GdkAndroidDisplay | renderer GskCairoRenderer
+surface 1280x744 logical, scale 2 (scale-factor 2) = 2560.0x1488.0 device px
+monitor None None None: 1280x744 at 0,0 logical, scale 2 (factor 2), 0 mHz
+toplevel state ToplevelState(MAXIMIZED | FOCUSED)
+```
+
+**Fractional scale is reported exactly** (`gdk_surface_get_scale` 1.5, 1.75, 2.25,
+2.5, with the integer scale-factor rounded up), and TransomView's tiles land 1:1.
+`scale-check.sh` checks the probe's pattern in `screencap` output, which is the real
+composited screen:
+
+| density | GTK scale | TransomView request | exact pixels |
+|---|---|---|---|
+| 160 | 1 | desktop 100%, device 100% | 3,653,120 / 3,653,120 |
+| 240 | 1.5 | 150%, 140% | 3,430,400 / 3,430,400 |
+| 280 | 1.75 | 175%, 180% | 3,320,320 / 3,320,320 |
+| 320 | 2 | 200%, 180% | 3,210,240 / 3,210,240 |
+| 360 | 2.25 | 225%, 180% | 3,097,600 / 3,097,600 |
+| 400 | 2.5 | 250%, 180% | 2,987,520 / 2,987,520 |
+
+The framebuffer is exact after fullscreen, and after Activity recreation too.
+
+![The probe's coordinate pattern](android-gtk-exploration/probe-pattern.jpg)
+
+Real sessions use the demo's in-process `--check`, which renders the widget and
+compares it with the framebuffer, so it isn't a screenshot:
+
+```
+grd 51:    check: scale 2, surface offset (0,0), window 2560x1488 device px, frame 2560x1488 at offset (0,0);
+           3809280/3809280 pixels identical (100.0000%), 100.00% of frame visible -> PIXEL-EXACT
+Windows 11 (AVC444v2 through MediaCodec): same line, 3809280/3809280 -> PIXEL-EXACT
+```
+
+The emulator says nothing about **GskGLRenderer or the MemoryTexture tile path's
+upload cost on a real GPU**, because GL never initialised there. The probe's
+busy-repaint numbers on Cairo with SwiftShader:
+
+| busy | engine | painted | app CPU |
+|---|---|---|---|
+| 0% | — | 0 frames/s | 0% |
+| 10% | 60.5 updates/s, 19 Mpx/s | 11–13 frames/s | 171–187% |
+| 33% | 60.6 updates/s, 64 Mpx/s | 13.5–14 frames/s | 197–200% |
+| 100% | 56–57 updates/s, 180 Mpx/s | 12–13 frames/s | 185–190% |
+
+The rate stays flat from 10% to 100% damage, so the cost is per frame, not per
+damaged pixel. That fits Cairo redrawing the whole widget each frame; GTK's Android
+Cairo context does pass the damage bounds to `ANativeWindow_lock`. The host was
+shared with other jobs (load average 6–8 on 32 threads).
+
+**No dmabuf path, and no Vulkan.** The Android display sets
+`vk_context_type = G_TYPE_NONE`, and nothing in `gdk/android` imports buffers. The
+Android analogue of Transom's VA-API → dmabuf path (ADR 0006) would be MediaCodec →
+`AHardwareBuffer` → EGLImage → GL texture. GDK has no texture type for that today.
+
+### Video: H.264
+
+- FreeRDP's `WITH_MEDIACODEC` decoder (flagged **experimental** at connect) worked
+  against Windows 11: 314 `RDPGFX_CODECID_AVC444v2` updates decoded by
+  `c2.goldfish.h264.decoder`, with a correct picture and a pixel-exact check.
+- Decoded frames go through system memory into MemoryTexture tiles, as software
+  decoding does on Linux.
+- grd 51 in the lab container sent RemoteFX Progressive only. FreeRDP still
+  initialised MediaCodec eight times while connecting.
+- The first two Windows logons from Android were logged off by the server about 32 s
+  after connecting ("initiated by the user logging off"). A Linux run of
+  `scripts/view-check.sh` against the same VM then passed (reconnecting to an
+  existing session), and so did the next Android run. That points at the first
+  logon after the VM booted rather than at Android, but it wasn't isolated.
+
+### Keyboard
+
+- **The scancodes are wrong.** GDK's Android backend passes
+  `AKeyEvent_getKeyCode` (Android's `AKEYCODE_*`) as `hardware_keycode` and
+  translates it with a fixed table. `transom_view_core::keymap::from_hardware_keycode`
+  takes the XKB branch on every target that isn't macOS or Windows:
+
+  ```
+  gtk key press keyval "a" keycode 29       ->  engine: Key { scancode: 21 }               (Y, should be 0x1E)
+  gtk key press keyval "Escape" keycode 111 ->  engine: Key { scancode: 72, extended: true } (Up, should be 0x01)
+  gtk key press keyval "F1" keycode 131     ->  engine: Key { scancode: 113 }              (should be 0x3B)
+  ```
+
+  An `AKEYCODE_*` table would fix the obvious keys. Android sets `AKEYCODE` from the
+  key layout files, and a keyboard layout can remap codes. RDP wants the position,
+  and `AKeyEvent_getScanCode` (the Linux evdev code on real keyboards) is the true
+  position. GDK doesn't expose it.
+- **System shortcuts.** Keys were injected with `input keyevent`/`keycombination`,
+  which pass through the same window-manager policy as a keyboard:
+
+  | keys | result |
+  |---|---|
+  | Ctrl+Alt+Del, Alt+F4, Alt+Esc, Ctrl+Space, Ctrl+C, F11, SysRq, Search | reach the app |
+  | Alt+Tab | Alt reaches the app, then Android switches to the previous app |
+  | Meta (alone) | opens the taskbar; the app never sees Meta |
+  | Meta+Tab | goes to the launcher |
+  | Meta+L | swallowed: nothing reaches the app, and the app keeps focus |
+
+- `gdk_toplevel_inhibit_system_shortcuts` does nothing: the Android toplevel's
+  `shortcuts-inhibited` property is hard-coded to `FALSE`. The Windows key can't
+  reach the remote at all.
+- **IME.** GTK has an Android input method context (`GtkIMContextAndroid`,
+  `ImContext.java`). Gboard opens for Transom's GtkEntry fields and typing works,
+  and the window resizes around the keyboard (`adjustResize`).
+- TransomView has no input method context, which is deliberate: it sends scancodes.
+  So on a device without a keyboard there's no way to type into a session, and IME
+  composition never reaches the remote.
+
+![Gboard typing into Transom's address bar](android-gtk-exploration/transom-gboard.png)
+
+### Clipboard
+
+Tested between the probe and Chrome on the emulator:
+
+| direction | what | result |
+|---|---|---|
+| app → Android | text | works (Chrome pastes it) |
+| Android → app | text | works, 17 bytes from Chrome |
+| Android → app | image (Chrome's async clipboard) | works: `image/png` from a content URI, 12,445 bytes, and TransomView offers it as `[Png, Dib]` |
+| app → Android | files (`GdkFileList`) | **fails**: `E Gdk: Failed to set clipboard: file:///data/user/0/…/cache/probe-clip.txt exposed beyond app through ClipData.Item.getUri()` (`FileUriExposedException`, targetSdk ≥ 24). The system clipboard keeps the previous text, and pasting inside the app still works. |
+| Android → app | files | **not offered.** GTK advertises the `ClipDescription`'s MIME types; it doesn't build a `GdkFileList` or `text/uri-list`. Transom's `read_local_files` also requires `GFile::path()`, which content files lack. |
+
+- GTK serialises every format of the local provider as soon as the clipboard is
+  claimed: text, HTML and URI list, in `gdk_android_clipboard_send_to_remote` →
+  `gdk_android_clipboard_clipdata_from_provider_async`, and the error above came
+  67 ms after the claim. Transom's lazy `RemoteFiles`
+  provider, which downloads only when something pastes, would therefore download at
+  copy time.
+- Getting remote files out needs a `FileProvider` and `content://` URIs.
+  `gdkandroidcontentfile.c` already wraps content URIs as GFiles for reading.
+
+### Windows, tabs and fullscreen
+
+- **No window decorations or client-side moves.** The toplevel is undecorated, its
+  capabilities are maximize, fullscreen and minimize, and
+  `begin_move`/`begin_resize` are empty.
+- **Window size is fixed.** On this tablet-style emulator every window takes the
+  whole screen, and a requested default size (500×300) is ignored.
+- **A second window is a second task.** GTK starts another `ToplevelActivity` with
+  `NEW_TASK | MULTIPLE_TASK` and Android shows it full screen. Back closes it
+  (`close-request`). Detached tabs would take the same path; tab dragging wasn't
+  tried.
+- **Closed windows stay in Recents.** A closed window's task stays in Recents.
+  Opening it makes GTK claim the unbound activity
+  (`Gdk: Claiming unbound activity`), and the app's activate handler builds a new
+  main window.
+- **Fullscreen works.** The bounds become 1280×800 and the state includes
+  `FULLSCREEN`. Android shows its one-time "Viewing full screen" hint.
+- **Desktop windowing isn't covered.** A Googlebook uses freeform windows, and none
+  of the above was tried with them. The `sdk_gpc` desktop emulator image would be
+  the next step.
+
+![Transom's certificate dialog](android-gtk-exploration/transom-trust-dialog.png)
+
+### Lifecycle
+
+- **Background: the session drops about 6 s after Home.** `dumpsys netpolicy` shows
+  `UID=10222 … blocked_state={blocked=APP_BACKGROUND…}` with a firewall rule change
+  at 02:13:25.380, and FreeRDP logged "The connection transport layer failed" at
+  02:13:25.387. This Android 16 image blocks network access for apps in the
+  background a few seconds after they leave the foreground. Keeping a session alive means a foreground service, with its
+  notification and `FOREGROUND_SERVICE_*` permission, which is Java that neither
+  GTK nor Pixiewood provides. The other option is reconnecting when the app comes
+  back.
+- **Activity recreation works.** Changing the font scale (`fontScale` isn't in the
+  activity's `configChanges`) recreated the activity. The same `GdkSurface` detached
+  and rebound to the new Activity, the process survived, and the framebuffer stayed
+  exact. Rotation, size and density are in `configChanges`, so they only resize.
+  `keyboard` and `keyboardHidden` aren't, so attaching or detaching a keyboard
+  should recreate the activity in the same way (not tried).
+- **Process death means a fresh start.** After `am kill` in the background, the
+  next launch is a new process and a new `main()`, and session state is lost.
+- **Back keeps the process.** Back closes Transom's window, the process stays up,
+  and the next launch shows a new main window in the same process.
+- **Every exit crashes.** Whenever `main()` returns, the process dies with
+  `FORTIFY: pthread_mutex_lock called on a destroyed mutex` and SIGABRT in a
+  `hwuiTask` thread. GTK's runtime closes its exit fd so that the main thread calls
+  `exit()` (`gdkandroidruntime.c`). Presumably static destructors then run while
+  Android's HWUI threads are still running. Seen in every demo run; a parallel
+  exploration of another GTK app on this backend (Balun) sees the same.
+- **No vsync source.** `GdkAndroidChoreographerSource` fails because the GTK thread
+  has no `ALooper` when the display opens, so the frame clock isn't paced by the
+  display.
+
+### Audio and microphone
+
+- **Playback works.** rdpsnd loads FreeRDP's AAudio backend, and while grd played a
+  tone, AAudio opened and started a 44.1 kHz stereo output stream (`AAUDIO_OK`). The
+  emulator ran with `-no-audio`, so the sound itself wasn't heard or recorded.
+- **The microphone works once granted.** It needs `RECORD_AUDIO` in the manifest,
+  which Pixiewood can't express, plus a runtime grant. GTK has no API for Android's
+  runtime permission requests, so the grant came from
+  `adb shell pm grant`.
+  - With the grant, audin opened an AAudio input stream (`dir = INPUT`,
+    `AAUDIO_OK`). The emulator's silent input reached grd as RMS 0.
+  - Without it, audin loaded its backend, and the logs showed no input stream and no
+    error.
+
+### Storage and secrets
+
+- **Config sits on app-specific external storage.** GLib's user config directory is
+  `/storage/emulated/0/Android/data/<package>/files/etc`, and the data directory is
+  alongside it. Transom's profiles and certificate trust store would live there.
+  Other apps can't read it on Android 11+, but `adb shell` can, without `run-as`.
+  It's removed on uninstall.
+- **Don't keep anything in `files/`:** GTK's runtime empties it on every APK update
+  that changes assets.
+- **No keyring.** Transom compiles its fallback (`saving passwords isn't supported
+  on this platform`), and the login dialog shows no "remember" option. Android's
+  equivalent is the Keystore, through JNI.
+- **Missing icons.** Three of Transom's icons aren't bundled by GTK or libadwaita:
+  `computer-symbolic`, `document-edit-symbolic` and `network-offline-symbolic`. On
+  Linux they come from the Adwaita icon theme, and Android has none. The Sessions
+  tab, part of the header bar and the Disconnected page show the missing-image
+  placeholder.
+
+![Transom's login dialog, with no remember option](android-gtk-exploration/transom-login-dialog.png)
+
+### Size, start-up, memory, CPU
+
+| | |
+|---|---|
+| APK (debug, per ABI) | Transom 202 MB arm64-v8a, 196 MB x86_64; demo 234/227 MB; probe 168/161 MB |
+| Why so big | Gradle's `stripDebugDebugSymbols` reports "Unable to strip the following libraries, packaging them as they are". The arm64 libraries are 199 MB unstripped and **68 MB** after `llvm-strip --strip-unneeded` (21 MB zipped). Largest stripped: libgtk-4 15 MB, libtransom 11 MB, libharfbuzz-subset 5.1 MB, libcrypto 5.1 MB. 40 libraries in all. |
+| Start-up, Transom | From `am start` to the main window on screen (pixel poll, ±0.3 s): **warm 2.1–2.3 s** (n=5), **cold 7.4–8.0 s** after `pm clear` (n=3). Cold includes GTK's asset copy and the fontconfig cache. Android's own `TotalTime` is 1.07 s, its first frame, before GTK draws. |
+| Start-up, demo | 1.5 s from launch to the first picture from grd (local server) |
+| Memory (PSS) | Transom idle **72 MB** (RSS 196 MB); probe 90 MB; demo with a connected 2560×1488 grd session **220 MB** (native heap 166 MB, RSS 347 MB) |
+| CPU | 0% idle with a session open; busy repaint above |
+
+Release builds and R8 weren't tried; debug APKs are what Pixiewood's `build` makes.
+
+## Gaps between what Transom needs and what the backend provides
+
+| Transom needs | Android backend today | Where the work would be |
+|---|---|---|
+| Positional scancodes | Android keycodes as `hardware_keycode`, no scancode | TransomView: an Android table; GDK: exposing `getScanCode` (upstream question) |
+| System shortcuts in fullscreen | `inhibit_system_shortcuts` does nothing; Meta and Alt+Tab go to the system | GDK/Android; whether any app-level API exists for desktop-mode Android is unverified |
+| Sessions that survive the background | Network blocked about 6 s after Home | App: a foreground service (Java), or reconnecting |
+| Remote → local file copy | `file://` URIs rejected by `ClipData` | GDK: a FileProvider or content URIs; Transom: a staging directory it can share |
+| Local → remote file paste | No `GdkFileList` from content URIs; Transom needs `GFile::path()` | GDK and Transom (read through GFile streams, not paths) |
+| Lazy clipboard providers | Every format serialised at claim time | GDK (Android's `ClipData` is eager by design) |
+| Password storage | None | Transom: Keystore through JNI |
+| Microphone | No manifest mapping, no runtime request API | Pixiewood, GTK (a portal-like permission request) |
+| Zero-copy video | No dmabuf, Vulkan or AHardwareBuffer texture | GDK |
+| Icons from the system theme | No icon theme | Transom: bundle the icons it uses |
+| Windows that move and resize | Only on desktop windowing, untested | — |
+| A clean exit | SIGABRT at exit | GTK runtime |
+| A vsync-paced frame clock | No Choreographer on the GTK thread | GDK/Android |
+
+## Possible upstream reports (none filed)
+
+- **GTK (gdk/android):**
+  - `exit()` after `main()` returns aborts in `hwuiTask` (FORTIFY destroyed mutex).
+  - The Choreographer source fails for lack of a looper on the GTK thread.
+  - `shortcuts-inhibited` is hard-coded.
+  - Clipboard `file://` URIs throw `FileUriExposedException`.
+  - Clipboard formats are serialised eagerly.
+  - No scancode is exposed on key events.
+  - `SystemFilesystem` wipes `files/` on every asset change; at least document it.
+  - HOME and `XDG_CACHE_HOME` aren't set, which costs a fontconfig rescan on every
+    launch.
+- **Pixiewood:**
+  - The `no-appstream` libadwaita patch fails against libadwaita main and appears
+    unnecessary now.
+  - No way to declare permissions beyond internet.
+  - Gradle can't strip the libraries it packages.
+  - The README could mention the bin-as-shared-object route for Rust apps.
+- **FreeRDP:**
+  - With `WITH_LIBRARY_VERSIONING=OFF`, the `.pc` files name libraries that don't
+    exist.
+  - WinPR's Android Unicode and JNI helpers assume `JNI_OnLoad` ran, and assert
+    when it didn't. Reproduce by loading libwinpr as a dependency of a
+    `dlopen`ed library.
+- **OpenSSL / FreeRDP packaging:** the legacy provider needs `no-module` on Android.
+  Worth a line in FreeRDP's Android build docs.
+
+## How far from usable
+
+On a Googlebook with a keyboard, a usable build needs at least the following. The
+first two are small and in Transom's hands. The others need new Java and JNI glue,
+or changes in GTK:
+
+- **An Android scancode path.**
+- **Bundled icons.**
+- **A foreground service** (or reconnecting), so sessions survive the background.
+- **Keystore-backed passwords.**
+- **A clipboard file story.**
+
+System shortcut capture and zero-copy video depend on GTK.
+
+None of this has been checked on real hardware. The emulator rendered with Cairo, so
+performance, the launcher key, freeform windows and the hardware H.264 decoder are
+unknowns until the Mica (or the OnePlus 15) is on adb.
+
+Decisions that seem to be the maintainer's, noted and not acted on:
+
+- whether Android is a target at all;
+- whether Transom should own Java code (a foreground service, a FileProvider,
+  Keystore);
+- whether to bundle icons rather than rely on a theme;
+- whether a phone or tablet without a keyboard needs an on-screen keyboard path into
+  sessions;
+- how to distribute, given that nothing goes to Google Play.
+
+## Still open
+
+On the Mica (and the OnePlus 15), with the APKs from `build-app.sh`:
+
+- **The device itself:** `adb shell getprop ro.product.cpu.abilist`,
+  `ro.build.fingerprint`, `wm size` and `wm density`.
+- **Pixel check:** `scale-check.sh <serial> <densities…>`, which also shows whether
+  GL comes up (look for `renderer Gsk…` in the probe's info line).
+- **Rendering cost:** busy-repaint fps and CPU with GskGLRenderer; that is the
+  MemoryTexture upload cost.
+- **The keyboard:** compare `getScanCode` with the keycodes from the probe's key
+  log, and see what the Googlebook's launcher key and the Meta shortcuts do.
+- **Freeform windows:** second windows and resizing.
+- **Hardware H.264:** MediaCodec against Windows 11.
+- **Real audio:** output and microphone.
+
+Ideas not tried:
+
+- a version script for the exported symbols, and stripping in `cargo-build.sh`;
+- the desktop emulator image (`sdk_gpc_x86_64`) for freeform windows;
+- an `AKEYCODE` → scancode table in `transom-view-core` (cheap);
+- a minimal foreground service in the generated Java project;
+- importing MediaCodec output as an EGLImage through `GdkGLTextureBuilder` instead
+  of system memory;
+- building GTK with `-Dvulkan` for Android, if that's possible.
+
+## Where the code and evidence are
+
+- **The code:** [`experiments/android/`](../experiments/android/README.md) holds the
+  build container, SDK setup, FreeRDP build, Pixiewood manifests, the probe and the
+  demo wrapper, the pixel checker and the emulator script.
+- **Screenshots:** downscaled ones in
+  [`docs/android-gtk-exploration/`](android-gtk-exploration/).
+- **Full-size evidence (scratch, not in git):** full-size screenshots, logs and the
+  emulator are in `/var/tmp/android-explore.t1Hs/`. That includes
+  `scale-check/density-*.png`, `log-*.txt` (build logs), `linux-win11-check.txt` and
+  `shot-*.png`.

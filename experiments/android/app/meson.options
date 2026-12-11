@@ -1,0 +1,6 @@
+option('app_target', type: 'string', description: 'Meson target name; the APK loads lib<app_target>.so')
+option('cargo_manifest', type: 'string', description: 'Absolute path of the Cargo.toml to build')
+option('cargo_package', type: 'string', description: 'Cargo package to build')
+option('cargo_bin', type: 'string', description: 'Binary target of that package')
+option('adwaita', type: 'boolean', value: false, description: 'Build libadwaita too')
+option('native_prefix', type: 'string', value: '', description: 'Prebuilt native libraries, one <abi>/ prefix per ABI')
