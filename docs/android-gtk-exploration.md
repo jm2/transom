@@ -1,7 +1,7 @@
 # Transom on GTK's Android backend: findings
 
 - Date: 2026-12-10
-- Branch: `explore/android-gtk` (local only). Code: [`experiments/android/`](../experiments/android/README.md).
+- Branch: `explore/android-gtk`. Code: [`experiments/android/`](../experiments/android/README.md).
 - Status: exploration, not a plan. Nothing here changes Transom's Linux, macOS or
   Windows builds or CI.
 
@@ -9,17 +9,24 @@
 
 The unmodified Transom client (v0.1.4, `e98a58b`) builds for Android with
 Pixiewood. Its main window, connection flow, certificate and login dialogs, and
-TransomView with FreeRDP 3.34.2 all work on an Android 16 emulator, including real
-sessions against gnome-remote-desktop and Windows 11:
+TransomView with FreeRDP 3.34.2 all work on an Android 16 emulator and on a OnePlus
+15 (Android 17), including real sessions against gnome-remote-desktop and Windows 11:
 
-- **Rendering is pixel-exact.** Checked from screenshots at six densities, from 100%
+- **Rendering is pixel-exact with the Cairo renderer**, and within one or two colour
+  steps on the phone's GPU. Checked from screenshots at six densities, from 100%
   to 250% including 150%, 175% and 225%, and with in-process checks on real
   sessions. At some fractional scales, though, the last one or two pixel rows or
   columns fall off the screen, because GTK rounds the window size up.
-- **H.264 works**, through FreeRDP's experimental MediaCodec decoder.
+- **H.264 works**, through FreeRDP's experimental MediaCodec decoder. On the phone that
+  is the hardware decoder.
+- **The phone's GPU is fast enough:** it keeps about 60 frames/s with a third of the
+  view repainted every frame.
 
 What stops it being usable:
 
+- **Memory:** with GTK's GL renderer on the phone, graphics memory grows whenever the
+  picture changes and isn't given back. Under a heavy load Android killed the app
+  ([details](#the-gl-renderer-leaks-graphics-memory)). The cause isn't known.
 - **Keyboard:** TransomView reads Android key codes as XKB key codes, so the remote
   gets the wrong keys.
 - **Background:** Android cuts an RDP session's network about 6 s after the app
@@ -30,11 +37,10 @@ What stops it being usable:
 - **Missing pieces:** the backend has no shortcut inhibiting, no runtime permission
   requests, no vsync source on its thread, and every exit ends in a crash.
 
-The Mica (the Googlebook) never appeared in `adb devices`. The OnePlus 15 was paired
-at the end, but another project was using it. So **everything below was measured on
-the emulator**. The hardware questions (GL renderer performance, real keyboards and
-the launcher key, desktop windowing, hardware H.264) are still open;
-[Still open](#still-open) lists them with how to run each.
+The Mica (the Googlebook) never appeared in `adb devices`. Everything below was measured
+on the emulator, except the [OnePlus 15](#oneplus-15) section, which comes from about 25
+minutes on a real phone. Real keyboards, the launcher key and desktop windowing are still
+open; [Still open](#still-open) lists them with how to run each.
 
 ![Transom's main window on the emulator](android-gtk-exploration/transom-main.png)
 
@@ -52,6 +58,7 @@ the launcher key, desktop windowing, hardware H.264) are still open;
 | FreeRDP | 3.34.2, the Flatpak's source (sha256 `190007b45a08cccc9a46cd1f792e7e67680a2c545398a3a9a3e99b142e64ba94`) |
 | OpenSSL | 4.1.1 (sha256 `cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62`) |
 | Device | Emulator: `google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.F3/13894323:userdebug/dev-keys` (system image android-36 google_apis x86_64 r7). 2560×1600 at 320 dpi (scale 2), 8 vCPUs, 6 GB, hardware keyboard, `-gpu swangle_indirect -no-audio` |
+| Phone | OnePlus 15, CPH2749 (SM8850), LineageOS 24.0-20261202-NIGHTLY (Android 17, API 37), arm64-v8a only; Adreno 840, GLES driver 0842.53; 1272×2772 at 560 dpi (scale 3.5) |
 | Servers | gnome-remote-desktop 51.0 (Fedora 45 lab container, `scripts/test-servers.sh`); Windows 11 evaluation VM (`scripts/winvm.sh`) |
 | Apps | minSdk 31, targetSdk 36, debug builds, arm64-v8a and x86_64 |
 
@@ -175,9 +182,9 @@ pixels, which is 1274 device pixels, so the view asks the server for a desktop t
 columns wider than the screen. What is visible is exact, but the last one or two rows
 or columns of the remote desktop can't be seen.
 
-The framebuffer stays exact after Activity recreation. Fullscreen wasn't verified:
-Android's one-time hint was dimming the screen when the screenshot was taken, so the
-checker found no pattern.
+The framebuffer stays exact after Activity recreation. Fullscreen wasn't verified on the
+emulator, because Android's one-time hint was dimming the screen when the screenshot was
+taken. On the OnePlus 15 it was exact.
 
 ![The probe's coordinate pattern](android-gtk-exploration/probe-pattern.jpg)
 
@@ -398,6 +405,81 @@ this size wasn't tried: on a phone the remote desktop would be 1274×2194 at 350
 
 Release builds and R8 weren't tried; debug APKs are what Pixiewood's `build` makes.
 
+## OnePlus 15
+
+The arm64 APKs from `build-app.sh`, unchanged, over Wi-Fi adb. Sessions went through
+`adb reverse`, so network figures mean nothing here.
+
+| What | Result |
+|---|---|
+| Renderer | GskGLRenderer |
+| Probe pattern, from screenshots | 2,580,888 / 2,580,888 exact; in fullscreen 2,605,056 / 2,605,056 (the first 2048 rows) |
+| gnome-remote-desktop session, in-process check | 302–316 of 3,107,286 pixels differ, all by 1 |
+| Windows 11 session, in-process check | 2,993 of 3,107,286 pixels differ: 2,991 by 1, two by 2–3 |
+| H.264 from Windows 11 | `c2.qti.avc.decoder`, the hardware decoder, at 1274×2439 |
+| Audio out | AAudio stream open and started at 44.1 kHz. The phone's media volume was zero, so nobody heard it |
+| Transom start, `am start -W` | 4.6 s the first time, then 243, 251 and 267 ms |
+| Demo, process start to first picture | 2.0 s |
+| Transom idle | PSS 119 MB |
+| Demo connected, remote idle | PSS 259–264 MB, steady, 0% CPU |
+
+![Transom, and a live session with moving video, on the OnePlus 15](android-gtk-exploration/op15-transom-session.png)
+
+**Not strictly exact on this GPU.** The differing pixels in the gnome-remote-desktop
+session are on high-contrast text edges (a 0 becomes a 1, a 255 becomes a 254). A
+screenshot shows the same kind of difference, so it isn't only the check's readback. It
+can't be seen. It would fit the GPU's linear texture filter sampling slightly off-centre,
+which the probe's smooth gradients wouldn't show. That is a guess: nearest-neighbour
+filtering wasn't tried.
+
+**The clipped edge is real.** At scale 3.5 the last two columns are off screen, as on the
+emulator. With GL, the two rows that don't fit are lost at the top, under the status bar.
+
+**Repaint speed**, from the probe (its view is 1274×2029 here):
+
+| busy | painted | app CPU |
+|---|---|---|
+| 0% | 0 frames/s | 0% |
+| 10% | 60 frames/s | 44–45% |
+| 33% | 57–58 frames/s | 61–67% |
+| 100% | no figure: Android killed the app within 15 s | — |
+
+### The GL renderer leaks graphics memory
+
+Memory in the probe at the 10% load (four 256×256 textures a frame), from
+`dumpsys meminfo`:
+
+| | start | after about 30 s | 20 s after the load stopped |
+|---|---|---|---|
+| GskGLRenderer, PSS | 138 MB | 838 MB | 863 MB |
+| of which "Gfx dev" | 14 MB | 587 MB | 600 MB |
+| `GSK_RENDERER=cairo`, PSS | 106 MB | 112 MB | 113 MB |
+
+At 100% Android killed the probe: `reason=3 (LOW_MEMORY)`, RSS 1.4 GB. A real session does
+it too, more slowly: a small moving ball took PSS from 270 to 314 MB in 36 s, and it was
+330 MB 25 s after the video ended.
+
+What narrows it down:
+
+- GTK's own cache doesn't grow. `GSK_DEBUG=cache` reports a steady 50 textures.
+- `GSK_CACHE_TIMEOUT=0`, which frees unused textures before every frame, makes it about
+  four times faster: 79 MB/s of "Gfx dev" against 18 MB/s.
+- `GDK_GL_DISABLE=buffer-storage` and `base-instance` change nothing.
+- The same load on Linux (GTK 4.24.2, GskGLRenderer, amdgpu) is flat, GPU memory included.
+  That is an older GTK than the phone's, so it doesn't clear GTK.
+- `experiments/android/gles-texture-test` creates, draws and deletes the same textures
+  without GTK. On the same phone it stayed at 1–4 MB in every deletion pattern tried. It
+  only sees graphics memory mapped into the process, which is where GTK's growth shows up.
+
+So it takes something GTK does that the small test doesn't. Not tried: the same GTK
+revision on Linux, another GPU, and drawing to a real window in the small test.
+
+### Exits
+
+Started without its argument file, the demo exits at once. The first exit was the SIGABRT
+seen on the emulator. Android then restarted the app several times within half a second,
+and those exits were SIGSEGVs in ART's JIT thread.
+
 ## Gaps between what Transom needs and what the backend provides
 
 | Transom needs | Android backend today | Where the work would be |
@@ -414,11 +496,14 @@ Release builds and R8 weren't tried; debug APKs are what Pixiewood's `build` mak
 | A surface size that fits the screen | Rounded up: up to 2 px cut off at fractional scales | GDK |
 | Icons from the system theme | No icon theme | Transom: bundle the icons it uses |
 | Windows that move and resize | Only on desktop windowing, untested | — |
+| Steady memory in a long session | Graphics memory grows with GskGLRenderer on an Adreno 840 | Unknown: GTK or the driver |
 | A clean exit | SIGABRT at exit | GTK runtime |
 | A vsync-paced frame clock | No Choreographer on the GTK thread | GDK/Android |
 
 ## Possible upstream reports (none filed)
 
+- **GTK (gsk/gpu):** graphics memory grows with GskGLRenderer on an Adreno 840. The cause
+  needs finding first.
 - **GTK (gdk/android):**
   - The logical surface size is rounded up, so content can extend past the window's
     edge at fractional scales.
@@ -458,11 +543,11 @@ or changes in GTK:
 - **Keystore-backed passwords.**
 - **A clipboard file story.**
 
-System shortcut capture and zero-copy video depend on GTK.
+System shortcut capture and zero-copy video depend on GTK. So, possibly, does the graphics
+memory leak, and a long session isn't safe until that is fixed. `GSK_RENDERER=cairo` avoids
+it, but its repaint speed on the phone wasn't measured.
 
-None of this has been checked on real hardware. The emulator rendered with Cairo, so
-performance, the launcher key, freeform windows and the hardware H.264 decoder are
-unknowns until the Mica (or the OnePlus 15) is on adb.
+The launcher key and freeform windows are unknowns until the Mica is on adb.
 
 Decisions that seem to be the maintainer's, noted and not acted on:
 
@@ -476,25 +561,20 @@ Decisions that seem to be the maintainer's, noted and not acted on:
 
 ## Still open
 
-The OnePlus 15 is a CPH2749 on LineageOS 24.0-20261202-NIGHTLY (Android 17, API 37),
-arm64-v8a only, with an Adreno GPU and a 1272×2772 screen at 560 dpi. The Balun
-exploration reports, not checked here, that GTK picks GskGLRenderer on it, and that
-blocking socket reads there can return `EINTR`.
+- **The graphics memory leak:** its cause, and whether the Mica's GPU shows it. Watch
+  "Gfx dev" in `adb shell dumpsys meminfo <package>` while the probe is busy.
 
-On the Mica and the OnePlus 15, with the arm64 APKs from `build-app.sh` (check the
-Mica's ABI first):
+On the Mica, with the APKs from `build-app.sh`:
 
 - **The device itself:** `adb shell getprop ro.product.cpu.abilist`,
   `ro.build.fingerprint`, `wm size` and `wm density`.
 - **Pixel check:** `scale-check.sh <serial> <densities…>`, which also shows whether
   GL comes up (look for `renderer Gsk…` in the probe's info line).
-- **Rendering cost:** busy-repaint fps and CPU with GskGLRenderer; that is the
-  MemoryTexture upload cost.
 - **The keyboard:** compare `getScanCode` with the keycodes from the probe's key
   log, and see what the Googlebook's launcher key and the Meta shortcuts do.
 - **Freeform windows:** second windows and resizing.
-- **Hardware H.264:** MediaCodec against Windows 11.
-- **Real audio:** output and microphone.
+
+On either device: audio someone can hear, the microphone, battery and long sessions.
 
 Ideas not tried:
 

@@ -344,6 +344,12 @@ fn build(app: &gtk::Application) {
             log!("busy set to {next}%");
         });
     }
+    // PROBE_BUSY=10 starts a load without a click, for headless runs.
+    if let Some(pct) = std::env::var("PROBE_BUSY").ok().and_then(|v| v.parse::<u32>().ok()) {
+        control.busy_percent.store(pct, Ordering::Relaxed);
+        busy.set_label(&format!("Busy: {pct}%"));
+        log!("busy set to {pct}%");
+    }
     {
         let app = app.clone();
         second.connect_clicked(move |_| {
