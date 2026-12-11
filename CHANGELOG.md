@@ -9,14 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Android:** packages for Android 12 and later, on arm64 and x86_64: phones, tablets,
-  Chromebooks and Googlebooks. It is the same app, through GTK's Android backend, with
-  what Android needs: `rdp://` links and `.rdp` files from other apps, passwords encrypted
-  with a key from Android's Keystore, the on-screen keyboard, a notification that keeps
-  sessions connected while the window is hidden, and fullscreen on desktop Android.
-  Devices (folders, printers, smart cards, USB), files on the clipboard and screen
-  readers aren't available there. The packages are on the releases page, not on Google
-  Play.
+- **Android:** a package for Android 12 and later, on arm64 and x86_64 alike: phones,
+  tablets, Chromebooks and Googlebooks. It is the same app, through GTK's Android
+  backend, with what Android needs: `rdp://` links and `.rdp` files from other apps,
+  passwords encrypted with a key from Android's Keystore, the on-screen keyboard, a
+  notification that keeps sessions connected while the window is hidden, and fullscreen
+  on desktop Android. Devices (folders, printers, smart cards, USB), files on the
+  clipboard and screen readers aren't available there. The package is on the releases
+  page, not on Google Play.
 - Touch screens, on every platform: tap to click, drag, long press for a right click,
   two fingers to scroll.
 - Narrow windows, down to 320 pixels wide: the connection page and the tabs fit.

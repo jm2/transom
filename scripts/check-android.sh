@@ -5,7 +5,7 @@
 # still there some seconds later. A library that doesn't load, a permission that is
 # missing or a crash in GTK's start ends it before that.
 #
-#   scripts/check-android.sh dist/transom-android-x86_64.apk
+#   scripts/check-android.sh dist/transom-android.apk
 #
 # adb picks the device, or ANDROID_SERIAL names it.
 set -euo pipefail

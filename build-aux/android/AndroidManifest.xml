@@ -16,10 +16,12 @@
   <uses-permission android:name="android.permission.RECORD_AUDIO"/>
   <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
   <uses-feature android:name="android.hardware.microphone" android:required="false"/>
+  <!-- extractNativeLibs: the package has both architectures' libraries, compressed, and
+       Android unpacks the device's when it installs it. -->
   <application
       android:name=".TransomApplication"
       android:allowBackup="false"
-      android:extractNativeLibs="false"
+      android:extractNativeLibs="true"
       android:icon="@mipmap/ic_launcher"
       android:label="Transom"
       android:supportsRtl="true"

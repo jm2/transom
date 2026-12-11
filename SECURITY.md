@@ -22,7 +22,7 @@ The AppImage, macOS and Windows packages contain their own FreeRDP, FFmpeg, Open
 and other libraries, and the Flatpak builds FreeRDP from a pinned source, so none of
 them gets your distribution's security updates. The AppImage builds FreeRDP from the
 same pinned source as the Flatpak and takes the rest from Debian 13; the macOS and
-Windows packages take theirs from Homebrew and MSYS2. The Android packages build that
+Windows packages take theirs from Homebrew and MSYS2. The Android package builds that
 FreeRDP too, and OpenSSL, GTK and the rest from pinned sources (no FFmpeg). When FreeRDP, FFmpeg, OpenSSL
 or another library that handles what a server sends publishes a security fix, Transom
 rebuilds and releases these packages. The daily
@@ -32,7 +32,7 @@ and get fixes from the distribution; they require FreeRDP 3.33.1 or later, as ol
 releases have known security problems a server can exploit (on Debian 13, the .deb
 takes it from trixie-backports).
 
-The Android packages check server certificates against the CA certificates that come
+The Android package checks server certificates against the CA certificates that come
 with Android, not those a user or a device administrator added, and carry OpenSSL's
 legacy provider too.
 
@@ -57,7 +57,7 @@ source tarballs are checked against their projects' signing keys before their pi
 
 ## Verifying a download
 
-The Android packages are signed with the project's own key, and Android installs an
+The Android package is signed with the project's own key, and Android installs an
 update only if it has the same one. The other packages aren't signed yet: no Developer ID or notarisation for macOS (the app is
 signed ad hoc, so macOS asks before its first launch), no Authenticode signature for
 Windows (SmartScreen may warn), no GPG signature for the `.deb`, `.rpm` or Arch packages,

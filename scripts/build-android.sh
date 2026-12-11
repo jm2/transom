@@ -16,10 +16,12 @@ usage() {
 Transom — Android package helper, on x86_64 Linux.
 
 Usage:
-  scripts/build-android.sh aarch64|x86_64 [--clippy]
+  scripts/build-android.sh [aarch64] [x86_64] [--clippy]
 
-Writes dist/transom-android-ARCH.apk, for Android 12 and later: phones, tablets,
-Chromebooks and Googlebooks. It builds, in target/android/:
+Writes dist/transom-android.apk, for Android 12 and later: phones, tablets,
+Chromebooks and Googlebooks. It has Transom for each architecture named, or for both:
+aarch64 (arm64), and x86_64 for Intel and AMD Chromebooks and the emulator. Android
+installs the device's own. For each, it builds in target/android/ARCH/:
   - GTK, libadwaita and what they need, with Meson (build-aux/android/);
   - OpenSSL, and the FreeRDP release the Flatpak manifest names;
   - Transom, with Cargo's locked dependency graph;
@@ -40,23 +42,26 @@ The helper installs nothing: a missing tool stops it before any build work.
 EOF
 }
 
-arch=${1:-}
-case $arch in
-    aarch64) abi=arm64-v8a openssl=android-arm64 simd=(-Dpixman:a64-neon=enabled) ;;
-    x86_64) abi=x86_64 openssl=android-x86_64 simd=(-Dpixman:sse2=enabled -Dpixman:ssse3=enabled) ;;
-    -h | --help) usage; exit 0 ;;
-    --sdk-packages) printf '%s\n' "platforms;$PLATFORM" "build-tools;$BUILD_TOOLS" "ndk;$NDK"; exit 0 ;;
-    *) usage >&2; exit 2 ;;
-esac
-[[ ${2:---clippy} == --clippy ]] || { usage >&2; exit 2; }
-triple=$arch-linux-android
+arches=() clippy=
+for a in "$@"; do
+    case $a in
+        aarch64 | x86_64) [[ " ${arches[*]} " == *" $a "* ]] || arches+=("$a") ;;
+        --clippy) clippy=1 ;;
+        -h | --help) usage; exit 0 ;;
+        --sdk-packages) printf '%s\n' "platforms;$PLATFORM" "build-tools;$BUILD_TOOLS" "ndk;$NDK"; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+((${#arches[@]})) || arches=(aarch64 x86_64)
 sdk=${ANDROID_HOME:-/nonexistent}
 ndk=$sdk/ndk/$NDK
 toolchain=$ndk/toolchains/llvm/prebuilt/linux-x86_64
 tools=$sdk/build-tools/$BUILD_TOOLS
 android_jar=$sdk/platforms/$PLATFORM/android.jar
 
-check_rust "$triple"
+for a in "${arches[@]}"; do
+    check_rust "$a-linux-android"
+done
 for path in "$toolchain" "$tools" "$android_jar"; do
     [[ -e $path ]] || problem "$path (is ANDROID_HOME set?)"
 done
@@ -73,10 +78,17 @@ report_problems "scripts/build-android.sh --help lists the Android SDK's parts."
 aux=$PWD/build-aux/android
 manifest=build-aux/flatpak/io.github.jm2.Transom.yml
 work=$PWD/target/android
-out=$work/$arch
 downloads=$work/downloads
-root=$out/root
-lib=$root/lib/$abi
+
+# for_arch ARCH: point what follows at ARCH's build, in target/android/ARCH/.
+for_arch() {
+    arch=$1 triple=$1-linux-android out=$work/$1
+    case $arch in
+        aarch64) abi=arm64-v8a openssl=android-arm64 simd=(-Dpixman:a64-neon=enabled) ;;
+        x86_64) abi=x86_64 openssl=android-x86_64 simd=(-Dpixman:sse2=enabled -Dpixman:ssse3=enabled) ;;
+    esac
+    root=$out/root lib=$out/root/lib/$abi
+}
 
 # unpack URL SHA256 DIR: the release tarball, checked, into the new directory DIR.
 unpack() {
@@ -103,7 +115,7 @@ hardening=(-fstack-protector-strong -D_FORTIFY_SOURCE=2)
 
 # ---- the libraries ----
 build_gtk() {
-    info "GTK and libadwaita"
+    info "GTK and libadwaita ($arch)"
     # Meson unpacks the sources beside the project file, so give it a copy.
     cp -r "$aux"/{meson.build,subprojects} "$out/src/"
     printf "[constants]\ntoolchain = '%s'\narch = '%s'\nabi = '%s'\napi = '%s'\nhardening = [%s]\n" \
@@ -122,10 +134,10 @@ build_gtk() {
 }
 
 build_openssl() {
-    info "OpenSSL"
+    info "OpenSSL ($arch)"
     unpack "$OPENSSL_URL" "$OPENSSL_SHA256" "$out/src/openssl"
-    # no-module: the legacy provider (NTLM's MD4) goes into libcrypto, because the
-    # libraries stay inside the APK, where OpenSSL finds no module.
+    # no-module: the legacy provider (NTLM's MD4) goes into libcrypto, because OpenSSL
+    # would look for modules in a folder of its build's, which an app doesn't have.
     (
         cd "$out/src/openssl"
         export ANDROID_NDK_ROOT=$ndk PATH=$toolchain/bin:$PATH
@@ -144,7 +156,7 @@ mapfile -t freerdp_options < <(awk '/^  - name:/ { f = $3 == "freerdp" }
     f && /^      - -D/ { print $2 }' "$manifest")
 
 build_freerdp() {
-    info "FreeRDP"
+    info "FreeRDP ($arch)"
     local options=("${freerdp_options[@]}")
     # Then Android's own. Not there: CUPS, PC/SC, PulseAudio, FFmpeg, Kerberos and
     # libusb; for sound and H.264 Android has AAudio and MediaCodec. Unicode is
@@ -192,7 +204,8 @@ mkdir -p "$downloads"
 # Their inputs: this script up to here, FreeRDP's lines of the manifest, and the files it reads.
 inputs=$({ sed '/^inputs=/q' scripts/build-android.sh; echo "$freerdp_url $freerdp_sha256 ${freerdp_options[*]}"
     find "$aux"/{android.cross,meson.build,subprojects} -type f -print0 | sort -z | xargs -0 cat; } | sha256sum)
-if [[ $(cat "$root/inputs" 2>/dev/null) != "$inputs" ]]; then
+build_libraries() {
+    [[ $(cat "$root/inputs" 2>/dev/null) != "$inputs" ]] || return 0
     rm -rf "${out:?}"/{src,build,root}
     mkdir -p "$out"/{src,build}
     build_gtk
@@ -201,57 +214,68 @@ if [[ $(cat "$root/inputs" 2>/dev/null) != "$inputs" ]]; then
     unpack "$ICONS_URL" "$ICONS_SHA256" "$root/icons"
     collect_licences
     echo "$inputs" > "$root/inputs"
-fi
+}
 
 # ---- Transom ----
 # GTK's Android runtime opens libtransom.so and calls its main(). Cargo builds a program:
 # linked with -shared it becomes that library, with the main() Rust gives every program.
 # -u keeps the functions that only Java calls, and they and main() are all it exports.
-info "Transom"
-env=${triple//-/_}
-clang=$toolchain/bin/$triple$MIN_SDK-clang
-echo '{ global: main; Java_io_github_jm2_transom_*; local: *; };' > "$out/exports.map"
-flags="-Clink-arg=-shared -Clink-arg=-Wl,-soname,libtransom.so -Clink-arg=-Wl,--version-script=$out/exports.map"
-for f in init event; do
-    flags+=" -Clink-arg=-Wl,-u,Java_io_github_jm2_transom_Platform_$f"
+build_transom() {
+    info "Transom ($arch)"
+    local env=${triple//-/_} clang=$toolchain/bin/$triple$MIN_SDK-clang flags f
+    echo '{ global: main; Java_io_github_jm2_transom_*; local: *; };' > "$out/exports.map"
+    flags="-Clink-arg=-shared -Clink-arg=-Wl,-soname,libtransom.so -Clink-arg=-Wl,--version-script=$out/exports.map"
+    for f in init event; do
+        flags+=" -Clink-arg=-Wl,-u,Java_io_github_jm2_transom_Platform_$f"
+    done
+    (
+        # Either would replace the flags above.
+        unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+        export "CARGO_TARGET_${env^^}_LINKER=$clang" "CARGO_TARGET_${env^^}_RUSTFLAGS=$flags"
+        export "CC_$env=$clang" "AR_$env=$toolchain/bin/llvm-ar"
+        export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_PATH='' PKG_CONFIG_LIBDIR="$lib/pkgconfig"
+        export PKG_CONFIG_SYSROOT_DIR="$root"
+        # bindgen: the NDK's own libclang, which doesn't find its headers by itself.
+        export LIBCLANG_PATH="$toolchain/lib"
+        export "BINDGEN_EXTRA_CLANG_ARGS_$env=--sysroot=$toolchain/sysroot --target=$triple$MIN_SDK -resource-dir $(echo "$toolchain"/lib/clang/*)"
+        if [[ -n $clippy ]]; then
+            # The allowed lint doesn't recognise what thread_local! expands to for Android.
+            cargo clippy --release --locked -p transom -p transom-android --target "$triple" \
+                --target-dir "$out/cargo" -- -D warnings -A clippy::missing_const_for_thread_local
+        fi
+        cargo build --release --locked -p transom --target "$triple" --target-dir "$out/cargo"
+    )
+}
+
+# libtransom.so, the libraries it needs and those they need, not the others built with them.
+package_libraries() {
+    local strip=$toolchain/bin/llvm-strip to=$apk/lib/$abi needed=(libtransom.so) i so
+    mkdir -p "$to"
+    "$strip" --strip-unneeded -o "$to/libtransom.so" "$out/cargo/$triple/release/transom"
+    for ((i = 0; i < ${#needed[@]}; i++)); do
+        for so in $("$toolchain/bin/llvm-readelf" -d "$to/${needed[i]}" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
+            [[ -f $lib/$so && ! -f $to/$so ]] || continue
+            "$strip" --strip-unneeded -o "$to/$so" "$lib/$so"
+            needed+=("$so")
+        done
+    done
+}
+
+apk=$work/apk
+rm -rf "${apk:?}"
+for a in "${arches[@]}"; do
+    for_arch "$a"
+    build_libraries
+    build_transom
+    package_libraries
 done
-(
-    # Either would replace the flags above.
-    unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-    export "CARGO_TARGET_${env^^}_LINKER=$clang" "CARGO_TARGET_${env^^}_RUSTFLAGS=$flags"
-    export "CC_$env=$clang" "AR_$env=$toolchain/bin/llvm-ar"
-    export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_PATH='' PKG_CONFIG_LIBDIR="$lib/pkgconfig"
-    export PKG_CONFIG_SYSROOT_DIR="$root"
-    # bindgen: the NDK's own libclang, which doesn't find its headers by itself.
-    export LIBCLANG_PATH="$toolchain/lib"
-    export "BINDGEN_EXTRA_CLANG_ARGS_$env=--sysroot=$toolchain/sysroot --target=$triple$MIN_SDK -resource-dir $(echo "$toolchain"/lib/clang/*)"
-    if [[ -n ${2:-} ]]; then
-        # The allowed lint doesn't recognise what thread_local! expands to for Android.
-        cargo clippy --release --locked -p transom -p transom-android --target "$triple" \
-            --target-dir "$out/cargo" -- -D warnings -A clippy::missing_const_for_thread_local
-    fi
-    cargo build --release --locked -p transom --target "$triple" --target-dir "$out/cargo"
-)
 
 # ---- the package ----
 info "The package"
-apk=$out/apk
-rm -rf "${apk:?}"
 share=$apk/assets/share
-mkdir -p "$apk"/{classes,stubs,"lib/$abi",res/mipmap-xxxhdpi} "$share"/{glib-2.0/schemas,icons/Adwaita,licenses/transom}
+mkdir -p "$apk"/{classes,stubs,res/mipmap-xxxhdpi} "$share"/{glib-2.0/schemas,icons/Adwaita,licenses/transom}
 
-strip=$toolchain/bin/llvm-strip
-"$strip" --strip-unneeded -o "$apk/lib/$abi/libtransom.so" "$out/cargo/$triple/release/transom"
-# The libraries it needs, and those they need; not the others built with them.
-needed=(libtransom.so)
-for ((i = 0; i < ${#needed[@]}; i++)); do
-    for so in $("$toolchain/bin/llvm-readelf" -d "$apk/lib/$abi/${needed[i]}" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
-        [[ -f $lib/$so && ! -f $apk/lib/$abi/$so ]] || continue
-        "$strip" --strip-unneeded -o "$apk/lib/$abi/$so" "$lib/$so"
-        needed+=("$so")
-    done
-done
-
+# The same for every architecture; these are the last one's.
 # GTK unpacks assets/etc and assets/share, where fontconfig, GLib and GTK then look.
 cp -r "$root/etc" "$apk/assets/"
 cp -r "$root"/share/{fontconfig,gtk-4.0,xml} "$share/"
@@ -286,8 +310,9 @@ find "$apk/stubs" "$root/java" "$aux/java" -name '*.java' -print0 |
     xargs -0 javac -nowarn -Xlint:none --release 17 -cp "$android_jar" -d "$apk/classes"
 find "$apk/classes" -name '*.class' -print0 |
     xargs -0 "$tools/d8" --release --min-api "$MIN_SDK" --lib "$android_jar" --output "$apk"
-# The libraries are used from inside the package, so they aren't compressed.
-(cd "$apk" && zip -q -X transom.apk classes.dex && zip -q -X -0 -r transom.apk lib)
+# Compressed, which makes the package less than half the size: Android unpacks the
+# libraries for the device's architecture when it installs it.
+(cd "$apk" && zip -q -X transom.apk classes.dex && zip -q -X -9 -r transom.apk lib)
 "$tools/zipalign" -P 16 4 "$apk/transom.apk" "$apk/aligned.apk"
 
 key=$work/debug.keystore
@@ -295,5 +320,5 @@ key=$work/debug.keystore
     -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Transom debug build"
 mkdir -p dist
 "$tools/apksigner" sign --ks "$key" --ks-pass pass:android --v1-signing-enabled false --v4-signing-enabled false \
-    --out "dist/transom-android-$arch.apk" "$apk/aligned.apk"
-ls -l "dist/transom-android-$arch.apk"
+    --out dist/transom-android.apk "$apk/aligned.apk"
+ls -l dist/transom-android.apk

@@ -9,7 +9,7 @@
 | Arch Linux | pkg.tar.zst | `build-aux/arch/PKGBUILD` (committed HEAD, `scripts/build-linux.sh --arch-pkg`); `build-aux/arch/PKGBUILD.aur` (AUR, release tarball) | Requires `freerdp>=2:3.33.1` (Arch's FreeRDP has epoch 2) |
 | macOS 13+ (Apple silicon) | .app / .dmg | `scripts/build-macos.sh --dmg` (Homebrew) | Ad-hoc signed; not notarised yet. Brings Mozilla's CA certificates, an empty OpenSSL configuration and OpenSSL's legacy provider; the launcher points OpenSSL and GIO at them, not at Homebrew's prefix (`scripts/check-macos-bundle.sh --hide-homebrew` checks, in CI) |
 | Windows 10/11 x64, arm64 | portable .zip, Inno Setup installer | `scripts/build-windows.ps1 [-InnoSetup]` (MSYS2 CLANG64/CLANGARM64) | Unsigned. The installer registers `.rdp` and `rdp://` (optional task, off by default). Brings Mozilla's CA certificates (`etc\ssl\cert.pem`) and OpenSSL's legacy provider (`lib\ossl-modules\`), where MSYS2's relocatable OpenSSL looks |
-| Android 12+ (API 31), arm64 and x86_64 | .apk | `scripts/build-android.sh aarch64\|x86_64` (Meson, the Android SDK and NDK; no Gradle) | Builds GTK, libadwaita and what they need from the releases and commits pinned in `build-aux/android/subprojects/`, OpenSSL, and the Flatpak's FreeRDP with Android's options (no Kerberos, USB, printers or smart cards; sound through AAudio, H.264 through MediaCodec). GTK's Android runtime loads Transom as a library and calls its `main`. Signed with the project's key ([below](#android-signing)); not on Google Play |
+| Android 12+ (API 31), arm64 and x86_64 | .apk | `scripts/build-android.sh [aarch64] [x86_64]` (Meson, the Android SDK and NDK; no Gradle) | One package for both architectures, with their libraries compressed: Android unpacks the device's when it installs it. Builds GTK, libadwaita and what they need from the releases and commits pinned in `build-aux/android/subprojects/`, OpenSSL, and the Flatpak's FreeRDP with Android's options (no Kerberos, USB, printers or smart cards; sound through AAudio, H.264 through MediaCodec). GTK's Android runtime loads Transom as a library and calls its `main`. Signed with the project's key ([below](#android-signing)); not on Google Play |
 
 The three desktop `scripts/build-*` helpers take the same modes as Tributary's and Balun's
 (`--help` / `-Help` lists them) and check every build dependency before building, naming
@@ -83,11 +83,11 @@ keytool -exportcert -keystore transom-android.p12 -alias transom | sha256sum | c
     gh variable set ANDROID_CERTIFICATE_SHA256 --repo jm2/transom
 ```
 
-The release workflow's `android` job builds each package with a throwaway key.
-`android-sign`, which checks out and runs nothing of the project's, signs them again with
+The release workflow's `android` job builds the package with a throwaway key.
+`android-sign`, which checks out and runs nothing of the project's, signs it again with
 this one, and stops the release unless the certificate is the one
 `ANDROID_CERTIFICATE_SHA256` names. Without the secrets and the variable a release stops
-there. Only a tagged release gets the key: a dry run's packages, and CI's, keep the
+there. Only a tagged release gets the key: a dry run's package, and CI's, keep the
 throwaway one.
 
 Repository secrets can be read by any workflow run from a branch of this repository, so
@@ -111,7 +111,8 @@ to WrapDB's older release, and on glib.wrap drop its patch. Where a security fix
 before WrapDB has it, point the wrap at the new release's commit and keep WrapDB's build
 files, as `libffi.wrap` and `libjpeg-turbo.wrap` do, and update their `# Release` line,
 which the daily check reads. `scripts/check-android.sh APK` then checks that the package
-runs on a connected device or emulator; CI does that for x86_64 on Android 12.
+runs on a connected device or emulator; CI does that on Android 12, with the package's
+x86_64 libraries.
 
 ## Licence notices
 

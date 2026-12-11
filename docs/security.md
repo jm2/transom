@@ -287,8 +287,8 @@ pins in `build-aux/android/`, the check reads the pins themselves.
 On Android, FreeRDP checks server certificates against Android's own CA certificates,
 the ones it ships (`system:` in its key store), and not CAs that a user or a device
 administrator installed: a server whose certificate one of those signed is trusted on
-first use instead. OpenSSL's legacy provider is built into its library, as it can't be
-loaded from inside the package. Android grants the package the network, a foreground
+first use instead. OpenSSL's legacy provider is built into its library, as OpenSSL would
+look for it in a folder an app doesn't have. Android grants the package the network, a foreground
 service with its notification (sessions with the window hidden), and, when you allow
 them, notifications and the microphone; with the window hidden, Android cuts the
 microphone off. Android's device-to-device transfer copies Transom's connections and

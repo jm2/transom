@@ -157,7 +157,7 @@ the details.
 | Arch Linux | `transom-x86_64.pkg.tar.zst` | `sudo pacman -U transom-x86_64.pkg.tar.zst` |
 | macOS 13+ (Apple silicon) | `transom-macos-aarch64.dmg` | Drag to Applications. The app isn't notarised yet: when macOS blocks the first launch, choose **Open Anyway** in System Settings → Privacy & Security |
 | Windows 10/11 (x64, arm64) | `transom-windows-*-setup.exe`, `.zip` | Run the installer (it can register `.rdp` files and `rdp://` links), or unzip and run `bin\transom.exe` |
-| Android 12+: arm64 (phones, tablets, Arm Chromebooks, Googlebooks), x86_64 (Intel and AMD Chromebooks) | `transom-android-aarch64.apk`, `transom-android-x86_64.apk` | Open it on the device, and allow the app you opened it with to install apps; or `adb install transom-android-aarch64.apk`, which a Chromebook needs (with Android 12 or later in it). It isn't on Google Play, and isn't registered for Google's [developer verification](docs/known-issues.md) |
+| Android 12+ (phones, tablets, Chromebooks, Googlebooks; arm64 and x86_64) | `transom-android.apk` | Open it on the device, and allow the app you opened it with to install apps; or `adb install transom-android.apk`, which a Chromebook needs (with Android 12 or later in it). It isn't on Google Play, and isn't registered for Google's [developer verification](docs/known-issues.md) |
 
 The `.deb`, `.rpm` and Arch packages use the system's FreeRDP and require 3.33.1 or newer:
 older releases have known security problems that a hostile server can exploit. Debian 13's
@@ -314,9 +314,9 @@ newer, Ninja, CMake, gperf and GLib's tools:
 ```sh
 yes | sdkmanager --licenses
 scripts/build-android.sh --sdk-packages | xargs -d '\n' sdkmanager --install
-rustup target add aarch64-linux-android
-scripts/build-android.sh aarch64            # dist/transom-android-aarch64.apk; or x86_64
-adb install -r dist/transom-android-aarch64.apk
+rustup target add aarch64-linux-android x86_64-linux-android
+scripts/build-android.sh            # dist/transom-android.apk; or name one: aarch64, x86_64
+adb install -r dist/transom-android.apk
 ```
 
 The first build makes GTK, OpenSSL and FreeRDP from pinned sources; later ones only

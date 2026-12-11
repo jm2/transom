@@ -14,8 +14,10 @@ Transom: libadwaita's adaptive layout, the session view, FreeRDP.
 1. **The same app** (ADR 0002): no separate Android frontend, no web view. Differences
    are small `cfg(target_os = "android")` branches. What suits a small or touched screen
    (the narrow layout, touch input) applies on every platform.
-2. **Android 12 (API 31) and later, arm64 and x86_64.** One package each, with the
-   architecture names the other packages have.
+2. **Android 12 (API 31) and later, arm64 and x86_64, in one package.** Android installs
+   the libraries for the device's architecture, so nobody has to know which to download.
+   They are compressed in the package, which Android allows when it unpacks them at
+   install: 38 MB to download rather than 93, and 81 MB installed.
 3. **No Gradle, no container, no Pixiewood.** `scripts/build-android.sh` runs Meson for
    GTK, then OpenSSL's, FreeRDP's and Cargo's builds, then `aapt2`, `javac`, `d8` and
    `apksigner` from the SDK. Every source is pinned in the repository. FreeRDP is the
@@ -40,6 +42,7 @@ Transom: libadwaita's adaptive layout, the session view, FreeRDP.
 - No devices and no files on the clipboard: Android gives apps no paths or drivers for
   them that FreeRDP could use. No screen reader either, until GTK's Android backend has
   accessibility.
-- CI builds and lints both architectures, and starts the x86_64 package on Android 12.
+- CI builds and lints both architectures, and starts the package on Android 12, with its
+  x86_64 libraries.
   GitHub's arm64 runners lack the virtualisation the emulator needs, so arm64 is tested by
   hand.
