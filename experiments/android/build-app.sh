@@ -26,6 +26,13 @@ if [ ! -f .pixiewood/pixiewood.ini ]; then
 	"$PIXIEWOOD" prepare -s "$ANDROID_HOME" -a "$ANDROID_EXPLORE/mini-studio" "$app.xml"
 fi
 "$PIXIEWOOD" generate
+# GTK main leaks every uploaded texture since 5873a71c63. Once upstream fixes it the patch
+# stops applying and is skipped. GTK_LEAK_FIX=0 leaves an unpatched tree alone.
+fix="$here/patches/gtk-upload-image-leak.patch"
+if [ "${GTK_LEAK_FIX:-1}" = 1 ] && git -C subprojects/gtk apply --check "$fix" 2>/dev/null; then
+	git -C subprojects/gtk apply "$fix"
+	echo "applied $(basename "$fix")"
+fi
 # Pixiewood derives only INTERNET from the metainfo (<requires><internet>); other
 # permissions have no mapping. EXTRA_PERMISSIONS="RECORD_AUDIO ..." adds them to the
 # generated manifest between generate and build.

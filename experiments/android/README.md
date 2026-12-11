@@ -21,7 +21,7 @@ apps.
 | `build-app.sh <app>` | Builds one app's APKs (`FRESH=1` starts over; `EXTRA_PERMISSIONS="RECORD_AUDIO"` adds manifest permissions Pixiewood can't express). |
 | `rust/probe` | `transom-probe`: a TransomView fed by a synthetic engine that paints a pattern in which every pixel encodes its own coordinates. Buttons for busy repaint, a second window, fullscreen, inhibit shortcuts, and copying and pasting text and files. It logs to logcat (`rust-stdio` tag). `PROBE_BUSY=10` starts the 10% load without a tap; it also builds and runs on Linux with plain `cargo run`. |
 | `rust/view-demo` | `transom-view-demo`: `crates/transom-view/examples/transom-view-demo.rs`, copied at build time with its argument parsing and audio settings swapped for Android-friendly ones (see its `build.rs`). |
-| `patches/gtk-upload-image-leak.patch` | Fixes GTK main's texture leak. `build-app.sh` doesn't apply it. |
+| `patches/gtk-upload-image-leak.patch` | Fixes GTK main's texture leak. `build-app.sh` applies it unless `GTK_LEAK_FIX=0`. |
 | `patches/gtk-upload-leak.c` | Shows that leak in plain GTK on Linux. The build line is at the top of the file. |
 | `gles-texture-test/main.c` | Creates, draws and deletes textures in plain GLES, without GTK, and prints the Adreno memory mapped into the process. Build: `$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android37-clang -O2 -o gltest main.c -lEGL -lGLESv3`. Push it to `/data/local/tmp` and run `gltest MODE [FRAMES] [bgra\|rgba\|r8]` in `adb shell`, where MODE is `info`, `reuse`, `finish`, `now`, or how many frames later to delete (1–15). |
 | `check-pattern.py` | Finds the probe's pattern in a screenshot and counts the pixels that are exactly right. Exits 0 when every one is. |
