@@ -476,7 +476,9 @@ from the DRM `fdinfo` counters, two runs each:
 | `5873a71c63` | 512, 1140 MB | 1728, 2348 MB | 2920, 3556 MB |
 | `98775b2981` (the phone's) with the fix | 80, 84 MB | 80, 78 MB | 66, 70 MB |
 
-`98775b2981` without the fix grew at the same rate. With it, the 100% load stays flat too.
+A small GTK program without Transom,
+[`gtk-upload-leak.c`](../experiments/android/patches/gtk-upload-leak.c), shows the same, and
+shows that the Vulkan renderer leaks too. `98775b2981` without the fix grew at the same rate. With it, the 100% load stays flat too.
 As of 2026-12-10 no GTK release contains the commit and GTK main has no fix. **The fixed
 GTK hasn't been run on the phone.**
 
