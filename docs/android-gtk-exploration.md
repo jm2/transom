@@ -27,7 +27,8 @@ What stops it being usable:
 - **Memory:** with GTK's GL renderer on the phone, graphics memory grows whenever the
   picture changes and isn't given back. Under a heavy load Android killed the app
   ([details](#the-gl-renderer-leaks-graphics-memory)). This is a five-day-old bug in GTK's
-  main branch, not in any release, with a one-line fix that works on Linux.
+  main branch, not in any release, with a one-line fix that works on Linux and on the
+  phone.
 - **Keyboard:** TransomView reads Android key codes as XKB key codes, so the remote
   gets the wrong keys.
 - **Background:** Android cuts an RDP session's network about 6 s after the app
@@ -39,8 +40,8 @@ What stops it being usable:
   requests, no vsync source on its thread, and every exit ends in a crash.
 
 The Mica (the Googlebook) never appeared in `adb devices`. Everything below was measured
-on the emulator, except the [OnePlus 15](#oneplus-15) section, which comes from about 25
-minutes on a real phone. Real keyboards, the launcher key and desktop windowing are still
+on the emulator, except the [OnePlus 15](#oneplus-15) section, which comes from about half an
+hour on a real phone. Real keyboards, the launcher key and desktop windowing are still
 open; [Still open](#still-open) lists them with how to run each.
 
 ![Transom's main window on the emulator](android-gtk-exploration/transom-main.png)
@@ -443,7 +444,7 @@ emulator. With GL, the two rows that don't fit are lost at the top, under the st
 | 0% | 0 frames/s | 0% |
 | 10% | 60 frames/s | 44–45% |
 | 33% | 57–58 frames/s | 61–67% |
-| 100% | no figure: Android killed the app within 15 s | — |
+| 100% | no figure: Android killed the app within 15 s (58 frames/s, 84% CPU with the [fix](#the-gl-renderer-leaks-graphics-memory)) | — |
 
 ### The GL renderer leaks graphics memory
 
@@ -479,8 +480,23 @@ from the DRM `fdinfo` counters, two runs each:
 A small GTK program without Transom,
 [`gtk-upload-leak.c`](../experiments/android/patches/gtk-upload-leak.c), shows the same, and
 shows that the Vulkan renderer leaks too. `98775b2981` without the fix grew at the same rate. With it, the 100% load stays flat too.
-As of 2026-12-10 no GTK release contains the commit and GTK main has no fix. **The fixed
-GTK hasn't been run on the phone.**
+As of 2026-12-10 no GTK release contains the commit and GTK main has no fix.
+
+**On the OnePlus 15 the fix holds.** The probe, built from the same GTK with the patch
+(2026-12-11):
+
+| load, GskGLRenderer | "Gfx dev" | PSS | painted | app CPU |
+|---|---|---|---|---|
+| idle | 13 MB | 150 MB | — | — |
+| 10% for 30 s | 12 MB (587 MB without the fix) | 161 MB | 61 frames/s | 43% |
+| 33% for 15 s | 21 MB | 175 MB | 60 frames/s | 59% |
+| 100% for 40 s | 23 MB (killed within 15 s without the fix) | 203 MB | 58 frames/s | 84% |
+
+The Balun exploration ran its app with the patch on the same phone: 60 s of live 1080i
+video, "Gfx dev" between 1.0 and 2.7 MB.
+
+`GSK_RENDERER=cairo` on the phone painted 62, 59 and 47 frames/s at 10%, 33% and 100%, but
+with 343–365% CPU. It works as a fallback, at four to eight times the CPU cost.
 
 Dead ends on the way there:
 
@@ -493,7 +509,7 @@ Dead ends on the way there:
 - The first Linux comparison used GTK 4.24.2, which is flat, and so pointed at Android. It
   was the wrong comparison; the same revision on Linux leaks.
 - The Balun exploration saw flat resident memory while playing video on the same phone and
-  GTK revision. Its frames go through the same function, so they probably leak as well.
+  GTK revision. Its frames go through the same function, so they probably leaked as well.
   Resident memory may miss large textures; that wasn't checked.
 
 ### Exits
@@ -583,9 +599,6 @@ Decisions that seem to be the maintainer's, noted and not acted on:
 
 ## Still open
 
-- **The graphics memory fix on the phone:** rebuild the APKs with the patch, then watch
-  "Gfx dev" in `adb shell dumpsys meminfo <package>` while the probe is busy.
-
 On the Mica, with the APKs from `build-app.sh`:
 
 - **The device itself:** `adb shell getprop ro.product.cpu.abilist`,
@@ -602,7 +615,8 @@ Ideas not tried:
 
 - an optimised GTK build. Balun's exploration found that `-O2` halves fontconfig's first
   scan, and that calling `FcInit()` in `main()` before GTK starts keeps that scan from
-  blocking the UI thread, which on a first launch can bring up "isn't responding";
+  blocking the UI thread, which on a first launch can bring up "isn't responding". With
+  that call, Balun had no such dialog in 17 cold launches on the OnePlus 15;
 - a version script for the exported symbols, and stripping in `cargo-build.sh`;
 - the desktop emulator image (`sdk_gpc_x86_64`) for freeform windows;
 - an `AKEYCODE` → scancode table in `transom-view-core` (cheap);
