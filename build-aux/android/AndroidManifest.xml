@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- scripts/build-android.sh adds the version and the SDK levels. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.jm2.transom">
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+  <!-- GTK raises a window with it. -->
+  <uses-permission android:name="android.permission.REORDER_TASKS"/>
+  <!-- SessionService: sessions go on with the window hidden. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+  <!-- Android 17: the launcher key and Alt+Tab go to a fullscreen session. -->
+  <uses-permission android:name="android.permission.CAPTURE_KEYBOARD"/>
+  <!-- Asked for when a connection shares the microphone. -->
+  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+  <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+  <uses-feature android:name="android.hardware.microphone" android:required="false"/>
+  <application
+      android:name=".TransomApplication"
+      android:allowBackup="false"
+      android:extractNativeLibs="false"
+      android:icon="@mipmap/ic_launcher"
+      android:label="Transom"
+      android:supportsRtl="true"
+      android:theme="@style/Theme.Transom">
+    <meta-data android:name="gtk.android.lib_name" android:value="transom"/>
+    <activity
+        android:name="org.gtk.android.ToplevelActivity"
+        android:configChanges="density|keyboard|keyboardHidden|layoutDirection|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+        android:enableOnBackInvokedCallback="true"
+        android:exported="true"
+        android:resizeableActivity="true"
+        android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <activity
+        android:name=".OpenActivity"
+        android:configChanges="density|keyboard|keyboardHidden|layoutDirection|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+        android:excludeFromRecents="true"
+        android:exported="true"
+        android:launchMode="singleTask"
+        android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="rdp"/>
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <data android:scheme="content"/>
+        <data android:mimeType="application/x-rdp"/>
+        <data android:mimeType="application/rdp"/>
+      </intent-filter>
+    </activity>
+    <service
+        android:name=".SessionService"
+        android:exported="false"
+        android:foregroundServiceType="specialUse">
+      <property
+          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="Keeps remote desktop sessions connected while their window is hidden"/>
+    </service>
+  </application>
+</manifest>

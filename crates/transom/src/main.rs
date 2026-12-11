@@ -12,19 +12,42 @@ mod session;
 mod window;
 
 fn main() -> gtk::glib::ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                "transom=info,transom_view=info,transom_view_freerdp=info".into()
-            }),
-        )
-        .with_writer(std::io::stderr)
-        .init();
+    let log = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "transom=info,transom_view=info,transom_view_freerdp=info".into()),
+    );
+    #[cfg(not(target_os = "android"))]
+    log.with_writer(std::io::stderr).init();
+    #[cfg(target_os = "android")]
+    {
+        log.with_ansi(false).with_writer(|| SystemLog).init();
+        std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
+        transom_android::init_fonts();
+    }
     #[cfg(unix)]
     disable_core_dumps();
     // Before GTK or FreeRDP load any DLL.
     transom_view_freerdp::restrict_dll_search();
-    app::run()
+    let status = app::run();
+    #[cfg(target_os = "android")]
+    transom_android::exit();
+    status
+}
+
+/// An Android app has no stderr, but GTK sends what GLib prints there to the system log.
+#[cfg(target_os = "android")]
+struct SystemLog;
+
+#[cfg(target_os = "android")]
+impl std::io::Write for SystemLog {
+    fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+        gtk::glib::g_printerr!("{}", String::from_utf8_lossy(text));
+        Ok(text.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// No core dumps: one would hold the session's password, and whatever else was in

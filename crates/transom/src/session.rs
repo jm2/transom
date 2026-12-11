@@ -31,6 +31,8 @@ pub struct Session {
     state: Rc<AppState>,
     page: RefCell<Option<adw::TabPage>>,
     closing: Cell<bool>,
+    /// Connecting or connected ([`AppState::sessions_changed`]).
+    pub running: Cell<bool>,
     /// The last server prompt's answer, applied once it logs in: `Some(Some(pw))`
     /// saves `pw`, `Some(None)` (Remember Password off) forgets a saved one.
     pending_remember: RefCell<Option<Option<SecretString>>>,
@@ -92,6 +94,8 @@ impl Session {
         view.set_platform_keyboard(|| transom_view::PlatformKeyboard {
             iso: transom_macos::keyboard_is_iso(),
         });
+        #[cfg(target_os = "android")]
+        view.set_platform_scan_code(transom_android::scan_code);
         let root = gtk::Overlay::new();
         root.set_child(Some(&view));
         let overlay = adw::Bin::new();
@@ -107,6 +111,7 @@ impl Session {
             state,
             page: RefCell::new(None),
             closing: Cell::new(false),
+            running: Cell::new(false),
             pending_remember: RefCell::new(None),
             auth_failures: Cell::new(0),
             skip_saved_password: Cell::new(false),
@@ -307,6 +312,7 @@ impl Session {
         self.view.connect_disconnected(move |_, reason| {
             let Some(s) = weak.upgrade() else { return };
             s.set_loading(false);
+            s.set_running(false);
             if s.closing.get() {
                 return;
             }
@@ -415,8 +421,13 @@ impl Session {
                 return;
             }
             let config = profile.session_config(password);
-            if let Err(e) = s.view.connect_session(&s.state.engine, config) {
-                s.show_error(&e.to_string(), false);
+            #[cfg(target_os = "android")]
+            if profile.microphone {
+                transom_android::ask_for_microphone();
+            }
+            match s.view.connect_session(&s.state.engine, config) {
+                Ok(()) => s.set_running(true),
+                Err(e) => s.show_error(&e.to_string(), false),
             }
         });
     }
@@ -541,8 +552,15 @@ impl Session {
         retry.grab_focus();
     }
 
+    fn set_running(&self, running: bool) {
+        if self.running.replace(running) != running {
+            self.state.sessions_changed();
+        }
+    }
+
     /// Disconnect without blocking; the app waits for teardown at exit.
     fn drain(&self) {
+        self.set_running(false);
         if let Some(f) = self.view.close() {
             self.state.draining.borrow_mut().push(f);
         }

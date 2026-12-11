@@ -1,6 +1,6 @@
 # cargo-deny configuration. The libraries are Apache-2.0 and the app GPL-3.0-or-later;
 # dependencies must be compatible with both. GPL is not in `allow`: only the GPL crates
-# themselves (the app and its macOS helper) may carry it, through the exceptions below,
+# themselves (the app and its platform helpers) may carry it, through the exceptions below,
 # so a GPL dependency anywhere in the graph (the libraries included) fails the check.
 
 [graph]
@@ -39,12 +39,17 @@ allow = ["GPL-3.0-or-later"]
 crate = "transom-macos"
 allow = ["GPL-3.0-or-later"]
 
+[[licenses.exceptions]]
+crate = "transom-android"
+allow = ["GPL-3.0-or-later"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-# Keep the GPL macOS helper out of the Apache-2.0 libraries: only the app may use it.
+# Keep the GPL platform helpers out of the Apache-2.0 libraries: only the app may use them.
 deny = [
+    { crate = "transom-android", wrappers = ["transom"], reason = "GPL-3.0-or-later; only the transom app may depend on it" },
     { crate = "transom-macos", wrappers = ["transom"], reason = "GPL-3.0-or-later; only the transom app may depend on it" },
 ]
 

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="sessions">Connected sessions</string>
+  <string name="connected">Connected to a remote computer</string>
+  <string name="connected_many">Connected to %d remote computers</string>
+  <string name="disconnect">Disconnect</string>
+  <string name="unreadable">Transom couldn\'t read the file</string>
+</resources>

@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The C libraries inside Transom's APK: GTK and libadwaita with what they need, from
+# the sources pinned in subprojects/*.wrap. scripts/build-android.sh cross-compiles and installs them,
+# then builds OpenSSL, FreeRDP and Transom itself against the result.
+project('transom-android', 'c', 'cpp',
+  meson_version: '>= 1.9',
+  # scripts/build-android.sh gives those that a subproject's defaults would override.
+  default_options: [
+    'default_library=shared',
+    # Every optional feature is off unless it is turned on below.
+    'auto_features=disabled',
+
+    'gtk:android-backend=true',
+    'gtk:android-runtime=enabled',
+    'gtk:vulkan=enabled',
+    'gtk:media-gstreamer=disabled',
+    'gtk:introspection=disabled',
+    'gtk:build-demos=false',
+    'gtk:build-examples=false',
+    'gtk:build-tests=false',
+    'gtk:build-testsuite=false',
+    'libadwaita:introspection=disabled',
+    'libadwaita:vapi=false',
+    'libadwaita:tests=false',
+    'libadwaita:examples=false',
+    'glib:tests=false',
+    'pango:cairo=enabled',
+    'pango:fontconfig=enabled',
+    'pango:freetype=enabled',
+    'pango:introspection=disabled',
+    'pango:build-testsuite=false',
+    'pango:build-examples=false',
+    'cairo:fontconfig=enabled',
+    'cairo:freetype=enabled',
+    'cairo:png=enabled',
+    'cairo:zlib=enabled',
+    'cairo:glib=enabled',
+    'cairo:tests=disabled',
+    'fontconfig:nls=disabled',
+    'fontconfig:tests=disabled',
+    'fontconfig:tools=disabled',
+    'fontconfig:cache-build=disabled',
+    'freetype2:png=enabled', # colour emoji
+    'freetype2:mmap=enabled',
+    'fribidi:bin=false',
+    'fribidi:tests=false',
+    # PNG, JPEG and TIFF are GTK's own loaders; this is only what GTK still links.
+    'gdk-pixbuf:png=enabled',
+    'gdk-pixbuf:tiff=disabled',
+    'gdk-pixbuf:glycin=disabled',
+    'gdk-pixbuf:thumbnailer=disabled',
+    'gdk-pixbuf:documentation=false',
+    'gdk-pixbuf:man=false',
+    'gdk-pixbuf:tests=false',
+    'gdk-pixbuf:installed_tests=false',
+    'graphene:tests=false',
+    'harfbuzz:freetype=enabled',
+    'harfbuzz:glib=enabled',
+    'harfbuzz:gobject=enabled',
+    'harfbuzz:tests=disabled',
+    'harfbuzz:introspection=disabled',
+    'harfbuzz:docs=disabled',
+    'harfbuzz:utilities=disabled',
+    'libffi:tests=false',
+    'libxml2:push=enabled', # fontconfig reads its configuration with these
+    'libxml2:sax1=enabled',
+    'libjpeg-turbo:simd=disabled', # x86 only: its code there needs nasm; Arm's is C
+    'pcre2:grep=false',
+    'pcre2:test=false',
+    'pixman:gtk=disabled',
+    'pixman:libpng=disabled',
+    'pixman:tests=disabled',
+    'pixman:demos=disabled',
+  ],
+)
+
+dependency('libadwaita-1')

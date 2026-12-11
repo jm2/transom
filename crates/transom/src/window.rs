@@ -33,6 +33,8 @@ pub struct MainWindow {
     session_controls: gtk::Box,
     add_button: gtk::Button,
     switcher: adw::ViewSwitcher,
+    /// Takes the switcher's place, below, in a window too narrow for it.
+    switcher_bar: adw::ViewSwitcherBar,
     profiles: RefCell<Vec<Profile>>,
     inhibited: std::cell::Cell<bool>,
     /// The open "connect to … ?" confirmation, if any (answered by
@@ -107,6 +109,9 @@ impl MainWindow {
             .title("Transom")
             .default_width(1100)
             .default_height(720)
+            // A phone's: below this the layout doesn't fit.
+            .width_request(320)
+            .height_request(200)
             .build();
 
         // --- connections page ---
@@ -239,6 +244,13 @@ impl MainWindow {
         fullscreen.set_action_name(Some("win.fullscreen"));
         let session_controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         session_controls.append(&fullscreen);
+        if cfg!(target_os = "android") {
+            let keyboard = gtk::Button::from_icon_name("input-keyboard-symbolic");
+            keyboard.set_tooltip_text(Some("On-Screen Keyboard"));
+            keyboard.update_property(&[gtk::accessible::Property::Label("On-Screen Keyboard")]);
+            keyboard.set_action_name(Some("win.keyboard"));
+            session_controls.append(&keyboard);
+        }
         session_controls.append(&session_menu_button);
         header.pack_end(&session_controls);
 
@@ -246,6 +258,8 @@ impl MainWindow {
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&tab_bar);
         toolbar.set_content(Some(&toasts));
+        let switcher_bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
+        toolbar.add_bottom_bar(&switcher_bar);
         window.set_content(Some(&toolbar));
 
         let win = Rc::new(Self {
@@ -262,6 +276,7 @@ impl MainWindow {
             session_controls,
             add_button,
             switcher,
+            switcher_bar,
             profiles: RefCell::new(Vec::new()),
             inhibited: std::cell::Cell::new(false),
             pending_confirm: RefCell::new(None),
@@ -269,6 +284,11 @@ impl MainWindow {
         win.setup(&quick);
         win.refresh();
         win.update_chrome();
+        if cfg!(target_os = "android") {
+            // The address would get keyboard focus, and bring up the on-screen keyboard.
+            win.add_button.grab_focus();
+            keep_focus_visible(&win.window);
+        }
         win
     }
 
@@ -371,19 +391,92 @@ impl MainWindow {
         self.setup_fullscreen();
         self.setup_keyboard();
 
+        // A narrow window, or a phone.
+        let narrow = adw::Breakpoint::new(
+            adw::BreakpointCondition::parse("max-width: 550sp").expect("a valid condition"),
+        );
+        self.window.add_breakpoint(narrow);
+        let weak = Rc::downgrade(self);
+        self.window.connect_current_breakpoint_notify(move |_| {
+            if let Some(w) = weak.upgrade() {
+                w.update_chrome();
+            }
+        });
+
         let weak = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
             if let Some(w) = weak.upgrade() {
-                for i in (0..w.tab_view.n_pages()).rev() {
-                    let page = w.tab_view.nth_page(i);
-                    if let Some(s) = w.state.take_session(&page.child()) {
-                        s.close();
-                    }
+                if cfg!(target_os = "android") && !w.state.quitting.get() && w.go_back() {
+                    return glib::Propagation::Stop;
                 }
-                w.state.forget_window(&w);
+                w.closed();
             }
             glib::Propagation::Proceed
         });
+
+        // Android closed the window: its X on a desktop, or swiped away in Recents. GTK
+        // destroys its surface, and tells the window nothing more.
+        #[cfg(target_os = "android")]
+        {
+            let weak = Rc::downgrade(self);
+            self.window.connect_realize(move |window| {
+                let Some(surface) = window.surface() else {
+                    return;
+                };
+                let weak = weak.clone();
+                surface.connect_mapped_notify(move |surface| {
+                    if !surface.is_destroyed() {
+                        return;
+                    }
+                    let weak = weak.clone();
+                    glib::idle_add_local_once(move || {
+                        let Some(w) = weak.upgrade() else { return };
+                        // Not when Transom closed it itself.
+                        if w.state.has_window(&w) {
+                            w.closed();
+                            w.window.destroy();
+                        }
+                    });
+                });
+            });
+        }
+    }
+
+    /// The window is going: end its sessions, and forget it.
+    fn closed(&self) {
+        for i in (0..self.tab_view.n_pages()).rev() {
+            let page = self.tab_view.nth_page(i);
+            if let Some(s) = self.state.take_session(&page.child()) {
+                s.close();
+            }
+        }
+        self.state.forget_window(self);
+    }
+
+    /// Android's Back, which GTK reports as a request to close the window. Whether there
+    /// was somewhere to go back to: it never disconnects a session.
+    fn go_back(&self) -> bool {
+        if let Some(dialog) = self.window.visible_dialog() {
+            dialog.close();
+        } else if self.window.is_fullscreen() {
+            self.window.unfullscreen();
+        } else if self.stack.visible_child_name().as_deref() == Some("sessions") {
+            self.stack.set_visible_child_name("connections");
+        } else if self.tab_view.n_pages() > 0 {
+            #[cfg(target_os = "android")]
+            transom_android::move_to_back();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Close every session's tab.
+    #[cfg(target_os = "android")]
+    pub fn close_sessions(&self) {
+        for i in (0..self.tab_view.n_pages()).rev() {
+            self.tab_view.close_page(&self.tab_view.nth_page(i));
+        }
     }
 
     fn setup_actions(self: &Rc<Self>) {
@@ -463,6 +556,16 @@ impl MainWindow {
                 }
             }),
         );
+        if cfg!(target_os = "android") {
+            add(
+                "keyboard",
+                Box::new(|w| {
+                    if let Some(s) = w.active_session() {
+                        s.view.show_keyboard();
+                    }
+                }),
+            );
+        }
         add("screenshot", Box::new(|w| w.save_screenshot()));
         // For headless checks (TRANSOM_DEBUG_ACTIONS): accept a pending confirmation
         // with its defaults (nothing extra shared). Window actions are exported on
@@ -519,6 +622,9 @@ impl MainWindow {
                 adw::ToolbarStyle::Flat
             });
             w.toolbar.set_reveal_top_bars(!fs);
+            w.toolbar.set_reveal_bottom_bars(!fs);
+            #[cfg(target_os = "android")]
+            transom_android::set_fullscreen(fs);
             w.update_inhibit();
         });
         let motion = gtk::EventControllerMotion::new();
@@ -603,6 +709,8 @@ impl MainWindow {
         if want == self.inhibited.get() {
             return;
         }
+        #[cfg(target_os = "android")]
+        transom_android::capture_keyboard(want);
         let Some(toplevel) = self
             .window
             .surface()
@@ -620,6 +728,7 @@ impl MainWindow {
 
     fn update_chrome(&self) {
         let has_sessions = self.tab_view.n_pages() > 0;
+        let narrow = self.window.current_breakpoint().is_some();
         let in_sessions = self.stack.visible_child_name().as_deref() == Some("sessions");
         if !has_sessions && in_sessions {
             self.stack.set_visible_child_name("connections");
@@ -629,8 +738,13 @@ impl MainWindow {
         }
         let in_sessions = in_sessions && has_sessions;
         if let Some(ts) = self.switcher.parent().and_downcast::<gtk::Stack>() {
-            ts.set_visible_child_name(if has_sessions { "switcher" } else { "title" });
+            ts.set_visible_child_name(if has_sessions && !narrow {
+                "switcher"
+            } else {
+                "title"
+            });
         }
+        self.switcher_bar.set_reveal(has_sessions && narrow);
         self.tab_bar.set_visible(in_sessions);
         self.session_controls.set_visible(in_sessions);
         self.add_button.set_visible(!in_sessions);
@@ -907,29 +1021,74 @@ impl MainWindow {
             let (Some(w), Ok(file)) = (weak.upgrade(), res) else {
                 return;
             };
-            if let Some(path) = file.path()
-                && let Err(e) = tex.save_to_png(&path)
-            {
+            if let Err(e) = write_file(&file, &tex.save_to_png_bytes()) {
                 w.toast(&format!("Couldn't save screenshot: {e}"));
             }
         });
     }
 }
 
+/// The on-screen keyboard comes up after a field gets focus, and can leave a dialog too
+/// little height to show it: scroll there again when the window's size changes.
+fn keep_focus_visible(window: &adw::ApplicationWindow) {
+    window.connect_realize(|window| {
+        let Some(surface) = window.surface() else {
+            return;
+        };
+        let weak = window.downgrade();
+        surface.connect_layout(move |_, _, _| {
+            let weak = weak.clone();
+            // After the dialog has its new size.
+            glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+                let focus = weak.upgrade().and_then(|w| GtkWindowExt::focus(&w));
+                if let Some(focus) = focus
+                    && let Some(viewport) = focus.ancestor(gtk::Viewport::static_type())
+                    && let Ok(viewport) = viewport.downcast::<gtk::Viewport>()
+                {
+                    viewport.scroll_to(&focus, None);
+                }
+            });
+        });
+    });
+}
+
+/// Write a file the user picked, whole or not at all. Through GIO: on Android it belongs
+/// to another app, and what GTK gives as its path isn't one.
+pub fn write_file(file: &gio::File, bytes: &[u8]) -> Result<(), String> {
+    file.replace_contents(
+        bytes,
+        None,
+        false,
+        gio::FileCreateFlags::NONE,
+        gio::Cancellable::NONE,
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 /// Read an `.rdp` file, at most [`MAX_INPUT_BYTES`] of it, without blocking the main
 /// loop: a FIFO, a device such as `/dev/zero` or a huge file mustn't hang the window
 /// or fill memory before the size is checked.
 pub async fn read_rdp_file(file: &gio::File) -> Result<Vec<u8>, String> {
-    let stream = file
-        .read_future(glib::Priority::DEFAULT)
-        .await
-        .map_err(|e| e.to_string())?;
+    // GTK 4.24's files on Android crash outside the main thread, where GIO reads them if
+    // it isn't to block. They can't be a FIFO or a device.
+    const BLOCK: bool = cfg!(target_os = "android");
+    const CHUNK: usize = 64 * 1024;
+    let stream = if BLOCK {
+        file.read(gio::Cancellable::NONE)
+    } else {
+        file.read_future(glib::Priority::DEFAULT).await
+    }
+    .map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     loop {
-        let chunk = stream
-            .read_bytes_future(64 * 1024, glib::Priority::DEFAULT)
-            .await
-            .map_err(|e| e.to_string())?;
+        let chunk = if BLOCK {
+            stream.read_bytes(CHUNK, gio::Cancellable::NONE)
+        } else {
+            let priority = glib::Priority::DEFAULT;
+            stream.read_bytes_future(CHUNK, priority).await
+        }
+        .map_err(|e| e.to_string())?;
         if chunk.is_empty() {
             return Ok(bytes);
         }

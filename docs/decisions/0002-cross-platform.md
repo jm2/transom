@@ -53,5 +53,6 @@ without slowing down the GNOME work.
   - `scripts/build-macos.sh` makes a relocatable, ad-hoc-signed `.app` and `.dmg`;
   - `scripts/build-windows.ps1` makes a portable zip and an Inno Setup installer;
   - `docs/packaging.md` has the full matrix.
+- Android came later, the same way: ADR 0007.
 - Not yet: Developer ID signing and notarisation, and Authenticode (neither sibling
   has them either).

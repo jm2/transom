@@ -1,0 +1,20 @@
+[package]
+name = "transom-android"
+description = "Android glue for the Transom app: sessions in the background, physical keys, links, passwords"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+tracing.workspace = true
+
+[build-dependencies]
+# bindgen: the NDK's jni.h, as for FreeRDP. (The jni crate brings 20 more, syn 2 among
+# them; see the workspace's note on tracing.)
+bindgen = "0.73"

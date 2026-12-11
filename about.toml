@@ -5,7 +5,8 @@
 
 # Licences we accept, in the order cargo-about picks from an "A OR B" choice: MIT
 # first (a notice, no NOTICE-file duty), then the rest of deny.toml's `allow` list.
-# GPL-3.0-or-later is for the GPL workspace crates (transom, transom-macos) only;
+# GPL-3.0-or-later is for the GPL workspace crates (transom, transom-macos,
+# transom-android) only;
 # deny.toml enforces that.
 accepted = [
     "MIT",
@@ -33,6 +34,8 @@ targets = [
     "aarch64-apple-darwin",
     "x86_64-pc-windows-gnullvm",
     "aarch64-pc-windows-gnullvm",
+    "aarch64-linux-android",
+    "x86_64-linux-android",
 ]
 
 # Build scripts and tests run on the build machine; nothing of theirs is linked
