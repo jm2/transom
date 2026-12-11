@@ -22,7 +22,8 @@ The AppImage, macOS and Windows packages contain their own FreeRDP, FFmpeg, Open
 and other libraries, and the Flatpak builds FreeRDP from a pinned source, so none of
 them gets your distribution's security updates. The AppImage builds FreeRDP from the
 same pinned source as the Flatpak and takes the rest from Debian 13; the macOS and
-Windows packages take theirs from Homebrew and MSYS2. When FreeRDP, FFmpeg, OpenSSL
+Windows packages take theirs from Homebrew and MSYS2. The Android packages build that
+FreeRDP too, and OpenSSL, GTK and the rest from pinned sources (no FFmpeg). When FreeRDP, FFmpeg, OpenSSL
 or another library that handles what a server sends publishes a security fix, Transom
 rebuilds and releases these packages. The daily
 [Bundled libraries](.github/workflows/bundled-libraries.yml) workflow opens an issue
@@ -30,6 +31,10 @@ when their versions move. The .deb, .rpm and Arch packages use the system's libr
 and get fixes from the distribution; they require FreeRDP 3.33.1 or later, as older
 releases have known security problems a server can exploit (on Debian 13, the .deb
 takes it from trixie-backports).
+
+The Android packages check server certificates against the CA certificates that come
+with Android, not those a user or a device administrator added, and carry OpenSSL's
+legacy provider too.
 
 The macOS and Windows packages also carry Mozilla's CA certificates (as Homebrew and
 MSYS2 ship them), which FreeRDP checks server certificates against by default, and
@@ -52,10 +57,11 @@ source tarballs are checked against their projects' signing keys before their pi
 
 ## Verifying a download
 
-Release packages aren't signed yet: no Developer ID or notarisation for macOS (the app is
+The Android packages are signed with the project's own key, and Android installs an
+update only if it has the same one. The other packages aren't signed yet: no Developer ID or notarisation for macOS (the app is
 signed ad hoc, so macOS asks before its first launch), no Authenticode signature for
 Windows (SmartScreen may warn), no GPG signature for the `.deb`, `.rpm` or Arch packages,
-and no Flatpak repository. What each release has instead is a `SHA256SUMS.txt` over its
+and no Flatpak repository. What each release has for all of them is a `SHA256SUMS.txt` over its
 exact assets and GitHub build provenance for each asset, which ties it to the release
 workflow, the release tag and its commit. Check a download against both, with the
 [GitHub CLI](https://cli.github.com/) (`gh`), setting `f` to the file you downloaded.
@@ -102,11 +108,11 @@ it was built from the tag.
 
 The Flatpak is a single-file bundle, not a repository: `flatpak update` updates its
 GNOME runtime but never Transom itself. Install each new release's bundle to update
-(watch the repository's releases to hear of them). The AppImage, the macOS and Windows
-packages and the `.deb`, `.rpm` and Arch files don't update themselves either.
+(watch the repository's releases to hear of them). The AppImage, the macOS, Windows
+and Android packages and the `.deb`, `.rpm` and Arch files don't update themselves either.
 
 ## Security model
 
 [docs/security.md](docs/security.md) describes what Transom protects, how, and where
-it doesn't yet: the RDP engine runs inside Transom's process, and only the Flatpak
-sandbox contains it ([#18](https://github.com/jm2/transom/issues/18)).
+it doesn't yet: the RDP engine runs inside Transom's process, and only the Flatpak's
+and Android's sandboxes contain it ([#18](https://github.com/jm2/transom/issues/18)).

@@ -6,10 +6,11 @@ carries a `// SAFETY:` note, every `unsafe fn` a `# Safety` contract, and every 
 was written with AI assistance. Treat the notes as claims to check, not as evidence.
 This guide orders the review by risk: how directly data a server controls reaches the
 code. The rest of the workspace denies `unsafe` (`unsafe_code = "deny"`); the C API
-and macOS crates are small and not covered here.
+and macOS crates are small and not covered here. The Android crate has
+[its own section](#the-android-crate).
 
 `scripts/unsafe-inventory.py` prints every site by file and function, with line
-numbers, and flags any without a note. For each site, check two things:
+numbers, and flags any without a note (name `crates/transom-android` for that crate's). For each site, check two things:
 - the note states the real precondition;
 - the code around it actually establishes that precondition.
 
@@ -88,6 +89,18 @@ check that every handle and every `LocalAlloc` buffer is freed exactly once, tha
 owner and DACL pointers are used only while their security descriptor lives, and that
 `read_aces` reads an ACE's mask only when the ACE is long enough, and its SID only for
 the two types laid out as `ACCESS_ALLOWED_ACE`.
+
+## The Android crate
+
+`crates/transom-android` (about 30 sites, not reviewed by a person either) calls Java
+through JNI. No server data reaches it, but passwords pass through it, and so do links
+and `.rdp` files from other apps, web pages among them. Check:
+- `jni.rs`: each call runs on a thread attached to the JavaVM; local references end with
+  the frame `with_env` opens; a pending Java exception is cleared before the next call;
+  the array lengths are the array's own.
+- `platform.rs`: every method name and signature matches `Platform.java` in
+  `build-aux/android/java/`, and so do the two native methods it declares (`init`,
+  `event`), which Java may call from any thread.
 
 ## Tools
 

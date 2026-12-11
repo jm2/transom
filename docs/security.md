@@ -87,7 +87,8 @@ What Transom protects, from whom, and where it falls short. Report problems as
   session. If the server refuses it, Transom says so and connects without it.
 - Connections require TLS 1.2 or later (and OpenSSL security level 2), for the RD
   Gateway too.
-- Passwords go to the system keyring (Secret Service, Keychain or Credential Manager)
+- Passwords go to the system keyring (Secret Service, Keychain or Credential Manager; on
+  Android, Transom's own storage, encrypted with a key that Android's Keystore holds)
   only when you ask: Remember Password is off by default, and logging in with it off
   forgets a saved one, as does Forget Saved Password in the connection editor. They are
   never passed on a command line or in the environment.
@@ -96,7 +97,8 @@ What Transom protects, from whom, and where it falls short. Report problems as
   core size limit, which systemd-coredump honours; a crash collector that ignores the
   limit can still keep a dump. (Making the process non-dumpable would stop those too,
   but xdg-desktop-portal then refuses the app's requests outside Flatpak.) On Windows,
-  Windows Error Reporting isn't affected.
+  Windows Error Reporting isn't affected. On Android, a crash report (tombstone) holds
+  the crashing thread's stack and registers, not the whole memory.
 - FreeRDP's packet traces (`WLOG_LEVEL=TRACE`) include the password: don't enable them
   for a connection you care about.
 - The remote computer can read your clipboard only while the session has focus (in
@@ -110,7 +112,7 @@ What Transom protects, from whom, and where it falls short. Report problems as
   remote computer, including one copied while the remote is reading the clipboard.
   Transom recognises KDE's marker on Linux, and on macOS the concealed and transient
   markers, which it reads from the pasteboard itself.
-- On Windows, password managers' markers aren't recognised yet, and a copy made while
+- On Windows and Android, password managers' markers aren't recognised yet, and a copy made while
   the remote is reading the clipboard can slip through to it
   ([#21](https://github.com/jm2/transom/issues/21)).
 - Clipboard content is limited to 64 MiB each way, and images are checked by the size
@@ -160,6 +162,7 @@ folders there is the platform's, as the table shows.
 | Flatpak | `/app/etc/Transom/FreeRDP` | nobody (read-only) |
 | macOS | `etc/Transom/FreeRDP` in the Cellar folder of the Homebrew FreeRDP the package was built with (`/opt/homebrew/Cellar/freerdp/<version>`) | root, and if Homebrew is installed, whoever installed it and every administrator |
 | Windows | `C:\ProgramData\Transom\FreeRDP` | administrators, once Transom is installed for all users |
+| Android | `/etc/Transom/FreeRDP` | nobody (Android's read-only system image) |
 
 WinPR's settings are in the folder's `WinPR` subfolder. Machine-wide settings an
 administrator put in FreeRDP's own folder (`/etc/FreeRDP`) no longer apply to Transom:
@@ -226,10 +229,11 @@ Transom's privileges, next to your saved passwords and certificate trust.
 | Package | What contains an exploited engine |
 |---|---|
 | Flatpak | The sandbox: no home directory or host files (folders only through the file chooser), only Transom's own secrets (the Secret portal), device sockets only when you grant them; but see [its limits](#what-the-flatpak-sandbox-doesnt-contain): in an X11 session your other windows, and always the microphone |
+| Android | Android's app sandbox: no other app's data and no files of yours, only what you open in Transom; but the network (and what a VPN reaches), Transom's own saved connections, passwords and trusted certificates (which it could change, to send your next login elsewhere), your clipboard while its window has focus, and the microphone once you allow it |
 | AppImage, .deb, .rpm, Arch, macOS, Windows | Nothing: it runs as you, with your keyring and files |
 
 This is how other Linux RDP clients (Remmina, GNOME Connections) work too. For servers
-you don't control or don't trust, use the Flatpak, in a Wayland session.
+you don't control or don't trust, use the Flatpak, in a Wayland session, or Android.
 
 **Planned, not yet implemented:** the engine moves into a separate helper process,
 sandboxed on Linux (landlock, seccomp, no session bus, device access passed in only
@@ -269,6 +273,7 @@ engine runs in its own sandboxed process (above), which won't have them.
 | Flatpak | FreeRDP and pcsc-lite built from pinned sources; FFmpeg from the runtime's codecs-extra extension, the rest from the GNOME runtime | The runtime with Flathub's updates; FreeRDP and pcsc-lite with a Transom release |
 | AppImage | FreeRDP built from the Flatpak's pinned source, with its patches and options; the rest bundled from Debian 13 | With a Transom release |
 | macOS, Windows | Bundled from Homebrew and MSYS2 | With a Transom release |
+| Android | FreeRDP built from the Flatpak's pinned source, with Android's options; OpenSSL, GTK and the rest built from pinned sources; H.264 decoded by Android, outside Transom's process | With a Transom release; the H.264 decoder with Android's updates |
 
 Transom rebuilds and releases when one of these libraries publishes a security fix
 ([SECURITY.md](../SECURITY.md)); a daily workflow
@@ -276,7 +281,21 @@ Transom rebuilds and releases when one of these libraries publishes a security f
 `scripts/bundled-versions.py`) opens an issue when their versions move. Every library
 FreeRDP, WinPR and FFmpeg link is either watched or listed as deliberately not watched
 (encoders, which only encode), and building a package fails otherwise
-(`bundled-versions.py --closure`).
+(`bundled-versions.py --closure`); for Android, whose libraries are all built from the
+pins in `build-aux/android/`, the check reads the pins themselves.
+
+On Android, FreeRDP checks server certificates against Android's own CA certificates,
+the ones it ships (`system:` in its key store), and not CAs that a user or a device
+administrator installed: a server whose certificate one of those signed is trusted on
+first use instead. OpenSSL's legacy provider is built into its library, as it can't be
+loaded from inside the package. Android grants the package the network, a foreground
+service with its notification (sessions with the window hidden), and, when you allow
+them, notifications and the microphone; with the window hidden, Android cuts the
+microphone off. Android's device-to-device transfer copies Transom's connections and
+trusted certificates to a new device, but not usable passwords: their key stays in the
+old device's Keystore. GTK reads its settings and CSS from the app's folder in shared
+storage (`Android/data/io.github.jm2.transom`), which no other app can write, but a
+computer connected over USB to the unlocked device can.
 
 The macOS and Windows packages bring Mozilla's CA certificates and OpenSSL's legacy
 provider (MD4 and RC4, for NTLM and RDP licensing). Homebrew's libraries name files in
@@ -304,7 +323,7 @@ these paths, is still to do.
 ## The engine's `unsafe` code
 
 Transom's Rust code denies `unsafe` everywhere except where it calls C: the FreeRDP
-engine (`crates/transom-view-freerdp`), the C API and the macOS glue. The FreeRDP crate
+engine (`crates/transom-view-freerdp`), the C API, and the macOS and Android glue. The FreeRDP crate
 has about 200 `unsafe` blocks and functions, written with AI assistance; a line-by-line
 human review is still to come. [unsafe-review.md](unsafe-review.md) is its guide: every
 site, ordered by how directly a server's data reaches it.

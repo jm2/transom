@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Verify an upstream source tarball against its project's OpenPGP signature before its
-# SHA-256 is pinned (the Flatpak manifest's FreeRDP and pcsc-lite; the AppImage builds
-# the same FreeRDP).
+# SHA-256 is pinned (the Flatpak manifest's FreeRDP and pcsc-lite; the AppImage and the
+# Android packages build the same FreeRDP; and the Android packages' OpenSSL).
 #
 #   scripts/verify-upstream.sh URL [SHA256]  # fetch URL and URL.asc; print the SHA-256
 #                                            # to pin (and compare with SHA256 if given)
-#   scripts/verify-upstream.sh               # every pinned source in the manifest
+#   scripts/verify-upstream.sh               # every one of these pins
 #
-# Both projects sign each release tarball with a detached, armored signature next to
+# The projects sign each release tarball with a detached, armored signature next to
 # it (URL.asc), always with the same key. The keys are committed in
 # build-aux/upstream-keys/ and their primary fingerprints pinned below; the signature
 # must be good AND made by that key (gpgv's VALIDSIG names the primary key), so a
@@ -22,11 +22,15 @@
 #              from https://ludovic-rousseau.pages-perso.free.fr/gpg_key_E8F9C57E.txt
 #              (fingerprint: .../gpg_fingerprint_E8F9C57E.txt, and
 #              https://blog.apdu.fr/posts/2015/08/how-to-get-my-gpg-public-key/).
+#   OpenSSL:   B146 647E 45A7 B339 47AB  226B 2A2C 87D1 6169 2D40, OpenSSL
+#              <openssl@openssl.org>, from https://openssl-library.org/source/pubkeys.asc
+#              (fingerprint: doc/fingerprints.txt in its source).
 # Should a project change keys, check the new one against what it publishes, replace
 # the file and the fingerprint together, and say so in the pull request.
 #
-# Bumping a pin: put the new URL in build-aux/flatpak/io.github.jm2.Transom.yml, run
-# this with that URL, and pin the SHA-256 it prints. CI runs it with no argument.
+# Bumping a pin: put the new URL in build-aux/flatpak/io.github.jm2.Transom.yml (or
+# OpenSSL's in scripts/build-android.sh), run this with that URL, and pin the SHA-256 it
+# prints. CI runs it with no argument.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 MANIFEST=build-aux/flatpak/io.github.jm2.Transom.yml
@@ -44,6 +48,8 @@ project() {
             echo "freerdp 7703B333420E0AEF995EB4B3A49454A3FC909FD5" ;;
         https://pcsclite.apdu.fr/files/pcsc-lite-*.tar.*)
             echo "pcsc-lite F5E11B9FFE911146F41D953D78A1B4DFE8F9C57E" ;;
+        https://github.com/openssl/openssl/releases/download/*/openssl-*.tar.*)
+            echo "openssl B146647E45A7B33947AB226B2A2C87D161692D40" ;;
         *) return 1 ;;
     esac
 }
@@ -88,10 +94,11 @@ if (( $# )); then
     verify "$@"
     exit 0
 fi
-# Every archive in the manifest: a url: line, then its sha256: line.
+# Every archive in the manifest: a url: line, then its sha256: line. Then OpenSSL.
 n=0
 while read -r url sha; do
     verify "$url" "$sha"
     n=$((n + 1))
-done < <(awk '/^ *url: /{ u = $2; next } u && /^ *sha256: /{ print u, $2; u = "" }' "$MANIFEST")
-(( n == 2 )) || fail "expected the FreeRDP and pcsc-lite pins in $MANIFEST, verified $n"
+done < <(awk '/^ *url: /{ u = $2; next } u && /^ *sha256: /{ print u, $2; u = "" }' "$MANIFEST"
+    awk -F= '/^OPENSSL_URL=/{ u = $2 } /^OPENSSL_SHA256=/{ print u, $2 }' scripts/build-android.sh)
+(( n == 3 )) || fail "expected the FreeRDP, pcsc-lite and OpenSSL pins, verified $n"

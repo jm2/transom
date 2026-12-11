@@ -30,6 +30,44 @@ be reported upstream and re-checked.
   an event tap, which needs the Accessibility permission.
 - Repro: Windows, fullscreen session, press the Windows key.
 
+## GTK on Android: files from the system's picker crash worker threads
+
+- Seen: 2026-12-11, GTK 4.24.2. A file chosen in Android's picker is a
+  `GdkAndroidContentFile`. Its functions use the calling thread's JNI environment, which
+  GIO's worker threads don't have: `g_file_load_contents_async()` on one is a crash.
+  `g_file_get_path()` gives the content URI's path, which is no file's: only GIO can
+  write it.
+- Transom reads and writes such files on the GTK thread on Android (`read_rdp_file` and
+  `write_file` in `crates/transom/src/window.rs`).
+- Repro: Android, import an `.rdp` file after making `BLOCK` false in `read_rdp_file`.
+
+## Android: the launcher key and Alt+Tab stay with the system before Android 17
+
+- Applies to Android 12 to 16.
+- Only Android 17 (API 37) lets an app capture them, with the `CAPTURE_KEYBOARD`
+  permission. Transom asks for it in fullscreen.
+- Repro: Android 16 with a keyboard, fullscreen session, press the launcher key.
+
+## Android: no screen reader
+
+- Found 2026-12-11, in GTK 4.24.2's source: its Android backend has no accessibility
+  support, so TalkBack can't read Transom's window. Not tried on a device. Keyboard
+  navigation works.
+
+## Android: the microphone stops while the window is hidden
+
+- Found 2026-12-11, from Android's rules, not tried yet: Android gives a hidden app the
+  microphone only through a foreground service of the microphone type, and Transom's is
+  of the special-use type, so the remote computer gets silence until the window is back.
+
+## Android: Google's developer verification
+
+- From 2026-09-30 in Brazil, Indonesia, Singapore and Thailand, and in 2027 everywhere,
+  certified Android devices install apps only from developers Google has verified,
+  except with `adb` or a one-time "advanced flow" (a restart and a 24-hour wait).
+  Transom's package name and key aren't registered
+  (https://developer.android.com/developer-verification).
+
 ## gnome-remote-desktop: Unicode keyboard input limited to the session keymap
 
 - grd injects `TS_UNICODE_KEYBOARD_EVENT` as keysyms through mutter, which can only
