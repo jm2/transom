@@ -77,23 +77,25 @@ and its password somewhere safe outside GitHub too:
 ```sh
 keytool -genkeypair -keystore transom-android.p12 -storetype PKCS12 -alias transom \
     -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=Transom"   # asks for a password
-base64 -w0 transom-android.p12 | gh secret set ANDROID_KEYSTORE --repo jm2/transom
-gh secret set ANDROID_KEYSTORE_PASSWORD --repo jm2/transom          # asks for it again
+base64 -w0 transom-android.p12 |
+    gh secret set ANDROID_KEYSTORE --env android-release --repo jm2/transom
+gh secret set ANDROID_KEYSTORE_PASSWORD --env android-release --repo jm2/transom  # asks for it
 keytool -exportcert -keystore transom-android.p12 -alias transom | sha256sum | cut -d' ' -f1 |
     gh variable set ANDROID_CERTIFICATE_SHA256 --repo jm2/transom
 ```
+
+The secrets belong to the `android-release` environment, which only `v*` tags may deploy
+to (Settings → Environments; or `gh api -X PUT repos/jm2/transom/environments/android-release`
+with a custom deployment policy, then a `v*` tag policy). Repository secrets would be
+readable by a workflow run from any branch of this repository: `gh secret list --repo
+jm2/transom` should show no Android ones.
 
 The release workflow's `android` job builds the package with a throwaway key.
 `android-sign`, which checks out and runs nothing of the project's, signs it again with
 this one, and stops the release unless the certificate is the one
 `ANDROID_CERTIFICATE_SHA256` names. Without the secrets and the variable a release stops
-there. Only a tagged release gets the key: a dry run's package, and CI's, keep the
-throwaway one.
-
-Repository secrets can be read by any workflow run from a branch of this repository, so
-anyone who can push a branch could get the key into a run. To prevent that, put the two
-secrets in an environment that only `v*` tags may deploy to, and give `android-sign`
-`environment:` that environment's name.
+there. Only a tagged release uses the environment and gets the key: a dry run's
+package, and CI's, keep the throwaway one.
 
 The version code Android compares is made from the version (0.1.4 is 104), so a
 prerelease has the same one as its release, and minor and patch numbers stop at 99.
