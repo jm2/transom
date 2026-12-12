@@ -326,11 +326,14 @@ jobs:
 
   # Android installs an update only if it has the installed package's key, so every
   # release must be signed with the same one (docs/packaging.md). This job checks out
-  # nothing, so no project or build code runs beside the key.
+  # nothing, so no project or build code runs beside the key. The key is in the
+  # android-release environment, which only v* tags can use; a dry run has no tag, so
+  # it doesn't ask for the environment, and doesn't get the key.
   android-sign:
     name: Sign the Android package
     needs: [prepare, android]
     runs-on: ubuntu-24.04
+    environment: ${{ needs.prepare.outputs.tag != '' && 'android-release' || '' }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
