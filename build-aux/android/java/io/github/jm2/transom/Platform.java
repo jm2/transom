@@ -192,8 +192,11 @@ final class Platform implements Application.ActivityLifecycleCallbacks {
     private static final Set<String> asked = new HashSet<>();
     /** Permissions to ask for once the user has answered about the last one. */
     private static final List<String> toAsk = new ArrayList<>();
-    /** Android is asking the user about a permission, and drops other requests meanwhile. */
-    private static boolean asking;
+    /**
+     * The window where Android is asking the user about a permission: it drops that
+     * window's other requests meanwhile, and the user can be in another window.
+     */
+    private static Activity asking;
 
     /** Asks for a permission Transom doesn't have, once each time it runs. */
     private static void ask(String permission) {
@@ -206,8 +209,8 @@ final class Platform implements Application.ActivityLifecycleCallbacks {
     }
 
     private static void askNext() {
-        if (!asking && current != null && !toAsk.isEmpty()) {
-            asking = true;
+        if (asking == null && current != null && !toAsk.isEmpty()) {
+            asking = current;
             current.requestPermissions(new String[] {toAsk.remove(0)}, 0);
         }
     }
@@ -249,9 +252,10 @@ final class Platform implements Application.ActivityLifecycleCallbacks {
         current = activity;
         waiting.forEach(Runnable::run);
         waiting.clear();
-        // Android's question covers the window, which is back once it has been answered.
-        if (asking) {
-            asking = false;
+        // Android's question covers the window that asked, which is back once the user
+        // has answered.
+        if (asking == activity) {
+            asking = null;
             SessionService.refresh();
         }
         askNext();
@@ -260,6 +264,9 @@ final class Platform implements Application.ActivityLifecycleCallbacks {
     @Override
     public void onActivityDestroyed(Activity activity) {
         windows.remove(activity);
+        if (asking == activity) { // closed before the user answered
+            asking = null;
+        }
         if (current == activity) {
             current = windows.isEmpty() ? null : windows.get(windows.size() - 1);
         }

@@ -43,6 +43,7 @@ Transom: libadwaita's adaptive layout, the session view, FreeRDP.
   them that FreeRDP could use. No screen reader either, until GTK's Android backend has
   accessibility.
 - CI builds and lints both architectures, and starts the package on Android 12, with its
-  x86_64 libraries.
-  GitHub's arm64 runners lack the virtualisation the emulator needs, so arm64 is tested by
-  hand.
+  x86_64 libraries. GitHub's arm64 runners lack the virtualisation the emulator needs, so
+  the arm64 libraries can only be tested by hand, on a device. The exploration before
+  this decision ran its arm64 builds on a OnePlus 15 (Android 17) and a Googlebook; the
+  package as merged hadn't been tried on an arm64 device yet.
