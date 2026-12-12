@@ -1,7 +1,8 @@
 # The security-relevant libraries in Transom's self-contained packages, as
 # their sources offered them at the last release: scripts/bundled-versions.py
 # --write records them, and the daily Bundled libraries workflow (--check)
-# opens an issue when they move. Source<TAB>package<TAB>version.
+# opens an issue when they move. Source<TAB>package<TAB>version. Not here: what
+# the Flatpak and Android packages build from pins, which it compares with releases.
 debian	libaom3	3.12.1-1+deb13u1
 debian	libavcodec61	7:7.1.6-0+deb13u1
 debian	libavutil59	7:7.1.6-0+deb13u1
@@ -43,8 +44,6 @@ debian	libxml2	2.12.7+dfsg+really2.9.14-2.1+deb13u3
 debian	libzstd1	1.5.7+dfsg-1+deb13u1
 debian	libzvbi0t64	0.2.44-1
 debian	ocl-icd-libopencl1	2.3.3-1
-flatpak	freerdp	3.34.2
-flatpak	pcsc-lite	2.5.5
 homebrew	ca-certificates	2026-12-03
 homebrew	dav1d	1.5.5
 homebrew	ffmpeg	9.1

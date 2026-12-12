@@ -2,7 +2,7 @@
 //! Toolkit-independent core of transom-view.
 //!
 //! No GTK, no FFI, no platform-specific code: this crate builds and tests on Linux,
-//! macOS and Windows.
+//! macOS and Windows, and builds for Android.
 
 pub mod clipboard;
 pub mod config;
@@ -17,6 +17,7 @@ pub mod profile;
 pub mod rdpfile;
 pub mod text;
 pub mod tiles;
+pub mod touch;
 pub mod trust;
 pub mod video;
 pub mod winkeys;

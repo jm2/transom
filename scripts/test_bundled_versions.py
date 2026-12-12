@@ -23,8 +23,15 @@ spec.loader.exec_module(bv)
 
 
 def tracked():
+    """What the baseline records: not the pinned sources."""
     return ({("debian", p) for p in bv.DEBIAN} | {("msys2", p) for p in bv.MSYS2}
-            | {("homebrew", p) for p in bv.HOMEBREW} | {("flatpak", p) for p in bv.FLATPAK})
+            | {("homebrew", p) for p in bv.HOMEBREW})
+
+
+def everything_now():
+    """The baseline, and the pins as they are."""
+    return {**bv.read_baseline(), **{("flatpak", p): v for p, v in bv.flatpak_pins().items()},
+            **{("android", p): v for p, v in bv.android_pins().items()}}
 
 
 def elf(needed):
@@ -82,11 +89,12 @@ def macho(dylibs, own="@rpath/libself.dylib"):
     return struct.pack("<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, len(dylibs) + 1, len(cmds), 0, 0) + cmds
 
 
-def run_check(now, upstream):
+def run_check(now, upstream, android=None):
     """main(--check) with the sources replaced: (exit status, stdout, stderr)."""
     out, err = io.StringIO(), io.StringIO()
     with mock.patch.object(bv, "current", return_value=now), \
             mock.patch.object(bv, "flatpak_upstream", return_value=upstream), \
+            mock.patch.object(bv, "android_upstream", return_value=android or bv.android_pins()), \
             mock.patch.object(sys, "argv", ["bundled-versions.py", "--check"]), \
             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         status = bv.main()
@@ -97,10 +105,11 @@ class BaselineTest(unittest.TestCase):
     def test_baseline_records_exactly_the_tracked_packages(self):
         self.assertEqual(set(bv.read_baseline()), tracked())
 
-    def test_baseline_flatpak_rows_are_the_manifest_pins(self):
-        base = bv.read_baseline()
-        for name, pin in bv.flatpak_pins().items():
-            self.assertEqual(base[("flatpak", name)], pin, name)
+    def test_every_android_release_is_tracked(self):
+        # But not a git commit without one, and not the stub that stands in for gettext.
+        wraps = {w.stem for w in bv.ANDROID_WRAPS.glob("*.wrap")
+                 if "source_hash" in w.read_text() or "# Release" in w.read_text()}
+        self.assertEqual(wraps - {"proxy-libintl"}, bv.ANDROID.keys() - {"openssl"})
 
     def test_appimage_freerdp_is_the_flatpak_pin(self):
         # The AppImage builds the Flatpak's FreeRDP: Debian's isn't tracked any more.
@@ -110,7 +119,7 @@ class BaselineTest(unittest.TestCase):
 
 class CheckTest(unittest.TestCase):
     def setUp(self):
-        self.now = bv.read_baseline()
+        self.now = everything_now()
         self.upstream = bv.flatpak_pins()
 
     def test_no_changes(self):
@@ -129,7 +138,13 @@ class CheckTest(unittest.TestCase):
         self.upstream["freerdp"] = "99.0.0"
         status, out, _ = run_check(self.now, self.upstream)
         self.assertEqual(status, 3)
-        self.assertIn("| `freerdp` | Flatpak and AppImage (pinned in the Flatpak manifest) |", out)
+        self.assertIn("| `freerdp` | Flatpak, AppImage and Android (pinned in the Flatpak manifest) |", out)
+
+    def test_a_newer_library_for_android_is_reported(self):
+        status, out, _ = run_check(self.now, self.upstream, {**bv.android_pins(), "openssl": "99.0.0"})
+        self.assertEqual(status, 3)
+        self.assertIn("| `openssl` | Android", out)
+        self.assertEqual(out.count("| `"), 1)
 
     def test_a_package_a_source_no_longer_lists_stops_the_check(self):
         del self.now[("homebrew", "openssl@4")]

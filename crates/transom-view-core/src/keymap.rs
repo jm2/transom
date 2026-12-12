@@ -8,6 +8,7 @@
 //! |---|---|---|
 //! | Wayland, X11 | evdev code + 8 (XKB) | [`from_xkb`] |
 //! | macOS | `kVK_*` virtual keycode | [`from_macos`] |
+//! | Android | key code (follows the layout) | the key event's Linux scan code ([`from_evdev`]); [`from_android`] for an on-screen keyboard's |
 //! | Windows | virtual-key code (follows the layout) | the key message's own scancode ([`crate::winkeys`]); [`from_windows_vk`] for layout-independent keys |
 //!
 //! Keys without a mapping fall back to Unicode input in the widget.
@@ -47,9 +48,14 @@ pub const CAPS_LOCK: Scancode = Scancode {
     extended: false,
 };
 
+pub const ENTER: Scancode = Scancode {
+    code: 0x1C,
+    extended: false,
+};
+
 /// The host platform's keycode convention, picked at compile time. On macOS this
-/// assumes an ANSI keyboard (see [`from_macos`]); on Windows it covers only the keys
-/// whose virtual-key code doesn't depend on the layout.
+/// assumes an ANSI keyboard (see [`from_macos`]); on Windows and Android it covers only
+/// the keys whose code doesn't depend on the layout.
 pub fn from_hardware_keycode(keycode: u32) -> Option<Scancode> {
     #[cfg(target_os = "macos")]
     {
@@ -59,7 +65,11 @@ pub fn from_hardware_keycode(keycode: u32) -> Option<Scancode> {
     {
         from_windows_vk(keycode)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "android")]
+    {
+        from_android(keycode)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
     {
         from_xkb(keycode)
     }
@@ -83,6 +93,41 @@ pub fn command_as_ctrl(sc: Scancode) -> Scancode {
 /// XKB keycode (evdev + 8), as reported by GDK on Wayland and X11.
 pub fn from_xkb(keycode: u32) -> Option<Scancode> {
     keycode.checked_sub(8).and_then(from_evdev)
+}
+
+/// Android key code (`AKEYCODE_*` in the NDK's `android/keycodes.h`), for the keys that
+/// aren't characters. On-screen keyboards send these without a scan code.
+pub fn from_android(keycode: u32) -> Option<Scancode> {
+    match keycode {
+        19 => e(0x48),                        // DPAD_UP
+        20 => e(0x50),                        // DPAD_DOWN
+        21 => e(0x4B),                        // DPAD_LEFT
+        22 => e(0x4D),                        // DPAD_RIGHT
+        57 => s(0x38),                        // ALT_LEFT
+        58 => e(0x38),                        // ALT_RIGHT
+        59 => s(0x2A),                        // SHIFT_LEFT
+        60 => s(0x36),                        // SHIFT_RIGHT
+        61 => s(0x0F),                        // TAB
+        66 => s(0x1C),                        // ENTER
+        67 => s(0x0E),                        // DEL (Backspace)
+        92 => e(0x49),                        // PAGE_UP
+        93 => e(0x51),                        // PAGE_DOWN
+        111 => s(0x01),                       // ESCAPE
+        112 => e(0x53),                       // FORWARD_DEL
+        113 => s(0x1D),                       // CTRL_LEFT
+        114 => e(0x1D),                       // CTRL_RIGHT
+        115 => s(0x3A),                       // CAPS_LOCK
+        117 => e(0x5B),                       // META_LEFT
+        118 => e(0x5C),                       // META_RIGHT
+        122 => e(0x47),                       // MOVE_HOME
+        123 => e(0x4F),                       // MOVE_END
+        124 => e(0x52),                       // INSERT
+        131..=140 => s((keycode - 72) as u8), // F1..F10
+        141 => s(0x57),                       // F11
+        142 => s(0x58),                       // F12
+        160 => e(0x1C),                       // NUMPAD_ENTER
+        _ => None,
+    }
 }
 
 /// Linux evdev key code (`KEY_*` in `linux/input-event-codes.h`).
@@ -431,6 +476,27 @@ mod tests {
         assert_eq!(from_xkb(133), e(0x5B)); // Super_L (evdev 125)
         assert_eq!(from_xkb(0), None);
         assert_eq!(from_xkb(7), None);
+    }
+
+    #[test]
+    fn android_keys_agree_with_evdev() {
+        for (android, evdev) in [
+            (19, 103),  // up
+            (61, 15),   // Tab
+            (66, 28),   // Enter
+            (67, 14),   // Backspace
+            (111, 1),   // Esc
+            (113, 29),  // left Ctrl
+            (118, 126), // right Meta
+            (131, 59),  // F1
+            (140, 68),  // F10
+            (142, 88),  // F12
+            (160, 96),  // keypad Enter
+        ] {
+            assert_eq!(from_android(android), from_evdev(evdev), "{android}");
+        }
+        // Letters depend on the layout: they go as characters.
+        assert_eq!(from_android(29), None);
     }
 
     #[test]

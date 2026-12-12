@@ -6,7 +6,8 @@ The AppImage (Debian 13 packages), macOS (Homebrew) and Windows (MSYS2) packages
 bundle FFmpeg, OpenSSL and the libraries that parse what a server sends (images,
 XML, Kerberos, ...), and the macOS and Windows packages FreeRDP too; the Flatpak
 builds FreeRDP and pcsc-lite from pinned sources, and the AppImage builds the same
-FreeRDP (build-aux/appimage/build-freerdp.sh reads the Flatpak manifest's pin). None
+FreeRDP (build-aux/appimage/build-freerdp.sh reads the Flatpak manifest's pin). The
+Android packages build that FreeRDP too, and everything else from pinned sources. None
 of them gets a distribution's security updates: a fix reaches users only when
 Transom is rebuilt and released (SECURITY.md). This script compares what those
 sources offer now with build-aux/packaging/bundled-versions.txt, the versions
@@ -30,7 +31,8 @@ is better than a wrong one, and the baseline is left as it was). Debian's versio
 come from apt-cache with trixie-security, after a fresh apt-get update: natively on
 Debian 13 when run as root, else in a debian:trixie container (podman or docker); MSYS2's from
 packages.msys2.org; Homebrew's from formulae.brew.sh; the Flatpak's pins are
-checked against the latest upstream releases (GitHub; GITHUB_TOKEN is used if set).
+checked against the latest upstream releases (GitHub; GITHUB_TOKEN is used if set),
+and Android's against Homebrew's versions, which follow the same projects' releases.
 """
 import argparse
 import json
@@ -47,6 +49,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "build-aux/packaging/bundled-versions.txt"
 MANIFEST = ROOT / "build-aux/flatpak/io.github.jm2.Transom.yml"
+ANDROID_WRAPS = ROOT / "build-aux/android/subprojects"
+ANDROID_SCRIPT = ROOT / "scripts/build-android.sh"
 
 # Code a hostile server's data reaches, or that secures the connection: FreeRDP, FFmpeg
 # and every library they link directly (--closure checks that against each bundle),
@@ -119,6 +123,21 @@ FLATPAK = {
     "freerdp": (r"freerdp-(\d[\d.]*)\.tar", "FreeRDP/FreeRDP", "releases"),
     "pcsc-lite": (r"pcsc-lite-(\d[\d.]*)\.tar", "LudovicRousseau/PCSC", "tags"),
 }
+# The Android packages' pinned sources (their FreeRDP is the Flatpak's pin), and the
+# Homebrew formula with the same project's current release. Not tracked: graphene,
+# libepoxy, gvdb and ministream, which no data from a server reaches.
+ANDROID = {
+    "openssl": "openssl@4", "gtk": "gtk4", "libadwaita": "libadwaita", "glib": "glib",
+    "pango": "pango", "cairo": "cairo", "pixman": "pixman", "harfbuzz": "harfbuzz",
+    "freetype2": "freetype", "fontconfig": "fontconfig", "fribidi": "fribidi",
+    "gdk-pixbuf": "gdk-pixbuf", "libpng": "libpng", "libjpeg-turbo": "jpeg-turbo",
+    "libtiff": "libtiff", "libxml2": "libxml2", "pcre2": "pcre2", "libffi": "libffi",
+}
+
+
+# Sources built from pins: the check compares the pins with the projects' releases, and
+# the baseline doesn't record them.
+PINNED = ("flatpak", "android")
 
 
 class QueryError(Exception):
@@ -365,10 +384,14 @@ def msys2_versions():
     return versions
 
 
+def homebrew_formula(name):
+    return fetch_json(f"https://formulae.brew.sh/api/formula/{urllib.parse.quote(name)}.json")
+
+
 def homebrew_versions():
     versions = {}
     for name in HOMEBREW:
-        d = fetch_json(f"https://formulae.brew.sh/api/formula/{urllib.parse.quote(name)}.json")
+        d = homebrew_formula(name)
         v = d["versions"]["stable"]
         versions[name] = f"{v}_{d['revision']}" if d.get("revision") else v
     return versions
@@ -404,11 +427,28 @@ def flatpak_upstream():
     return latest
 
 
+def android_pins():
+    pins = {}
+    for name in ANDROID:
+        source = ANDROID_SCRIPT if name == "openssl" else ANDROID_WRAPS / f"{name}.wrap"
+        m = re.search(r"^(?:# Release |(?:source_url|OPENSSL_URL) ?= ?\S*[-/v])(\d+(?:\.\d+)+)",
+                      source.read_text(), re.M)
+        if not m:
+            raise QueryError(f"Android: no {name} release in {source.name}")
+        pins[name] = m.group(1)
+    return pins
+
+
+def android_upstream():
+    return {name: homebrew_formula(f)["versions"]["stable"] for name, f in ANDROID.items()}
+
+
 def current():
     """{(source, package): version} for every source."""
     found = {}
     for source, query in (("debian", debian_versions), ("msys2", msys2_versions),
-                          ("homebrew", homebrew_versions), ("flatpak", flatpak_pins)):
+                          ("homebrew", homebrew_versions), ("flatpak", flatpak_pins),
+                          ("android", android_pins)):
         for pkg, ver in query().items():
             found[(source, pkg)] = ver
     return found
@@ -427,7 +467,8 @@ SOURCE_NAMES = {
     "debian": "Debian 13 (AppImage)",
     "msys2": "MSYS2 (Windows)",
     "homebrew": "Homebrew (macOS)",
-    "flatpak": "Flatpak and AppImage (pinned in the Flatpak manifest)",
+    "flatpak": "Flatpak, AppImage and Android (pinned in the Flatpak manifest)",
+    "android": "Android (pinned in build-aux/android and scripts/build-android.sh)",
 }
 
 
@@ -449,12 +490,14 @@ def main():
             return 2
     try:
         now = current()
-        upstream = flatpak_upstream() if args.check else {}
+        # What each pinned source's project offers now.
+        upstream = {"flatpak": flatpak_upstream(), "android": android_upstream()} if args.check else {}
     except QueryError as e:
         print(f"bundled-versions: {e}", file=sys.stderr)
         return 2
     expected = {("debian", p) for p in DEBIAN} | {("msys2", p) for p in MSYS2} \
-        | {("homebrew", p) for p in HOMEBREW} | {("flatpak", p) for p in FLATPAK}
+        | {("homebrew", p) for p in HOMEBREW} | {("flatpak", p) for p in FLATPAK} \
+        | {("android", p) for p in ANDROID}
     missing = sorted(expected - now.keys())
     if missing:
         # A package a source didn't list can't be compared, and writing the baseline
@@ -465,24 +508,28 @@ def main():
         return 2
 
     if args.write:
+        # Not the pinned sources: the check compares those with upstream's releases.
         lines = [
             "# The security-relevant libraries in Transom's self-contained packages, as",
             "# their sources offered them at the last release: scripts/bundled-versions.py",
             "# --write records them, and the daily Bundled libraries workflow (--check)",
-            "# opens an issue when they move. Source<TAB>package<TAB>version.",
+            "# opens an issue when they move. Source<TAB>package<TAB>version. Not here: what",
+            "# the Flatpak and Android packages build from pins, which it compares with releases.",
         ]
-        lines += [f"{s}\t{p}\t{v}" for (s, p), v in sorted(now.items())]
-        BASELINE.write_text("\n".join(lines) + "\n")
-        print(f"wrote {BASELINE.relative_to(ROOT)} ({len(now)} packages)")
+        rows = [f"{s}\t{p}\t{v}" for (s, p), v in sorted(now.items()) if s not in PINNED]
+        BASELINE.write_text("\n".join(lines + rows) + "\n")
+        print(f"wrote {BASELINE.relative_to(ROOT)} ({len(rows)} packages)")
         return 0
 
     base = read_baseline()
     changes = [(s, p, base.get((s, p), "(not recorded)"), v)
                for (s, p), v in sorted(now.items())
-               if s != "flatpak" and base.get((s, p)) != v]
-    for name, pin in flatpak_pins().items():
-        if version_key(upstream[name]) > version_key(pin):
-            changes.append(("flatpak", name, pin, f"{upstream[name]} (upstream release)"))
+               if s not in upstream and base.get((s, p)) != v]
+    for source, offered in upstream.items():
+        for name, latest in offered.items():
+            pin = now[(source, name)]
+            if version_key(latest) > version_key(pin):
+                changes.append((source, name, pin, f"{latest} (upstream release)"))
     if not changes:
         print("No changes since the last release.")
         return 0

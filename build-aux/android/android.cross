@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# scripts/build-android.sh supplies `toolchain`, `arch`, `abi`, `api` and `hardening` in
+# a second cross file.
+[binaries]
+c = toolchain / 'bin' / arch + '-linux-android' + api + '-clang'
+cpp = toolchain / 'bin' / arch + '-linux-android' + api + '-clang++'
+ar = toolchain / 'bin/llvm-ar'
+ranlib = toolchain / 'bin/llvm-ranlib'
+strip = toolchain / 'bin/llvm-strip'
+
+[built-in options]
+# GTK unpacks the APK's assets and points GLib at them, so paths are relative to /.
+prefix = '/'
+libdir = 'lib' / abi
+c_args = hardening
+cpp_args = hardening
+
+[properties]
+sys_root = toolchain / 'sysroot'
+
+[host_machine]
+system = 'android'
+cpu_family = arch
+cpu = arch
+endian = 'little'
