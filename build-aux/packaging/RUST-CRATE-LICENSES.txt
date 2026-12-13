@@ -13,7 +13,7 @@ macOS packages bundle are covered by THIRD-PARTY-NOTICES.txt instead.
 
 Overview
 --------
-MIT License (111)
+MIT License (113)
 Apache License 2.0 (3)
 GNU General Public License v3.0 or later (3)
 Unicode License v3 (1)
@@ -255,7 +255,9 @@ at https://www.gnu.org/licenses/gpl-3.0.txt.
 MIT License
 
 Used by:
+  windows-link 0.101.0 <https://github.com/microsoft/windows-rs>
   windows-link 0.2.1 <https://github.com/microsoft/windows-rs>
+  windows-sys 0.101.0 <https://github.com/microsoft/windows-rs>
   windows-sys 0.61.2 <https://github.com/microsoft/windows-rs>
 
     MIT License
