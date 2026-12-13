@@ -35,6 +35,9 @@ keyring-core = "1"
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 transom-macos.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+transom-android.workspace = true
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = "1.1"
 

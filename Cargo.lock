@@ -1513,11 +1513,20 @@ dependencies = [
  "rustix",
  "tracing",
  "tracing-subscriber",
+ "transom-android",
  "transom-macos",
  "transom-view",
  "transom-view-freerdp",
  "windows-native-keyring-store",
  "winresource",
+]
+
+[[package]]
+name = "transom-android"
+version = "0.1.4"
+dependencies = [
+ "bindgen",
+ "tracing",
 ]
 
 [[package]]

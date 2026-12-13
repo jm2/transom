@@ -305,6 +305,16 @@ pub fn viewport(desktop: Size, widget: Size, mode: FitMode, scroll: (f64, f64)) 
     }
 }
 
+/// How far up to move a picture of height `full`, of which an on-screen keyboard leaves
+/// `visible` uncovered, so that `at` (a height in the picture) can be seen: not at all if
+/// it can be already, else until it is in the middle.
+pub fn uncover(full: f64, visible: f64, at: f64) -> f64 {
+    if at < visible * 0.75 {
+        return 0.0;
+    }
+    (at - visible / 2.0).clamp(0.0, (full - visible).max(0.0))
+}
+
 /// §3.6: map a widget-logical point to remote pixels, clamped to the desktop.
 /// Returns the clamped point and whether the original point was inside the image.
 pub fn map_input(lx: f64, ly: f64, s: f64, vp: &Viewport, desktop: Size) -> (Point, bool) {
@@ -607,6 +617,16 @@ mod tests {
         assert_eq!(w.push(-0.4), Vec::<i16>::new());
         assert_eq!(w.push(-0.7), vec![-1]);
         assert_eq!(w.push(0.5), Vec::<i16>::new());
+    }
+
+    #[test]
+    fn uncover_shows_the_place() {
+        assert_eq!(uncover(640.0, 280.0, 20.0), 0.0);
+        assert_eq!(uncover(640.0, 280.0, 300.0), 160.0);
+        // Not past the end, and nothing to do without a keyboard.
+        assert_eq!(uncover(640.0, 280.0, 639.0), 360.0);
+        assert_eq!(uncover(640.0, 640.0, 639.0), 0.0);
+        assert_eq!(uncover(640.0, 700.0, 639.0), 0.0);
     }
 
     #[test]

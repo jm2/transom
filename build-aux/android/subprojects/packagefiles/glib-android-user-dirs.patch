@@ -1,0 +1,15 @@
+glib: export g_set_user_dirs() on Android
+
+GTK's Android runtime calls it to point GLib at the app's own directories, so
+the symbol must be visible outside the library.
+
+--- a/glib/gutilsprivate.h
++++ b/glib/gutilsprivate.h
+@@ -31,6 +31,7 @@
+ 
+ G_BEGIN_DECLS
+ 
++GLIB_AVAILABLE_IN_ALL
+ void g_set_user_dirs (const gchar *first_dir_type,
+                       ...) G_GNUC_NULL_TERMINATED;
+ 

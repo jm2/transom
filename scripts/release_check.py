@@ -37,6 +37,7 @@ RPM_SPEC = Path("build-aux/rpm/transom.spec")
 # Every crate of the workspace shares the [workspace.package] version.
 PACKAGE_NAMES = (
     "transom",
+    "transom-android",
     "transom-macos",
     "transom-view",
     "transom-view-capi",

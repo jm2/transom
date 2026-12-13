@@ -116,8 +116,8 @@ class ReleaseCheckTests(unittest.TestCase):
                 metainfo_version="0.1.0",
             )
             problems = release_check.check_release(root, f"v{VERSION}")
-            # Six workspace crates in Cargo.lock and two PKGBUILDs.
-            self.assertEqual(len(problems), 14, problems)
+            # Seven workspace crates in Cargo.lock and two PKGBUILDs.
+            self.assertEqual(len(problems), 15, problems)
             self.assertTrue(any("Cargo.toml version 0.1.0-alpha.2" in p for p in problems))
             self.assertTrue(any("Cargo.lock records transom 0.1.0" in p for p in problems))
             self.assertTrue(any("PKGBUILD pkgver is 0.1.0_alpha.3" in p for p in problems))

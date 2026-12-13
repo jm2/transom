@@ -1,6 +1,7 @@
 # The AppImage, macOS and Windows packages bundle FreeRDP, FFmpeg, OpenSSL and the
 # libraries that parse what a server sends, and the Flatpak and the AppImage build
-# FreeRDP from the source the Flatpak manifest pins: none of them gets a
+# FreeRDP from the source the Flatpak manifest pins; the Android packages build all
+# of theirs from pinned sources: none of them gets a
 # distribution's security updates (SECURITY.md). Daily, compare
 # what their sources offer with build-aux/packaging/bundled-versions.txt (recorded at
 # the last release) and keep one issue open listing what moved, so the packages get
@@ -47,7 +48,8 @@ jobs:
           `scripts/bundled-versions.py --write`. The Flatpak rows name the source pins to
           update in build-aux/flatpak/io.github.jm2.Transom.yml (the AppImage builds the same
           FreeRDP): take each new SHA-256 from `scripts/verify-upstream.sh NEW-URL`, which
-          checks the tarball's upstream signature against the pinned key first.
+          checks the tarball's upstream signature against the pinned key first. The Android
+          rows name pins in build-aux/android/subprojects/ and scripts/build-android.sh.
           EOF
           # 0: no changes; 3: changes; anything else (2: a source couldn't be
           # queried, 1: the script failed) fails the job and leaves the issue alone.

@@ -228,11 +228,11 @@ pub fn credentials(
     dialog.set_close_response("cancel");
     // Enter in the password field activates the default response ("login").
     pass.set_activates_default(true);
-    if username.is_some_and(|u| !u.is_empty()) {
-        pass.grab_focus();
+    let first: gtk::Widget = if username.is_some_and(|u| !u.is_empty()) {
+        pass.clone().upcast()
     } else {
-        user.grab_focus();
-    }
+        user.clone().upcast()
+    };
     let done = RefCell::new(Some(done));
     dialog.connect_response(None, move |_, response| {
         let result = (response == "login").then(|| EnteredCredentials {
@@ -246,6 +246,8 @@ pub fn credentials(
         }
     });
     dialog.present(Some(parent));
+    // Only a widget in a window takes focus.
+    first.grab_focus();
 }
 
 /// Ask before connecting to a session that came from a file or link (anyone can send
@@ -485,6 +487,7 @@ pub fn profile_editor(
         .title("Use All Monitors in Fullscreen")
         .subtitle("Each monitor shows its part of one remote desktop, at its own scale")
         .active(profile.multimon)
+        .visible(!cfg!(target_os = "android"))
         .build();
     display.add(&multimon);
     page.add(&display);
@@ -502,6 +505,8 @@ pub fn profile_editor(
     devices.add(&mic);
     page.add(&devices);
     let (local_devices, redirections) = crate::devices_ui::group(&profile.redirections);
+    // None of them is available to an Android app (core::devices::usable).
+    local_devices.set_visible(!cfg!(target_os = "android"));
     page.add(&local_devices);
 
     let security = adw::PreferencesGroup::builder().title("Security").build();
@@ -541,6 +546,7 @@ pub fn profile_editor(
         .title("Use Kerberos Ticket")
         .subtitle("Single sign-on with your Kerberos login (kinit); no password needed")
         .active(profile.kerberos)
+        .visible(!cfg!(target_os = "android"))
         .build();
     security.add(&sec);
     security.add(&kerberos);
@@ -717,10 +723,9 @@ pub fn profile_editor(
             let parent = dialog.root().and_downcast::<gtk::Window>();
             file_dialog.save(parent.as_ref(), gtk::gio::Cancellable::NONE, move |res| {
                 if let Ok(file) = res
-                    && let Some(path) = file.path()
-                    && let Err(e) = std::fs::write(&path, p.to_rdp().to_utf16le_bytes())
+                    && let Err(e) = crate::window::write_file(&file, &p.to_rdp().to_utf16le_bytes())
                 {
-                    tracing::warn!("exporting {}: {e}", path.display());
+                    tracing::warn!("exporting {}: {e}", file.uri());
                 }
             });
         }

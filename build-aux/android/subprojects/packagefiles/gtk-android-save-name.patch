@@ -1,0 +1,20 @@
+gtk/filechooser: suggest the file name on Android
+
+The save dialog's field for the name was empty, whatever the application had
+set with gtk_file_dialog_set_initial_name(). Pass it as EXTRA_TITLE.
+
+--- a/gtk/gtkfilechoosernativeandroid.c
++++ b/gtk/gtkfilechoosernativeandroid.c
+@@ -139,6 +139,12 @@
+                             gdk_android_get_java_cache ()->a_intent.extra_allow_multiple,
+                             gtk_file_chooser_get_select_multiple ((GtkFileChooser *)self->dialog));
+ 
++  if (action == GTK_FILE_CHOOSER_ACTION_SAVE && self->current_name)
++    (*env)->CallObjectMethod (env, intent,
++                              gdk_android_get_java_cache ()->a_intent.put_extra_string,
++                              gdk_android_get_java_cache ()->a_intent.extra_title,
++                              gdk_android_utf8_to_java (self->current_name));
++
+   if (action != GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER)
+     {
+       GListModel *filters = gtk_file_chooser_get_filters ((GtkFileChooser *)self);

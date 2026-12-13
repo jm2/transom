@@ -17,7 +17,9 @@ Bundled libraries
 The macOS, Windows and AppImage packages also bundle native libraries built by
 Homebrew (macOS), MSYS2 (Windows) or Debian (the AppImage, from Debian 13); the
 AppImage's FreeRDP is built by Transom itself, from the upstream release its
-Flatpak builds. The other Linux packages use the system's copies. Their own
+Flatpak builds. The Android packages bundle that FreeRDP, GTK, OpenSSL and the
+libraries they need, all built by Transom from their upstream releases (or the
+commits of those releases), and no FFmpeg. The other Linux packages use the system's copies. Their own
 licences apply to them. The main ones:
 
 - GTK 4, GLib, Pango, Cairo, HarfBuzz, GDK-Pixbuf, libadwaita, librsvg:
@@ -26,7 +28,11 @@ licences apply to them. The main ones:
 - FFmpeg libavcodec/libavutil (https://ffmpeg.org), dynamically linked, and the
   codec libraries it uses: MSYS2, Homebrew and Debian enable FFmpeg's GPL parts,
   so the bundled build is under the GNU GPL, which Transom's licence accommodates
-- OpenSSL 3: Apache-2.0
+- OpenSSL: Apache-2.0
+- libjpeg-turbo: IJG, BSD-3-Clause and zlib licences. This software is based in
+  part on the work of the Independent JPEG Group.
+- FreeType: the FreeType License (FTL). Portions of this software are copyright
+  The FreeType Project (https://freetype.org). All rights reserved.
 - libusb: LGPL-2.1-or-later
 - Adwaita icon theme: LGPL-3.0 or CC-BY-SA-3.0
 
@@ -37,6 +43,9 @@ provided. The licence files those packages ship are copied into licenses/. In
 the AppImage it also describes the FreeRDP build: the release tarball and its
 SHA-256, the patches applied (copied into patches/), and the build options;
 FreeRDP's licence and notice files are in licenses/freerdp/.
+
+The Android packages have no BUNDLED-PACKAGES.txt: each library's licence files are
+in a folder of its own next to this one, named after the library.
 
 Source code
 -----------
@@ -57,6 +66,10 @@ The packagers publish the exact source of each bundled package:
   formula for that version (the "Formula" line; the recipes are at
   https://github.com/Homebrew/homebrew-core, and the line gives the
   homebrew-core commit where the keg records it).
+- Android: in Transom's source at the release's tag, build-aux/android/subprojects/
+  names each library's upstream release with its SHA-256, or its commit, and the patches
+  applied to it are there too; scripts/build-android.sh names OpenSSL's and the icon
+  theme's, build-aux/flatpak/io.github.jm2.Transom.yml FreeRDP's, and builds them.
 
 For at least three years after each release, the Transom maintainers will also
 provide the complete corresponding source code of any GPL- or LGPL-licensed

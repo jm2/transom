@@ -79,6 +79,9 @@ pub struct AppState {
     pending_secret_ops: Rc<Cell<usize>>,
     /// Send ⌘ to the remote as Ctrl (`app.command-as-ctrl`, macOS only).
     pub command_as_ctrl: Cell<bool>,
+    /// `app.quit` is closing the windows (on Android, Back closes them otherwise, and
+    /// not always).
+    pub quitting: Cell<bool>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -105,7 +108,12 @@ impl AppState {
     }
 
     fn new() -> Self {
+        #[cfg(not(target_os = "android"))]
         let config = glib::user_config_dir().join("transom");
+        // GTK puts GLib's directories in shared storage, where a computer connected by
+        // USB can write: not the place to keep which certificates are trusted.
+        #[cfg(target_os = "android")]
+        let config = glib::home_dir().join("transom");
         let trust_path = config.join("known-hosts.toml");
         // A file that can't be parsed is moved aside (never over an earlier copy); one
         // that can't be read is left alone and nothing is saved this run, rather than
@@ -152,11 +160,25 @@ impl AppState {
             last_secret_op: RefCell::new(None),
             pending_secret_ops: Rc::new(Cell::new(0)),
             command_as_ctrl: Cell::new(cfg!(target_os = "macos")),
+            quitting: Cell::new(false),
         }
     }
 
     pub fn add_session(&self, s: Rc<Session>) {
         self.sessions.borrow_mut().push(s);
+    }
+
+    /// A session started or ended: Android keeps the app and its network running in the
+    /// background only while it's told there is one.
+    pub fn sessions_changed(&self) {
+        #[cfg(target_os = "android")]
+        transom_android::set_sessions(
+            self.sessions
+                .borrow()
+                .iter()
+                .filter(|s| s.running.get())
+                .count(),
+        );
     }
 
     pub fn session_for(&self, child: &gtk::Widget) -> Option<Rc<Session>> {
@@ -184,6 +206,11 @@ impl AppState {
             .cloned()
     }
 
+    #[cfg(target_os = "android")]
+    pub fn has_window(&self, w: &MainWindow) -> bool {
+        self.windows.borrow().iter().any(|x| std::ptr::eq(&**x, w))
+    }
+
     pub fn forget_window(&self, w: &MainWindow) {
         self.windows.borrow_mut().retain(|x| !std::ptr::eq(&**x, w));
     }
@@ -197,7 +224,7 @@ impl AppState {
     /// Close every session and wait (bounded) for the engines to exit, so FreeRDP
     /// is never torn down by process exit.
     fn shutdown(&self) {
-        for s in self.sessions.borrow_mut().drain(..) {
+        for s in self.sessions.take() {
             s.close();
         }
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -372,7 +399,12 @@ pub fn run() -> glib::ExitCode {
     let st = state.clone();
     app.connect_activate(move |app| {
         let Some(s) = st.borrow().clone() else { return };
-        active_window(app, &s).window.present();
+        // On Android, each comes from a new activity, which needs a window of its own.
+        if cfg!(target_os = "android") {
+            new_window(app, &s).window.present();
+        } else {
+            active_window(app, &s).window.present();
+        }
     });
     let st = state.clone();
     app.connect_command_line(move |app, cmd| {
@@ -492,8 +524,39 @@ pub fn run() -> glib::ExitCode {
         });
     }
 
+    #[cfg(target_os = "android")]
+    watch_android(&app, &state);
+
     crate::dev::install(&app);
     app.run()
+}
+
+/// What Android asks for comes on its own threads: handle it in the main loop.
+#[cfg(target_os = "android")]
+fn watch_android(app: &adw::Application, state: &Rc<RefCell<Option<Rc<AppState>>>>) {
+    use glib::thread_guard::ThreadGuard;
+    use transom_android::Event;
+
+    let main = std::sync::Arc::new(ThreadGuard::new((app.downgrade(), state.clone())));
+    transom_android::on_event(move |event| {
+        let main = main.clone();
+        glib::idle_add_once(move || {
+            let (app, state) = main.get_ref();
+            let (Some(app), Some(state)) = (app.upgrade(), state.borrow().clone()) else {
+                return;
+            };
+            match event {
+                Event::Link(link) => open_link(&active_window(&app, &state), &link, None),
+                Event::File { name, content } => {
+                    active_window(&app, &state).open_rdp_bytes(&content, &name, None)
+                }
+                Event::Disconnect => {
+                    let windows = state.windows.borrow().clone();
+                    windows.iter().for_each(|w| w.close_sessions());
+                }
+            }
+        });
+    });
 }
 
 /// Connect to an `rdp://` link (command line, desktop handler, or macOS), after
@@ -516,10 +579,12 @@ fn open_link(w: &Rc<MainWindow>, link: &str, password: Option<SecretString>) {
 
 fn setup_app_actions(app: &adw::Application, state: &Rc<AppState>) {
     let quit = gio::SimpleAction::new("quit", None);
+    let s = state.clone();
     quit.connect_activate(glib::clone!(
         #[weak]
         app,
         move |_, _| {
+            s.quitting.set(true);
             for w in app.windows() {
                 w.close();
             }
