@@ -7,24 +7,156 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Android:** a package for Android 12 and later, on arm64 and x86_64 alike: phones,
+  tablets, Chromebooks and Googlebooks. It is the same app, through GTK's Android
+  backend, with what Android needs: `rdp://` links and `.rdp` files from other apps,
+  passwords encrypted with a key from Android's Keystore, the on-screen keyboard, a
+  notification that keeps sessions connected while the window is hidden, and fullscreen
+  on desktop Android. Devices (folders, printers, smart cards, USB), files on the
+  clipboard and screen readers aren't available there. The package is on the releases
+  page, not on Google Play.
+- Touch screens, on every platform: tap to click, drag, long press for a right click,
+  two fingers to scroll.
+- Narrow windows, down to 320 pixels wide: the connection page and the tabs fit.
+
+### Fixed
+
+- The login dialog puts the keyboard focus on the first empty field. It was on Log In.
+- An exported `.rdp` file is written whole or not at all, as screenshots already were: a
+  full disk could leave half of one.
+
+## [0.1.4] — 2026-12-10
+
+A security release, from the security review of the whole codebase.
+
 ### Security
 
+- A saved password could go to a server without NLA, and without the prompt that
+  says the server declined it, when FreeRDP connected again by itself during a
+  session: after a connection lost while connecting, or a server redirection. A
+  network attacker could drop the first connection once NLA had started and answer
+  the retry with TLS only (a certificate prompt was the only warning). Transom now
+  takes the password out of FreeRDP before every attempt, so each one asks again when
+  it would go without NLA (unless the connection's security is set to TLS Only or
+  Allow Legacy RDP Security, which send it as before).
+- The security notes now say what NLA doesn't protect with NTLM (an NTLMv2 response
+  goes to whoever completes the TLS handshake), and what Remote Credential Guard lets
+  the server do during a Kerberos session.
 - Windows: the `.rdp` file and `rdp://` link handlers the installer registers pass the
   file or link after `--`, so a link with quotes in it can't add command-line options.
   Before, such a link could add `--password-file`, and the first line of that file
   would have been used as the password for the link's server (after the confirmation
   dialog). Installing the next release with the file and link association selected
   (the installer keeps your earlier choice) updates the handlers.
-- The dialog before connecting from a file or link no longer shows control, bidi and
-  invisible characters in the names it shows, which could make a file name, user name
-  or domain read as something else.
+- Windows: only the first argument after `--` is opened. A launcher that passes a link
+  with quotes in it unescaped splits it into several arguments, and each was opened as
+  a file: a link could add a file on another computer's share, and reading it would
+  have sent that computer your Windows sign-in response (NTLM) before any dialog. The
+  rest are now refused, and Transom says so.
+- The dialog before connecting from a file or link no longer shows control, format
+  (bidi among them) and other invisible characters in the names it shows, nor line and
+  paragraph separators, which could make a file name, user name or domain read as
+  something else, or add a line of their own (a fake "RD Gateway" line, say). Lines of
+  an `.rdp` file or link that contain such characters are ignored, and the certificate
+  prompt leaves them out of the names it shows too.
+- Computer and RD Gateway names, from a file, a link, a server's redirection or the
+  connection editor, must be ASCII names or IP addresses in the usual form. Shorthands
+  the system resolver also reads as an address, such as `2130706433` or `0x7f.1` for
+  127.0.0.1 and `10.1` for 10.0.0.1, are refused, so the dialog can't show one address
+  while Transom connects to another; so are raw Unicode names, which can mix lookalike
+  letters from different scripts (type an international name in its `xn--` form). A
+  saved connection with an address written that way no longer connects, with a
+  message saying why, and the connection editor marks the address to correct.
+- Clipboard: a server can no longer make Transom hold gigabytes of memory by asking
+  for many pieces of a copied file at once (it gets at most four reads at a time), nor
+  fill your disk with a paste of its files, whose sizes it declares itself: a paste
+  that wouldn't leave 1 GiB free when it starts, or is over 64 GiB, is refused (free
+  space is checked once, so other programs writing meanwhile can still use it up; if
+  the system can't tell how much is free, only the 64 GiB limit applies). When the
+  server lists every file's size, that happens before anything is written; a file
+  listed without one is checked when the server gives its size, before that file is
+  written, and if the paste is refused then, Transom deletes the files already written
+  for it (and logs a warning if it can't). Text,
+  HTML and images copied on this computer are read only up to 64 MiB,
+  and an image's size is checked from its header before it is decoded for the remote
+  computer, so a small image that declares a huge size can't exhaust memory. Images
+  are read as PNG, JPEG, TIFF or BMP files (Windows offers screenshots as BMP, read
+  in the 24- and 32-bit forms Windows produces; many macOS applications offer TIFF),
+  and are still decoded and encoded again before they're
+  sent, so the file's metadata, such as comments or where a photo was taken, stays
+  on this computer. An image copied only in another format (GIF, WebP, …) is no
+  longer offered to the remote computer.
+- Clipboard: files from the remote computer named after a Windows device with a
+  superscript digit (`COM¹`, `LPT³`) or after the console (`CONIN$`, `CONOUT$`), or
+  whose name ends in a dot or a space, which Windows ignores, are no longer pasted.
+- The prompt for a certificate Transom can't verify now defaults to Cancel. It can
+  appear in the middle of a session, after a redirection or through an RD Gateway, and
+  pressing Enter while typing trusted the certificate for good; remembering it now
+  takes a click.
+- A list of trusted certificates (`known-hosts.toml`) that can't be used is no longer
+  silently replaced with an empty one, after which an attacker's certificate would get
+  the mild first-visit prompt instead of the "Server Identity Changed" warning.
+  Transom now tells you at startup: a damaged file is moved aside without overwriting
+  an earlier copy, and one it can't read is left alone and nothing is remembered until
+  it's readable again. Entries it can't read are kept and count as a changed
+  certificate, and two Transom processes no longer drop each other's certificates.
 - `.rdp` files are read without blocking the window and only up to the 1 MiB an `.rdp`
   file may be, so opening a FIFO, a device or a huge file can't hang Transom or fill its
   memory.
+- Transom no longer builds against FreeRDP older than 3.33.1 (it used to only warn),
+  and refuses to connect when the FreeRDP library it runs with is older, with a message
+  that says so. Older releases have known security problems a server can exploit,
+  among them, in 3.15 to 3.32, a use-after-free when the server resizes the desktop
+  while the screen is being painted. The packages already required 3.33.1; this covers
+  builds from source and a library replaced after installation.
+- A server can no longer make Transom commit about 2 GiB of memory as it connects by
+  choosing a huge desktop: the largest accepted is now 134 million pixels (512 MiB per
+  copy of the screen), which still covers a 3×3 wall of 4K monitors or three 8K ones
+  side by side, and Transom's own copy takes memory only as it's drawn.
 - Connections require TLS 1.2 or later and OpenSSL security level 2, set explicitly
   rather than left to FreeRDP's defaults.
 - Linux and macOS: Transom turns off core dumps, which would hold the session's
   password. Set `TRANSOM_CORE_DUMPS=1` to keep them when debugging a crash.
+- FreeRDP reads settings for every account on the computer from a system configuration
+  folder, without checking who wrote them, and on Windows (`C:\ProgramData`) and macOS
+  (Homebrew's prefix) another account could create or change it: to make FreeRDP accept
+  any server's certificate, for one. Transom now gives FreeRDP a folder of its own
+  (`Transom/FreeRDP` there: `C:\ProgramData\Transom\FreeRDP` on Windows,
+  `/etc/Transom/FreeRDP` on Linux) and refuses to connect while another account could
+  have changed it, saying which path is wrong and how to fix it. Installing for all
+  users on Windows creates the folder so that only administrators can change it.
+  Machine-wide settings in FreeRDP's own folder (`/etc/FreeRDP`) no longer apply to
+  Transom.
+- macOS: the app no longer reads OpenSSL's configuration, CA certificates or modules, or
+  GIO's modules, from Homebrew's prefix, where its libraries were built to look (an
+  OpenSSL configuration can load any library). It brings Mozilla's CA certificates and
+  OpenSSL's legacy provider, which NTLM logins need, so both now work on a Mac without
+  Homebrew; CI checks the app with Homebrew moved aside. A library's leftover search
+  path into Homebrew is removed too.
+- Windows: the packages bring Mozilla's CA certificates, so a server certificate from a
+  public CA verifies (before, none did, and every one went to the trust prompt), and
+  OpenSSL's legacy provider (RC4, for RDP licensing).
+- Releases: the release workflow runs on the release tag and refuses a tag that isn't
+  annotated or whose commit isn't on `main`, so each package's build provenance names
+  the tag and its commit (verify with `gh attestation verify … --source-ref
+  refs/tags/vX.Y.Z --source-digest <commit>`; SECURITY.md); it verifies every
+  attestation before publishing, and publishes exactly the expected files, checked
+  against `SHA256SUMS.txt`. Run again on the tag, it replaces the draft's files, and
+  refuses a release that's published or a draft holding any other file.
+- Build containers for CI and releases are pinned by digest, and a daily check opens
+  an issue when a pinned tag moves. Upstream FreeRDP and pcsc-lite tarballs are checked
+  against their projects' OpenPGP keys before a pin moves (`scripts/verify-upstream.sh`).
+- The daily Rust advisory check also covers the latest release's `Cargo.lock`, not only
+  `main`'s. Crates that run code at build time (build scripts, proc-macros) must be on
+  an allow-list, and packaged builds fail if FreeRDP, WinPR or FFmpeg links a bundled
+  library that the daily bundled-library check doesn't watch (48 more are watched now;
+  encoder-only libraries are listed as deliberately not watched).
+- Packages aren't signed yet: SECURITY.md says how to verify a download, and that the
+  Flatpak bundle isn't updated by `flatpak update`. docs/security.md says what the
+  Flatpak sandbox doesn't contain: other X11 windows in an X11 session, and the
+  microphone.
 
 ### Added
 
@@ -211,7 +343,8 @@ The first release.
   ([docs/security.md](https://github.com/jm2/transom/blob/main/docs/security.md),
   [#18](https://github.com/jm2/transom/issues/18)).
 
-[Unreleased]: https://github.com/jm2/transom/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/jm2/transom/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/jm2/transom/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/jm2/transom/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/jm2/transom/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/jm2/transom/compare/v0.1.0...v0.1.1

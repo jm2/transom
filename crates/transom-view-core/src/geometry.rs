@@ -19,10 +19,14 @@ pub const MAX_DESKTOP_DIM: u32 = 8192;
 /// monitors side by side; MS-RDPBCGR limits that virtual desktop to 32766 pixels per
 /// side, which is also the largest graphics-pipeline surface FreeRDP accepts.
 pub const MAX_REMOTE_DESKTOP_SIDE: u32 = 32766;
-/// Largest remote desktop area accepted from a server: 2^28 pixels, 1 GiB per
-/// 32-bit copy of the framebuffer (FreeRDP keeps one; the engine shares another with
-/// the renderer).
-pub const MAX_REMOTE_DESKTOP_PIXELS: u64 = 1 << 28;
+/// Largest remote desktop area accepted from a server: 2^27 pixels (134 million),
+/// 512 MiB per 32-bit copy of the framebuffer. FreeRDP keeps one, which it writes in
+/// full when it's created (so that much is committed as soon as a server picks the
+/// size), and the engine shares another with the renderer. The largest multi-monitor
+/// desktops in real use fit: a 3×3 wall of 4K monitors is 75 million pixels, three 8K
+/// monitors side by side 100 million. (FreeRDP's own graphics-pipeline limit,
+/// `MAX_SURFACE_SIZE`, is 32766 per side with no limit on the area: 4 GiB a surface.)
+pub const MAX_REMOTE_DESKTOP_PIXELS: u64 = 1 << 27;
 /// Range of `DesktopScaleFactor` accepted by MS-RDPBCGR / MS-RDPEDISP.
 pub const MIN_DESKTOP_SCALE: u32 = 100;
 pub const MAX_DESKTOP_SCALE: u32 = 500;
@@ -301,6 +305,16 @@ pub fn viewport(desktop: Size, widget: Size, mode: FitMode, scroll: (f64, f64)) 
     }
 }
 
+/// How far up to move a picture of height `full`, of which an on-screen keyboard leaves
+/// `visible` uncovered, so that `at` (a height in the picture) can be seen: not at all if
+/// it can be already, else until it is in the middle.
+pub fn uncover(full: f64, visible: f64, at: f64) -> f64 {
+    if at < visible * 0.75 {
+        return 0.0;
+    }
+    (at - visible / 2.0).clamp(0.0, (full - visible).max(0.0))
+}
+
 /// §3.6: map a widget-logical point to remote pixels, clamped to the desktop.
 /// Returns the clamped point and whether the original point was inside the image.
 pub fn map_input(lx: f64, ly: f64, s: f64, vp: &Viewport, desktop: Size) -> (Point, bool) {
@@ -498,22 +512,29 @@ mod tests {
 
     #[test]
     fn remote_desktop_size_cap() {
-        // What the client can ask for: one monitor at the maximum, and wide
-        // multi-monitor spans (five 4K monitors in a row, two 8K ones).
+        // What the client can ask for: one monitor at the maximum, and large
+        // multi-monitor desktops (five 4K monitors in a row, two or three 8K ones side
+        // by side, a 3×3 wall of 4K monitors, sixteen 2K monitors in a row).
         assert!(remote_desktop_size_ok(Size::new(8192, 8192)));
         assert!(remote_desktop_size_ok(Size::new(5 * 3840, 2160)));
         assert!(remote_desktop_size_ok(Size::new(2 * 7680, 4320)));
-        assert!(remote_desktop_size_ok(Size::new(16384, 16384)));
-        assert!(remote_desktop_size_ok(Size::new(32766, 8192)));
+        assert!(remote_desktop_size_ok(Size::new(3 * 7680, 4320)));
+        assert!(remote_desktop_size_ok(Size::new(3 * 3840, 3 * 2160)));
+        assert!(remote_desktop_size_ok(Size::new(32766, 1440)));
+        assert!(remote_desktop_size_ok(Size::new(32766, 4096)));
+        assert!(remote_desktop_size_ok(Size::new(16384, 8192)));
         assert!(remote_desktop_size_ok(Size::new(1, 1)));
-        // Empty, a side past the protocol limit, the Demand Active maximum, and an
-        // area past 2^28 pixels with both sides in range.
+        // Empty, a side past the protocol limit, the Demand Active maximum, and areas
+        // past 2^27 pixels with both sides in range: a server forcing 1 GiB per copy
+        // of the framebuffer at connect.
         assert!(!remote_desktop_size_ok(Size::new(0, 768)));
         assert!(!remote_desktop_size_ok(Size::new(1024, 0)));
         assert!(!remote_desktop_size_ok(Size::new(32767, 200)));
         assert!(!remote_desktop_size_ok(Size::new(200, 32767)));
         assert!(!remote_desktop_size_ok(Size::new(65535, 65535)));
-        assert!(!remote_desktop_size_ok(Size::new(32766, 8193)));
+        assert!(!remote_desktop_size_ok(Size::new(16384, 16384)));
+        assert!(!remote_desktop_size_ok(Size::new(16384, 8193)));
+        assert!(!remote_desktop_size_ok(Size::new(32766, 8192)));
         assert!(!remote_desktop_size_ok(Size::new(u32::MAX, u32::MAX)));
     }
 
@@ -596,6 +617,16 @@ mod tests {
         assert_eq!(w.push(-0.4), Vec::<i16>::new());
         assert_eq!(w.push(-0.7), vec![-1]);
         assert_eq!(w.push(0.5), Vec::<i16>::new());
+    }
+
+    #[test]
+    fn uncover_shows_the_place() {
+        assert_eq!(uncover(640.0, 280.0, 20.0), 0.0);
+        assert_eq!(uncover(640.0, 280.0, 300.0), 160.0);
+        // Not past the end, and nothing to do without a keyboard.
+        assert_eq!(uncover(640.0, 280.0, 639.0), 360.0);
+        assert_eq!(uncover(640.0, 640.0, 639.0), 0.0);
+        assert_eq!(uncover(640.0, 700.0, 639.0), 0.0);
     }
 
     #[test]

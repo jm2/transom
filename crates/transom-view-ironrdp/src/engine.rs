@@ -37,7 +37,7 @@ use ironrdp_tokio::{FramedWrite as _, TokioFramed};
 use secrecy::ExposeSecret as _;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
-use transom_view_core::clipboard::ClipFormat;
+use transom_view_core::clipboard::{ClipFormat, FileReads};
 use transom_view_core::config::{CertPolicy, ClipboardMode, SecurityMode, SessionConfig};
 use transom_view_core::engine::{
     AuthKind, AuthRequest, CertDecision, CertPrompt, ConnectStage, Credentials as UiCredentials,
@@ -120,6 +120,7 @@ impl RdpEngine for IronRdpEngine {
                     rx,
                     signal: thread_signal,
                     clip_local: RefCell::default(),
+                    clip_reads: Arc::default(),
                 };
                 // A panic (a bug here or in IronRDP, which a server may be able to
                 // trigger) ends the session like any other error, rather than leaving
@@ -198,6 +199,9 @@ struct Session {
     /// What the local clipboard offers, carried over to the next connection after a
     /// redirection.
     clip_local: RefCell<Vec<ClipFormat>>,
+    /// The server's file reads the UI hasn't answered yet; reset for each connection's
+    /// channel (`Clipboard::file_reply`).
+    clip_reads: Arc<FileReads>,
 }
 
 /// What ended a connection.
@@ -408,8 +412,12 @@ impl Session {
             )
             .with_cluster_data(cluster_data(hop.session_id));
         if self.cfg.clipboard != ClipboardMode::Off {
-            connector =
-                connector.with_static_channel(Clipboard::new(self.clip_local.borrow().clone()));
+            // A new channel: reads the previous server made aren't in progress any more.
+            self.clip_reads.reset();
+            connector = connector.with_static_channel(Clipboard::new(
+                self.clip_local.borrow().clone(),
+                Arc::clone(&self.clip_reads),
+            ));
         }
         if let Some(lb) = &hop.load_balance_info {
             connector = connector.with_load_balance_info(lb.clone());
@@ -1007,8 +1015,8 @@ impl Session {
                         });
                     }
                 }
-                EngineCommand::ClipboardFileReply { stream_id, data } => {
-                    self.clipboard(a, |c| c.file_reply(stream_id, data)).await?;
+                EngineCommand::ClipboardFileReply { read, data } => {
+                    self.clipboard(a, |c| c.file_reply(read, data)).await?;
                 }
             }
         }

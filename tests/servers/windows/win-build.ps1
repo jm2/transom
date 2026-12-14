@@ -2,7 +2,9 @@
 # Build Transom for Windows inside the Windows test VM, the way CI does (MSYS2 CLANG64
 # + rustup gnullvm + scripts/build-windows.ps1). Run as SYSTEM via the guest agent
 # (scripts/windows-build-check.sh); progress in C:\transom\build\log.txt, result in
-# C:\transom\build\result.txt. Idempotent: reuses an installed MSYS2/rustup.
+# C:\transom\build\result.txt. Idempotent: reuses an installed MSYS2/rustup. Downloads
+# MSYS2, rustup and the crates: boot the VM with `scripts/winvm.sh run NAME --internet`
+# (the guest has no internet otherwise).
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = 'C:\transom\build'
@@ -22,7 +24,19 @@ try {
     if (-not (Test-Path "$msys\usr\bin\bash.exe")) {
         Log 'installing MSYS2'
         $inst = "$root\msys2.exe"
-        Invoke-WebRequest 'https://github.com/msys2/msys2-installer/releases/download/nightly-x86_64/msys2-base-x86_64-latest.sfx.exe' -OutFile $inst
+        # A release, pinned: its SHA-256 is the one MSYS2 publishes with it (.sha256, and
+        # GitHub's asset digest). It is also Authenticode-signed (Christoph Reiter, an
+        # MSYS2 maintainer), logged below; the hash is what decides.
+        $msysUrl = 'https://github.com/msys2/msys2-installer/releases/download/2026-11-20/msys2-base-x86_64-20261120.sfx.exe'
+        $msysSha256 = '4f6dadfdb2c9be5fc1938e30b635cb72bb4344c35e8b6fd225bc3250fcab5897'
+        Invoke-WebRequest $msysUrl -OutFile $inst
+        $hash = (Get-FileHash -Algorithm SHA256 $inst).Hash.ToLowerInvariant()
+        if ($hash -ne $msysSha256) {
+            Remove-Item -Force $inst
+            throw "MSYS2 installer: SHA-256 $hash, not the pinned $msysSha256"
+        }
+        $sig = Get-AuthenticodeSignature $inst
+        Log "MSYS2 installer: SHA-256 matches the pin; Authenticode $($sig.Status), $($sig.SignerCertificate.Subject)"
         & $inst -y -oC:\ | Out-Null
     }
     $bash = "$msys\usr\bin\bash.exe"
@@ -30,7 +44,7 @@ try {
     # A fresh MSYS2 updates its core first and may need a second -Syu.
     Native { & $bash -lc 'pacman -Syu --noconfirm --noprogressbar' } 'pacman -Syu'
     Native { & $bash -lc 'pacman -Syu --noconfirm --noprogressbar' } 'pacman -Syu (2)'
-    Native { & $bash -lc 'pacman -S --needed --noconfirm --noprogressbar mingw-w64-clang-x86_64-{toolchain,gtk4,libadwaita,freerdp,ffmpeg,adwaita-icon-theme,pkg-config,clang}' } 'pacman -S'
+    Native { & $bash -lc 'pacman -S --needed --noconfirm --noprogressbar mingw-w64-clang-x86_64-{toolchain,gtk4,libadwaita,freerdp,ffmpeg,adwaita-icon-theme,pkg-config,clang,python,ca-certificates}' } 'pacman -S'
 
     $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe"
     if (-not (Test-Path $cargo)) {

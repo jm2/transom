@@ -80,8 +80,9 @@ impl RdpFile {
         Ok(Self::parse_str(&decode_text(bytes)?))
     }
 
-    /// Parse text. Malformed lines (and lines with control characters) are skipped, as
-    /// mstsc skips malformed lines; at most [`MAX_ENTRIES`] distinct keys are kept.
+    /// Parse text. Malformed lines (and lines with control, format or other invisible
+    /// characters, see [`forbidden`]) are skipped, as mstsc skips malformed lines; at
+    /// most [`MAX_ENTRIES`] distinct keys are kept.
     pub fn parse_str(text: &str) -> Self {
         let mut f = Self::new();
         let mut index: HashMap<String, usize> = HashMap::new();
@@ -136,11 +137,12 @@ impl RdpFile {
         }
     }
 
-    /// Control characters are dropped: a CR or LF in a value (a user name, say) would
-    /// otherwise add lines of its own to an exported file.
+    /// The characters a parsed line may not hold ([`forbidden`]) are dropped: a CR or LF
+    /// in a value (a user name, say) would otherwise add lines of its own to an
+    /// exported file, and the file would lose the value when read back.
     pub fn set_str(&mut self, key: &str, value: impl Into<String>) {
         let mut v: String = value.into();
-        v.retain(|c| !c.is_control() || c == '\t');
+        v.retain(|c| !forbidden(c));
         self.set(key, RdpValue::Str(v));
     }
 
@@ -211,8 +213,10 @@ impl RdpFile {
             Some((u, h)) => (Some(percent_decode(u)?), h),
             None => (None, authority),
         };
-        if userinfo.as_deref().is_some_and(has_control) || has_control(hostport) {
-            return Err(RdpFileError::BadUri("control characters".into()));
+        if userinfo.as_deref().is_some_and(has_forbidden) || has_forbidden(hostport) {
+            return Err(RdpFileError::BadUri(
+                "control or invisible characters".into(),
+            ));
         }
         let (host, port) = split_host_port(hostport)
             .ok_or_else(|| RdpFileError::BadUri(format!("bad host {hostport:?}")))?;
@@ -243,15 +247,23 @@ impl RdpFile {
     }
 }
 
-/// Control characters other than tab. A value with a CR or LF could otherwise smuggle
-/// extra settings into an exported file.
-fn has_control(s: &str) -> bool {
-    s.chars().any(|c| c.is_control() && c != '\t')
+/// Characters a setting may not hold: control characters other than tab (a value with
+/// a CR or LF could otherwise smuggle extra settings into an exported file), and the
+/// format, line and paragraph separator and other invisible characters
+/// [`text::is_deceptive`](crate::text::is_deceptive) lists. Those have no business in
+/// a host or user name, and could make one read as something else, or add a line of
+/// its own, in the dialogs that show it.
+fn forbidden(c: char) -> bool {
+    c != '\t' && crate::text::is_deceptive(c)
+}
+
+fn has_forbidden(s: &str) -> bool {
+    s.chars().any(forbidden)
 }
 
 /// `key:type:value` → `(key, value)`.
 fn parse_line(line: &str) -> Option<(String, RdpValue)> {
-    if has_control(line) {
+    if has_forbidden(line) {
         return None;
     }
     let (key, rest) = line.split_once(':')?;
@@ -296,9 +308,17 @@ pub fn split_host_port(s: &str) -> Option<(String, Option<u16>)> {
 /// FreeRDP gives some host strings special meanings: one starting with `/` is a Unix
 /// socket path, one starting with `|` makes the port number an already-open file
 /// descriptor (which would be one of Transom's own), and `vsock://…` is a VM socket.
-/// Host names come from files and links, so accept only DNS or NetBIOS names (ASCII
-/// or Unicode letters and digits, `-`, `_` and dots between labels) and IP literals
-/// (IPv6 optionally in brackets, with a zone).
+/// Host names come from files and links, so accept only:
+/// - ASCII DNS or NetBIOS names: letters, digits, `-` and `_`, dots between labels,
+///   optionally one at the end. International names are typed in their `xn--` form:
+///   a raw Unicode name can mix lookalike scripts (Cyrillic `а` for Latin `a`), and
+///   the system resolver doesn't look it up anyway.
+/// - IPv4 addresses in the usual form, four decimal numbers from 0 to 255 without
+///   leading zeros. The resolver (`inet_aton`) also reads `2130706433`, `0x7f.1`,
+///   `0177.0.0.1` and `127.1` as 127.0.0.1, and `10.1` as 10.0.0.1, so a name whose
+///   last label could be such a number is refused unless it is the usual form. (No
+///   top-level domain is a number.)
+/// - IPv6 addresses, optionally in brackets, with a zone.
 pub fn valid_host(host: &str) -> bool {
     let h = host
         .strip_prefix('[')
@@ -319,12 +339,28 @@ pub fn valid_host(host: &str) -> bool {
                         .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
             });
     }
-    // An IPv4 literal is also a valid name by these rules.
-    h.split('.').all(|label| {
+    let name = h.strip_suffix('.').unwrap_or(h);
+    let last = name.rsplit('.').next().unwrap_or(name);
+    if numeric_label(last) {
+        return h.parse::<std::net::Ipv4Addr>().is_ok();
+    }
+    name.split('.').all(|label| {
         let mut chars = label.chars();
-        chars.next().is_some_and(char::is_alphanumeric)
-            && chars.all(|c| c.is_alphanumeric() || c == '-' || c == '_')
-    }) || h.ends_with('.') && !h.ends_with("..") && valid_host(&h[..h.len() - 1])
+        chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
+}
+
+/// Whether `label` could be one of the numbers of an IPv4 address as `inet_aton` reads
+/// them: decimal, octal (a leading 0) or hexadecimal (`0x`).
+fn numeric_label(label: &str) -> bool {
+    let hex = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"));
+    match hex {
+        Some(digits) => digits.chars().all(|c| c.is_ascii_hexdigit()),
+        None => !label.is_empty() && label.chars().all(|c| c.is_ascii_digit()),
+    }
 }
 
 /// Inverse of [`split_host_port`]; IPv6 literals get brackets, port 3389 is implied.
@@ -416,8 +452,17 @@ mod tests {
             "[fe80::1]",
             "fe80::1%eth0",
             "my_host-2",
-            "bücher.example",
+            "xn--bcher-kva.example",
             "WIN-SRV01",
+            "192.168.1.20",
+            "0.0.0.0",
+            "255.255.255.255",
+            "123.example.com",
+            "10.0.0.1.example",
+            "0xbox.example",
+            "pc-1.lan.",
+            "[2001:db8::5]",
+            "::ffff:10.0.0.1",
         ] {
             assert!(valid_host(h), "{h}");
         }
@@ -440,6 +485,68 @@ mod tests {
         ] {
             assert!(!valid_host(h), "{h:?}");
         }
+    }
+
+    #[test]
+    fn disguised_addresses_are_refused() {
+        // What getaddrinfo reads as 127.0.0.1 or 10.0.0.1, while the dialog would show
+        // the disguise.
+        for h in [
+            "2130706433",
+            "0x7f000001",
+            "0x7f.1",
+            "0177.0.0.1",
+            "127.1",
+            "10.1",
+            "127.0.1",
+            "0x7F.0.0.1",
+            "01.2.3.4",
+            "1.2.3.256",
+            "1.2.3.4.",
+            "1.2.3.4.5",
+            "pc.0x10",
+            "pc.10",
+        ] {
+            assert!(!valid_host(h), "{h:?}");
+        }
+        // Raw Unicode names: a lookalike of paypal.com in Cyrillic and Latin, and any
+        // other international name (type its xn-- form instead).
+        for h in [
+            "p\u{0430}ypal.com",
+            "bücher.example",
+            "会議室",
+            "pc\u{2028}x",
+        ] {
+            assert!(!valid_host(h), "{h:?}");
+        }
+    }
+
+    #[test]
+    fn invisible_characters_are_refused_in_files_and_links() {
+        // A line with a separator or a format character is skipped, like one with a
+        // control character.
+        let f = RdpFile::parse_str(
+            "full address:s:pc\nusername:s:bob\u{2028}\u{2028}RD Gateway: none\n\
+             domain:s:CORP\u{E0041}\ngatewayhostname:s:gw\u{200B}.example\n",
+        );
+        assert_eq!(f.get_str("full address"), Some("pc"));
+        assert_eq!(f.get_str("username"), None);
+        assert_eq!(f.get_str("domain"), None);
+        assert_eq!(f.get_str("gatewayhostname"), None);
+        // In links too, percent-encoded or not.
+        assert!(RdpFile::from_uri("rdp://full%20address=s:pc&username=s:bob%E2%80%A8x").is_err());
+        assert!(RdpFile::from_uri("rdp://bob%E2%80%A9@pc").is_err());
+        assert!(RdpFile::from_uri("rdp://bob\u{202E}@pc").is_err());
+        // Ordinary international text is kept, and tabs as before.
+        let f = RdpFile::parse_str("username:s:Jürgen Müller\ndomain:s:会議室\talt\n");
+        assert_eq!(f.get_str("username"), Some("Jürgen Müller"));
+        assert_eq!(f.get_str("domain"), Some("会議室\talt"));
+        // What an export would write is dropped from the value instead, so the file
+        // reads back with the value.
+        let mut f = RdpFile::new();
+        f.set_str("username", "bob\u{2028}\r\nx\u{200B}");
+        assert_eq!(f.get_str("username"), Some("bobx"));
+        assert_eq!(RdpFile::parse_str(&f.to_text()), f);
     }
 
     #[test]

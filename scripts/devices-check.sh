@@ -35,15 +35,23 @@ probe() { # ARGS… → JSON
 }
 jget() { python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d.get(sys.argv[1], ""))' "$1"; }
 D=$STATE/devices
-rm -rf "$D"; mkdir -p "$D/share" "$D/pdf"
+rm -rf "$D"; mkdir -p "$D/share" "$D/pdf" "$D/screen"
 echo "from the client $$" > "$D/share/hello.txt"
+# The client container's network is its own (pasta): only the VM's RDP port on this
+# computer's loopback is forwarded in (-T), and this computer's own addresses aren't
+# mapped into it (--map-guest-addr none), so CUPS, pcscd and vpcd's card socket stay
+# inside it, and it reaches nothing else here. (It can still open connections to the
+# internet, which nothing in it does.) IPv4 only (-4): "localhost" is ::1 first, and a
+# forwarded ::1 port would accept, then reset, where QEMU listens on 127.0.0.1 only.
+# Mounted: the spike and the password file, read-only, and the folders read back.
+port=${T_ADDR##*:}
 client() { # LOG extra spike args… (background; sets $client)
     local log=$1; shift
-    podman run --rm --network host -e SMARTCARD=1 \
-        -v "$PWD/target/debug/examples:/x:ro,Z" -v "$STATE:/state:Z" \
-        -v "$D/share:/share:Z" -v "$D/pdf:/out/pdf:Z" transom-test-devices \
+    podman run --rm --network "pasta:-4,-T,$port,--map-guest-addr,none" -e SMARTCARD=1 \
+        -v "$PWD/target/debug/examples/spike:/x/spike:ro,Z" -v "$STATE/target.pw:/state/target.pw:ro,Z" \
+        -v "$D/share:/share:Z" -v "$D/pdf:/out/pdf:Z" -v "$D/screen:/out/screen:Z" transom-test-devices \
         /x/spike "$T_ADDR" "$T_USER" --password-file /state/target.pw --trust "$T_FP" \
-        --settle-ms 40000 --out /state/devices.png "$@" > "$log" 2>&1 &
+        --settle-ms 40000 --out /out/screen/devices.png "$@" > "$log" 2>&1 &
     client=$!
 }
 ok=1
@@ -62,7 +70,7 @@ r2=$(probe -Action serial -Name COM9)
 r3=$(probe -Action smartcard)
 wait "$client" || true
 pdf=$(ls "$D/pdf" | grep -i '\.pdf$' | head -1 || true)
-text=$([[ -n $pdf ]] && podman run --rm -v "$D/pdf:/p:ro,Z" --entrypoint pdftotext transom-test-devices "/p/$pdf" - 2>/dev/null || true)
+text=$([[ -n $pdf ]] && podman run --rm --network none -v "$D/pdf:/p:ro,Z" --entrypoint pdftotext transom-test-devices "/p/$pdf" - 2>/dev/null || true)
 [[ $text == *"TRANSOM PRINT TEST"* ]] && pass printer "$printer -> $pdf" || fail printer "$r; pdf: ${pdf:-none}"
 [[ $(jget readers <<<"$r3") == *"Virtual PCD"* ]] && pass smartcard "readers: $(jget readers <<<"$r3")" || fail smartcard "$r3"
 if [[ $(jget reply <<<"$r2") == "reply: hello COM" ]]; then
@@ -75,9 +83,11 @@ fi
 echo "--- refusal (server setting: no drive redirection)"
 # "Do not allow drive redirection", applied with a policy refresh.
 ts='HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
-w exec "Set-ItemProperty '$ts' fDisableCdm 1; gpupdate /target:computer /force | Out-Null" >/dev/null
+# Restored on any exit, even if the change below fails halfway (the setting can stick
+# while the policy refresh fails, and would fail the next run's drive check).
 restore() { w exec "Set-ItemProperty '$ts' fDisableCdm 0; gpupdate /target:computer /force | Out-Null" >/dev/null; }
 trap restore EXIT
+w exec "Set-ItemProperty '$ts' fDisableCdm 1; gpupdate /target:computer /force | Out-Null" >/dev/null
 rm -f "$D/pdf"/*.pdf
 client "$D/refusal.log" --drive transom=/share --printers
 sleep 12

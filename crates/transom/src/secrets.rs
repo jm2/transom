@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Password storage in the OS secret store (ADR 0002): libsecret on Linux (the
-//! Secret Service, or its portal in Flatpak), Keychain on macOS and Credential
-//! Manager on Windows (keyring-core's native stores, as in Tributary).
+//! Secret Service, or its portal in Flatpak), Keychain on macOS, Credential Manager on
+//! Windows (both through keyring-core's native stores, as in Tributary), and Android's
+//! Keystore (`Passwords.java`).
 
 use transom_view::core::secrecy::SecretString;
 
@@ -133,7 +134,53 @@ mod imp {
     pub const AVAILABLE: bool = true;
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "android")]
+mod imp {
+    use transom_view::core::secrecy::{ExposeSecret, SecretString};
+
+    /// The Keystore is another process, and its first key takes a moment to make.
+    async fn blocking<T: Send + 'static>(
+        f: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        gtk::gio::spawn_blocking(f)
+            .await
+            .unwrap_or_else(|_| Err("password storage task failed".into()))
+    }
+
+    pub async fn lookup(profile_id: &str) -> Option<SecretString> {
+        let id = profile_id.to_string();
+        match blocking(move || transom_android::lookup_password(&id)).await {
+            Ok(p) => p.map(SecretString::from),
+            Err(e) => {
+                tracing::warn!("secret lookup failed: {e}");
+                None
+            }
+        }
+    }
+
+    pub async fn store(
+        profile_id: &str,
+        _label: &str,
+        password: &SecretString,
+    ) -> Result<(), String> {
+        let (id, pw) = (profile_id.to_string(), password.clone());
+        blocking(move || transom_android::store_password(&id, Some(pw.expose_secret()))).await
+    }
+
+    pub async fn clear(profile_id: &str) -> Result<(), String> {
+        let id = profile_id.to_string();
+        blocking(move || transom_android::store_password(&id, None)).await
+    }
+
+    pub const AVAILABLE: bool = true;
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "android"
+)))]
 mod imp {
     use transom_view::core::secrecy::SecretString;
 

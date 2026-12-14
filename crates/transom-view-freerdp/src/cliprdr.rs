@@ -12,8 +12,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use transom_view_core::clipboard::{
-    CF_DIB, CF_UNICODETEXT, ClipFormat, FileRange, LOCAL_FILES_ID, LOCAL_HTML_ID, LOCAL_PNG_ID,
-    MAX_CLIP_BYTES,
+    CF_DIB, CF_UNICODETEXT, ClipFormat, FileRange, FileReads, LOCAL_FILES_ID, LOCAL_HTML_ID,
+    LOCAL_PNG_ID, MAX_CLIP_BYTES,
 };
 use transom_view_core::engine::EngineEvent;
 
@@ -47,6 +47,9 @@ pub(crate) struct ClipState {
     /// Our outstanding FileContents requests: stream id → most bytes the answer may
     /// hold. Answers for any other stream are dropped.
     file_pending: Mutex<HashMap<u32, u32>>,
+    /// The server's FileContents requests passed on to the UI and not answered yet:
+    /// at most `MAX_FILE_READS`, the rest are refused here.
+    file_serving: FileReads,
 }
 
 impl ClipState {
@@ -95,6 +98,7 @@ pub(crate) fn detach(state: &State) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+    state.clip.file_serving.reset();
 }
 
 /// # Safety
@@ -442,9 +446,23 @@ pub(crate) fn file_request(state: &State, stream_id: u32, index: u32, range: Fil
     }
 }
 
-/// Answer a server FileContents request.
-pub(crate) fn file_reply(state: &State, stream_id: u32, data: Option<Vec<u8>>) {
+/// The UI's answer to the server FileContents request it was given as `read`: sent
+/// for the stream that request was for, and its place freed. An answer to a request
+/// from a channel that's gone (a redirection since) is dropped.
+pub(crate) fn file_reply(state: &State, read: u64, data: Option<Vec<u8>>) {
+    match state.clip.file_serving.finish(read) {
+        Some(stream_id) => send_file_reply(state, stream_id, data),
+        None => tracing::debug!(read, "answer to a file read no longer in progress; dropped"),
+    }
+}
+
+/// Send a FileContents response.
+fn send_file_reply(state: &State, stream_id: u32, data: Option<Vec<u8>>) {
     let Some(c) = state.clip.ctx() else { return };
+    // As in `reply`: FreeRDP computes the PDU length as 4 + cbRequested in 32 bits, so
+    // anything that wouldn't fit with the 4-byte stream id is answered as a failure
+    // (the UI's chunks are far smaller).
+    let data = data.filter(|d| u32::try_from(d.len()).is_ok_and(|n| n <= u32::MAX - 4));
     let (flags, len, ptr) = match &data {
         Some(d) => (ffi::CB_RESPONSE_OK as u16, d.len() as u32, d.as_ptr()),
         None => (ffi::CB_RESPONSE_FAIL as u16, 0, ptr::null()),
@@ -491,14 +509,20 @@ unsafe extern "C" fn server_file_contents_request(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(&ClipFormat::Files);
-        if offered {
+        // The server picks the stream ids, and each read holds a chunk of a file
+        // until it's sent: only a few at a time (until `file_reply`).
+        if !offered {
+            send_file_reply(state, r.streamId, None);
+        } else if let Some(read) = state.clip.file_serving.start(r.streamId) {
             state.emit(EngineEvent::ClipboardFileRequest {
+                read,
                 stream_id: r.streamId,
                 index: r.listIndex,
                 range,
             });
         } else {
-            file_reply(state, r.streamId, None);
+            tracing::debug!(stream = r.streamId, "too many file reads at once; refused");
+            send_file_reply(state, r.streamId, None);
         }
     }
     CHANNEL_RC_OK

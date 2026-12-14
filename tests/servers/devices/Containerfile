@@ -10,11 +10,19 @@ RUN dnf install -y --setopt=install_weak_deps=False \
     && dnf clean all
 # Virtual smart card for the PC/SC path: vsmartcard's vpcd (a pcscd reader driver
 # that takes a card over a socket) and virt_cacard (a CAC card on softhsm2 certs).
-# Neither is packaged in Fedora; pinned commits, built here, test image only.
-RUN git clone -q https://github.com/frankmorgner/vsmartcard.git /src/vsmartcard \
+# Neither is packaged in Fedora: built here, test image only, from pinned commits (each
+# on its project's master branch when pinned, 2026-12-10), checked out by hash and
+# checked to be exactly those. To move one: gh api repos/OWNER/REPO/commits/master.
+ARG VSMARTCARD_COMMIT=3e28d7ec43c0359d1bc701bad725486588040fc5
+ARG VIRT_CACARD_COMMIT=bbb49bc1ae17f5fd6328f0bd1ad196a12fde841c
+RUN fetch() { git init -q "$2" && git -C "$2" fetch -q --tags "$1" "$3" \
+        && git -C "$2" -c advice.detachedHead=false checkout -q --detach "$3" \
+        && test "$(git -C "$2" rev-parse HEAD)" = "$3" \
+        || { echo "couldn't check out $1 at $3" >&2; return 1; }; } \
+    && fetch https://github.com/frankmorgner/vsmartcard.git /src/vsmartcard "$VSMARTCARD_COMMIT" \
     && cd /src/vsmartcard/virtualsmartcard && autoreconf -fi >/dev/null \
     && ./configure -q --sysconfdir=/etc && make -s && make -s install \
-    && git clone -q https://github.com/Jakuje/virt_cacard.git /src/virt_cacard \
+    && fetch https://github.com/Jakuje/virt_cacard.git /src/virt_cacard "$VIRT_CACARD_COMMIT" \
     && cd /src/virt_cacard && ./autogen.sh >/dev/null && ./configure -q && make -s \
     && echo "disable-in: virt_cacard" >> /usr/share/p11-kit/modules/opensc.module \
     && bash ./setup-softhsm2.sh >/dev/null

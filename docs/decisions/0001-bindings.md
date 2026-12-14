@@ -31,6 +31,10 @@ callbacks and input. Options considered:
   MSYS2). This keeps ADR 0002 (cross-platform) viable.
 - The minimum supported FreeRDP is **3.15** (Debian 13, the oldest current stable distro);
   no compatibility code for older 3.x. Development started on 3.33.1 (Fedora 45).
+  *Amended 2026-12-10:* raised to **3.33.1**, at build time and at run time (the engine
+  refuses to connect with an older library): releases before it have known security
+  problems a server can exploit, among them a use-after-free between painting and a
+  desktop resize in 3.15–3.32. Debian 13 gets it from trixie-backports.
 - All `unsafe` stays in `transom-view-freerdp` (PLAN §9). The rest of the crate exposes
   only the safe `transom_view_core::engine::RdpEngine` implementation.
 

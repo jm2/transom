@@ -120,7 +120,13 @@ impl std::fmt::Display for RedirectionProblem {
 }
 
 /// The redirections that can actually be offered, and why the others can't.
+///
+/// On Android none can: an app has no access to folders, printers or smart cards that
+/// FreeRDP could use, so the editor doesn't offer them, but an `.rdp` file can name some.
 pub fn usable(r: &Redirections) -> (Redirections, Vec<RedirectionProblem>) {
+    if cfg!(target_os = "android") {
+        return Default::default();
+    }
     let devices = if r.usb.is_empty() {
         Vec::new()
     } else {

@@ -4,6 +4,8 @@
 //!
 //! `inputtest HOST[:PORT] USER --password-file F --trust SHA256 [--wait-ms N]`
 
+mod common;
+
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -198,12 +200,17 @@ fn main() -> ExitCode {
         video_decode: Default::default(),
         redirections: Default::default(),
     };
+    let Ok(dir) = common::PrivateDir::new("transom-inputtest-freerdp") else {
+        eprintln!(
+            "can't create a private directory for FreeRDP in {:?}",
+            std::env::temp_dir()
+        );
+        return ExitCode::FAILURE;
+    };
     let engine: Box<dyn RdpEngine> = if flag("--engine").as_deref() == Some("ironrdp") {
         Box::new(transom_view_ironrdp::IronRdpEngine::new())
     } else {
-        Box::new(FreeRdpEngine::new(
-            std::env::temp_dir().join("transom-inputtest-freerdp"),
-        ))
+        Box::new(FreeRdpEngine::new(dir.path()))
     };
     let (tx, rx) = mpsc::channel();
     let handle = match engine.connect(config, Box::new(move |e| drop(tx.send(e)))) {

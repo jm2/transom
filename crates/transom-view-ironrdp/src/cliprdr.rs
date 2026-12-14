@@ -12,6 +12,7 @@
 //! collects the events with [`Clipboard::take_events`].
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use ironrdp_cliprdr::pdu::{
     Capabilities, ClipboardFormat, ClipboardFormatId, ClipboardFormatName,
@@ -24,8 +25,8 @@ use ironrdp_pdu::PduResult;
 use ironrdp_pdu::gcc::ChannelName;
 use ironrdp_svc::{ChannelFlags, SvcClientProcessor, SvcMessage, SvcProcessor};
 use transom_view_core::clipboard::{
-    CF_DIB, CF_UNICODETEXT, ClipFormat, FileRange, LOCAL_FILES_ID, LOCAL_HTML_ID, LOCAL_PNG_ID,
-    MAX_CLIP_BYTES,
+    CF_DIB, CF_UNICODETEXT, ClipFormat, FileRange, FileReads, LOCAL_FILES_ID, LOCAL_HTML_ID,
+    LOCAL_PNG_ID, MAX_CLIP_BYTES,
 };
 use transom_view_core::engine::EngineEvent;
 
@@ -48,6 +49,11 @@ pub(crate) struct Clipboard {
     /// Our outstanding FileContents requests: stream id → most bytes the answer may
     /// hold. Answers for any other stream are dropped.
     file_pending: HashMap<u32, u32>,
+    /// The server's FileContents requests passed on to the UI and not answered yet: at
+    /// most `MAX_FILE_READS`, the rest are refused here. The engine keeps it across
+    /// connections and resets it for each new channel, so a late answer to a read
+    /// from before a redirection matches nothing.
+    file_serving: Arc<FileReads>,
     /// For the UI, collected while the session processes a PDU.
     events: Vec<EngineEvent>,
 }
@@ -67,10 +73,12 @@ impl std::fmt::Debug for Clipboard {
 }
 
 impl Clipboard {
-    /// A channel that will announce `local` once the server is ready.
-    pub(crate) fn new(local: Vec<ClipFormat>) -> Self {
+    /// A channel that will announce `local` once the server is ready, passing the
+    /// server's file reads on through `file_serving`.
+    pub(crate) fn new(local: Vec<ClipFormat>, file_serving: Arc<FileReads>) -> Self {
         Self {
             local,
+            file_serving,
             ..Self::default()
         }
     }
@@ -158,8 +166,14 @@ impl Clipboard {
         ))]
     }
 
-    /// Answer a server FileContents request.
-    pub(crate) fn file_reply(&mut self, stream_id: u32, data: Option<Vec<u8>>) -> Vec<SvcMessage> {
+    /// The UI's answer to the server FileContents request it was given as `read`: sent
+    /// for the stream that request was for, and its place freed. An answer to a request
+    /// from a channel that's gone (a redirection since) is dropped.
+    pub(crate) fn file_reply(&mut self, read: u64, data: Option<Vec<u8>>) -> Vec<SvcMessage> {
+        let Some(stream_id) = self.file_serving.finish(read) else {
+            tracing::debug!(read, "answer to a file read no longer in progress; dropped");
+            return Vec::new();
+        };
         if !self.ready {
             return Vec::new();
         }
@@ -290,20 +304,31 @@ impl Clipboard {
                 len: r.requested_size,
             }
         };
-        // The decoder rejects negative indexes.
-        match u32::try_from(r.index) {
-            Ok(index) if self.local.contains(&ClipFormat::Files) => {
-                self.events.push(EngineEvent::ClipboardFileRequest {
-                    stream_id: r.stream_id,
-                    index,
-                    range,
-                });
-                Vec::new()
-            }
-            _ => vec![message(ClipboardPdu::FileContentsResponse(
+        let refuse = || {
+            vec![message(ClipboardPdu::FileContentsResponse(
                 FileContentsResponse::new_error(r.stream_id),
-            ))],
+            ))]
+        };
+        // The decoder rejects negative indexes.
+        let Ok(index) = u32::try_from(r.index) else {
+            return refuse();
+        };
+        if !self.local.contains(&ClipFormat::Files) {
+            return refuse();
         }
+        // The server picks the stream ids, and each read holds a chunk of a file until
+        // it's sent: only a few at a time (until `file_reply`).
+        let Some(read) = self.file_serving.start(r.stream_id) else {
+            tracing::debug!(stream = r.stream_id, "too many file reads at once; refused");
+            return refuse();
+        };
+        self.events.push(EngineEvent::ClipboardFileRequest {
+            read,
+            stream_id: r.stream_id,
+            index,
+            range,
+        });
+        Vec::new()
     }
 
     /// The engine dropped an answer too large to buffer (`limits`): fail the request.
@@ -393,6 +418,7 @@ fn message(pdu: ClipboardPdu<'static>) -> SvcMessage {
 mod tests {
     use super::*;
     use ironrdp_core::encode_vec;
+    use transom_view_core::clipboard::MAX_FILE_READS;
 
     fn pdu(p: ClipboardPdu<'_>) -> Vec<u8> {
         encode_vec(&p).unwrap()
@@ -406,7 +432,7 @@ mod tests {
     }
 
     fn ready(local: Vec<ClipFormat>) -> Clipboard {
-        let mut c = Clipboard::new(local);
+        let mut c = Clipboard::new(local, Arc::default());
         let caps = Capabilities::new(
             ClipboardProtocolVersion::V2,
             ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES,
@@ -448,7 +474,7 @@ mod tests {
 
     #[test]
     fn local_formats_wait_for_monitor_ready() {
-        let mut c = Clipboard::new(Vec::new());
+        let mut c = Clipboard::new(Vec::new(), Arc::default());
         assert!(c.set_local_formats(vec![ClipFormat::Text]).is_empty());
         let out = c.process(&pdu(ClipboardPdu::MonitorReady)).unwrap();
         assert_eq!(out.len(), 2);
@@ -586,10 +612,76 @@ mod tests {
         assert!(matches!(
             &c.take_events()[..],
             [EngineEvent::ClipboardFileRequest {
+                read: 1,
                 stream_id: 3,
                 index: 0,
                 range: FileRange::Size
             }]
         ));
+    }
+
+    fn server_file_request(stream_id: u32) -> Vec<u8> {
+        pdu(ClipboardPdu::FileContentsRequest(FileContentsRequest {
+            stream_id,
+            index: 0,
+            flags: FileContentsFlags::SIZE,
+            position: 0,
+            requested_size: 8,
+            data_id: None,
+        }))
+    }
+
+    #[test]
+    fn server_file_reads_are_bounded_and_answered_for_their_own_stream() {
+        let mut c = ready(vec![ClipFormat::Files]);
+        let mut reads = Vec::new();
+        for stream in 10..10 + MAX_FILE_READS as u32 {
+            assert!(c.process(&server_file_request(stream)).unwrap().is_empty());
+            let [EngineEvent::ClipboardFileRequest { read, .. }] = &c.take_events()[..] else {
+                panic!("not passed on");
+            };
+            reads.push(*read);
+        }
+        // One more is refused here, without reaching the UI.
+        let out = c.process(&server_file_request(99)).unwrap();
+        assert!(matches!(
+            decode(&out[0]),
+            ClipboardPdu::FileContentsResponse(r) if r.is_error() && r.stream_id() == 99
+        ));
+        assert!(c.take_events().is_empty());
+        // An answer goes to the stream its read was for, once, and frees a place.
+        let out = c.file_reply(reads[1], Some(b"12345678".to_vec()));
+        assert!(matches!(
+            decode(&out[0]),
+            ClipboardPdu::FileContentsResponse(r) if !r.is_error() && r.stream_id() == 11
+        ));
+        assert!(c.file_reply(reads[1], None).is_empty());
+        assert!(c.process(&server_file_request(12)).unwrap().is_empty());
+    }
+
+    /// The engine keeps the reads across a redirection: a late answer to a read the
+    /// previous server made reaches neither the new server nor frees one of its places.
+    #[test]
+    fn a_late_file_answer_after_a_redirection_is_dropped() {
+        let reads = Arc::<FileReads>::default();
+        let mut old = Clipboard::new(vec![ClipFormat::Files], Arc::clone(&reads));
+        old.ready = true;
+        old.process(&server_file_request(5)).unwrap();
+        let [EngineEvent::ClipboardFileRequest { read: late, .. }] = &old.take_events()[..] else {
+            panic!("not passed on");
+        };
+        // The redirection: the engine resets the reads for the next channel.
+        reads.reset();
+        let mut new = Clipboard::new(vec![ClipFormat::Files], Arc::clone(&reads));
+        new.ready = true;
+        new.process(&server_file_request(5)).unwrap();
+        let [EngineEvent::ClipboardFileRequest { read: current, .. }] = &new.take_events()[..]
+        else {
+            panic!("not passed on");
+        };
+        assert_ne!(late, current);
+        assert!(new.file_reply(*late, Some(b"old".to_vec())).is_empty());
+        assert_eq!(reads.in_progress(), 1);
+        assert_eq!(new.file_reply(*current, None).len(), 1);
     }
 }

@@ -3,6 +3,8 @@
 #include <winpr/wtypes.h>
 #include <winpr/synch.h>
 #include <winpr/handle.h>
+#include <winpr/path.h>
+#include <winpr/winpr.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/addin.h>
 #include <freerdp/client.h>
@@ -22,4 +24,5 @@
 #include <freerdp/codec/color.h>
 #include <freerdp/codec/h264.h>
 #include <freerdp/settings.h>
+#include <freerdp/utils/helpers.h>
 #include <freerdp/version.h>

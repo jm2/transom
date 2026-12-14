@@ -1,0 +1,9 @@
+[wrap-git]
+directory = ministream
+url = https://gitlab.gnome.org/GNOME/ministream.git
+# 0.99.1
+revision = baf2b7dcd585002973455a9aeb640fc4180e3747
+depth = 1
+
+[provide]
+dependency_names = ministream

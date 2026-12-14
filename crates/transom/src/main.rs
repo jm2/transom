@@ -12,16 +12,50 @@ mod session;
 mod window;
 
 fn main() -> gtk::glib::ExitCode {
-    // RUST_LOG, but never sspi's debug output, which holds the password (`logging`).
-    transom_view_core::logging::init(
-        tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| "transom=info,transom_view=info,transom_view_freerdp=info".into()),
-    );
+    // RUST_LOG, but never sspi's debug output, which holds the password
+    // (transom_view_core::logging).
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "transom=info,transom_view=info,transom_view_freerdp=info".into());
+    #[cfg(not(target_os = "android"))]
+    transom_view_core::logging::init(filter);
+    #[cfg(target_os = "android")]
+    {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        use tracing_subscriber::util::SubscriberInitExt as _;
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(|| SystemLog)
+            .finish()
+            .with(transom_view_core::logging::cap())
+            .init();
+        std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
+        transom_android::init_fonts();
+    }
     #[cfg(unix)]
     disable_core_dumps();
     // Before GTK or FreeRDP load any DLL.
     transom_view_freerdp::restrict_dll_search();
-    app::run()
+    let status = app::run();
+    #[cfg(target_os = "android")]
+    transom_android::exit();
+    status
+}
+
+/// An Android app has no stderr, but GTK sends what GLib prints there to the system log.
+#[cfg(target_os = "android")]
+struct SystemLog;
+
+#[cfg(target_os = "android")]
+impl std::io::Write for SystemLog {
+    fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+        gtk::glib::g_printerr!("{}", String::from_utf8_lossy(text));
+        Ok(text.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// No core dumps: one would hold the session's password, and whatever else was in
