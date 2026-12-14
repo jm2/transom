@@ -222,8 +222,13 @@ struct Hop {
     load_balance_info: Option<String>,
     /// The session to reconnect to (Client Cluster Data).
     session_id: Option<u32>,
-    /// Sent in place of the password (a secret: zeroed when the hop is done).
+    /// Sent in place of the password (a secret: zeroed when the hop is done). With
+    /// `rdstls_guid`, a blob encrypted for the target, which RDSTLS presents.
     password_cookie: Option<Zeroizing<Vec<u8>>>,
+    /// The redirection's GUID when its password is encrypted for the target
+    /// (`LB_PASSWORD_IS_PK_ENCRYPTED`): the target authenticates the hand-over with
+    /// RDSTLS, as gnome-remote-desktop's remote login does.
+    rdstls_guid: Option<Vec<u8>>,
     /// The account the redirection to this hop named (`LB_USERNAME`, `LB_DOMAIN`).
     username: Option<String>,
     domain: Option<String>,
@@ -240,6 +245,7 @@ impl std::fmt::Debug for Hop {
                 "password_cookie",
                 &self.password_cookie.as_ref().map(|c| c.len()),
             )
+            .field("rdstls", &self.rdstls_guid.is_some())
             .field("username", &self.username)
             .field("domain", &self.domain)
             .finish_non_exhaustive()
@@ -259,16 +265,25 @@ impl Hop {
     /// The next hop after `pdu` ([MS-RDPBCGR] 3.1.5.2: target name first, then
     /// addresses; `NO_REDIRECT` keeps the server and only adds the routing token).
     fn follow(&self, pdu: &ServerRedirectionPdu) -> Result<Self, DisconnectReason> {
-        if pdu
+        // A password encrypted for the target goes to it through RDSTLS, which needs
+        // the redirection's GUID as well.
+        let rdstls_guid = if pdu
             .flags
             .contains(ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED)
         {
-            return Err(DisconnectReason::Protocol(
-                "the server hands the session over with RDSTLS (as gnome-remote-desktop's \
-                 remote login does), which the released IronRDP doesn't support yet"
-                    .into(),
-            ));
-        }
+            match (&pdu.redirection_guid, &pdu.password) {
+                (Some(guid), Some(_)) => Some(guid.clone()),
+                _ => {
+                    return Err(DisconnectReason::Protocol(
+                        "the server's redirection has an encrypted password but no \
+                         redirection GUID or password"
+                            .into(),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
         let host = if pdu.flags.contains(ServerRedirectionFlags::NO_REDIRECT) {
             None
         } else {
@@ -306,6 +321,7 @@ impl Hop {
             load_balance_info,
             session_id: Some(pdu.session_id),
             password_cookie: pdu.password.clone().map(Zeroizing::new),
+            rdstls_guid,
             // Only this redirection's: the account it names is for its target.
             username: pdu.username.clone().filter(|u| !u.is_empty()),
             domain: pdu.domain.clone().filter(|d| !d.is_empty()),
@@ -424,8 +440,16 @@ impl Session {
         if let Some(lb) = &hop.load_balance_info {
             connector = connector.with_load_balance_info(lb.clone());
         }
-        if let Some(cookie) = &hop.password_cookie {
-            connector = connector.with_redirection_password_cookie(cookie.to_vec());
+        match (&hop.rdstls_guid, &hop.password_cookie) {
+            // The connector then offers only RDSTLS and TLS: the blob can't
+            // authenticate CredSSP. It also goes in the Client Info PDU.
+            (Some(guid), Some(blob)) => {
+                connector = connector.with_rdstls_redirection(guid.clone(), blob.to_vec());
+            }
+            (None, Some(cookie)) => {
+                connector = connector.with_redirection_password_cookie(cookie.to_vec());
+            }
+            _ => {}
         }
 
         let mut framed = TokioFramed::new(tcp);
@@ -1201,7 +1225,9 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
 
 fn connector_error(e: ironrdp_connector::ConnectorError) -> DisconnectReason {
     match e.kind() {
-        ConnectorErrorKind::Credssp(_) | ConnectorErrorKind::AccessDenied => {
+        ConnectorErrorKind::Credssp(_)
+        | ConnectorErrorKind::AccessDenied
+        | ConnectorErrorKind::Rdstls(_) => {
             tracing::info!(error = %e, "sign-in failed");
             DisconnectReason::AuthenticationFailed
         }
@@ -1502,13 +1528,25 @@ mod tests {
     }
 
     #[test]
-    fn rdstls_redirection_is_refused_with_a_reason() {
-        let err = first_hop()
-            .follow(&redirection(
-                ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED,
-            ))
-            .unwrap_err();
-        assert!(matches!(err, DisconnectReason::Protocol(m) if m.contains("RDSTLS")));
+    fn an_encrypted_password_is_followed_with_rdstls_only_with_its_guid() {
+        let flags =
+            ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED | ServerRedirectionFlags::NO_REDIRECT;
+        let mut pdu = redirection(flags);
+        pdu.password = Some(b"encrypted for the target".to_vec());
+        let err = first_hop().follow(&pdu).unwrap_err();
+        assert!(matches!(err, DisconnectReason::Protocol(m) if m.contains("GUID")));
+        pdu.redirection_guid = Some(b"guid".to_vec());
+        let hop = first_hop().follow(&pdu).unwrap();
+        assert_eq!(hop.rdstls_guid.as_deref(), Some(&b"guid"[..]));
+        assert_eq!(
+            hop.password_cookie.as_deref().map(Vec::as_slice),
+            Some(&b"encrypted for the target"[..])
+        );
+        // Without the flag, a password is a plain cookie.
+        let mut plain = redirection(ServerRedirectionFlags::NO_REDIRECT);
+        plain.password = Some(b"cookie".to_vec());
+        plain.redirection_guid = Some(b"guid".to_vec());
+        assert!(first_hop().follow(&plain).unwrap().rdstls_guid.is_none());
     }
 
     #[test]
