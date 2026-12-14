@@ -101,10 +101,10 @@ What Transom protects, from whom, and where it falls short. Report problems as
   the crashing thread's stack and registers, not the whole memory.
 - FreeRDP's packet traces (`WLOG_LEVEL=TRACE`) include the password: don't enable them
   for a connection you care about.
-- The IronRDP engine's CredSSP library (sspi) logs the password at debug level. Transom
-  and its example programs hold the `sspi` log target at `info` whatever `RUST_LOG`
-  asks for (`transom_view_core::logging`), so `RUST_LOG=debug` or `RUST_LOG=sspi=trace`
-  don't show it. A program that installs its own `tracing` subscriber must add that cap
+- The IronRDP engine's CredSSP library (sspi) logs the password at trace level (debug
+  too, before 0.24). Transom and its example programs hold the `sspi` log target at
+  `info` whatever `RUST_LOG` asks for (`transom_view_core::logging`), so
+  `RUST_LOG=trace` or `RUST_LOG=sspi=trace` don't show it. A program that installs its own `tracing` subscriber must add that cap
   too.
 - The remote computer can read your clipboard only while the session has focus (in
   multi-monitor mode, any of its windows), and only what was offered to it: what you
@@ -338,9 +338,8 @@ scripts can choose it. It replaces FreeRDP and FFmpeg, not everything:
 - **`unsafe` Rust:** the `yuv` crate's SIMD colour conversion, which several codecs
   use, a few sites in sspi and picky, PKCS#11 module loading (`cryptoki`,
   `libloading`) and on macOS the system DNS-SD library (`async-dnssd`).
-- **Pre-release cryptography:** picky 7.0.0-rc, rsa 0.10.0-rc and pkcs1 0.8.0-rc,
-  through sspi. `rsa` has the Marvin timing attack (RUSTSEC-2023-0071), on RSA
-  private-key operations; `deny.toml` explains why it's ignored and until when.
+- **Pre-release cryptography:** picky 7.0.0-rc (certificates, Kerberos and smart-card
+  structures), through sspi.
 - **Compiled in, never used:** ironrdp-connector always turns on sspi's smart-card
   support, and with it the zlib, PKCS#11 and RSA private-key code above. The engine
   signs in only with a password, so none of it runs.

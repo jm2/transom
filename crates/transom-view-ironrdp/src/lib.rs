@@ -11,8 +11,7 @@
 //!   use, a few sites in sspi and picky, PKCS#11 loading through
 //!   `cryptoki`/`libloading` (smart cards only, never used), and on macOS the system
 //!   DNS-SD library through `async-dnssd` (sspi's Kerberos lookups, not used).
-//! - **Pre-release cryptography:** picky 7.0.0-rc, rsa 0.10.0-rc and pkcs1 0.8.0-rc,
-//!   through sspi.
+//! - **Pre-release cryptography:** picky 7.0.0-rc, through sspi.
 //!
 //! See docs/security.md.
 //!

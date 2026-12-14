@@ -12,7 +12,7 @@ mod session;
 mod window;
 
 fn main() -> gtk::glib::ExitCode {
-    // RUST_LOG, but never sspi's debug output, which holds the password
+    // RUST_LOG, but never sspi's trace output, which holds the password
     // (transom_view_core::logging).
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "transom=info,transom_view=info,transom_view_freerdp=info".into());

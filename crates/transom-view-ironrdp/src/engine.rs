@@ -38,7 +38,9 @@ use secrecy::ExposeSecret as _;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use transom_view_core::clipboard::{ClipFormat, FileReads};
-use transom_view_core::config::{CertPolicy, ClipboardMode, SecurityMode, SessionConfig};
+use transom_view_core::config::{
+    AudioMode, CertPolicy, ClipboardMode, SecurityMode, SessionConfig,
+};
 use transom_view_core::engine::{
     AuthKind, AuthRequest, CertDecision, CertPrompt, ConnectStage, Credentials as UiCredentials,
     DisconnectReason, EngineCommand, EngineError, EngineEvent, EngineHandle, EventSink, Finished,
@@ -545,6 +547,9 @@ impl Session {
 
     /// IronRDP's configuration, without a password: `username` is for the X.224
     /// routing cookie, as FreeRDP sends it.
+    // A struct literal has to set `enable_audio_playback`, deprecated for
+    // `audio_playback_mode`, which takes precedence.
+    #[allow(deprecated)]
     fn connector_config(&self, username: &str) -> ironrdp_connector::Config {
         use ironrdp_pdu::gcc;
         use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
@@ -601,6 +606,12 @@ impl Session {
             request_data: None,
             autologon: false,
             enable_audio_playback: false,
+            // No audio channel yet: sound plays on the server if the profile says so,
+            // and nowhere otherwise.
+            audio_playback_mode: Some(match self.cfg.audio {
+                AudioMode::Remote => ironrdp_connector::AudioPlaybackMode::Server,
+                AudioMode::Local | AudioMode::Off => ironrdp_connector::AudioPlaybackMode::Disabled,
+            }),
             enable_audio_capture: false,
             performance_flags: PerformanceFlags::default(),
             license_cache: None,
@@ -610,6 +621,8 @@ impl Session {
             pointer_software_rendering: false,
             multitransport_flags: None,
             support_dyn_vc_gfx_protocol: true,
+            // What IronRDP announced before 0.13 (RDP 5.0 and later).
+            rdp_version: gcc::RdpVersion::V5_PLUS,
         }
     }
 

@@ -225,7 +225,7 @@ fn parse() -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
-    // RUST_LOG, but never sspi's debug output, which holds the password.
+    // RUST_LOG, but never sspi's trace output, which holds the password.
     transom_view_core::logging::init(tracing_subscriber::EnvFilter::from_default_env());
     let args = match parse() {
         Ok(a) => a,

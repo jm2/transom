@@ -3,10 +3,12 @@
 //! libraries known to log secrets are held back whatever it asks for.
 //!
 //! sspi (the CredSSP and NTLM code under IronRDP) logs the plaintext credentials,
-//! password included, at debug level: `#[instrument]` on its `encrypt_message`
-//! records the buffers it's about to encrypt, which for CredSSP are the
-//! TSCredentials, and `write_password_credentials` logs what it returns. So the
-//! `sspi` target is capped at `info`.
+//! password included. Up to 0.23 it did so at debug level: `#[instrument]` on its
+//! `encrypt_message` recorded the buffers it was about to encrypt, which for CredSSP
+//! are the TSCredentials, and `write_password_credentials` logged what it returned.
+//! 0.24 redacts those, but `write_ts_credentials` still records its return value at
+//! trace level, and that's the encoded TSCredentials. So the `sspi` target is capped
+//! at `info`.
 //!
 //! The cap is a filter of its own, not a directive added to the `EnvFilter`. An
 //! `EnvFilter` applies the most specific directive that matches: an added `sspi=info`

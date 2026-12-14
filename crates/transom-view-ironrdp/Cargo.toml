@@ -14,19 +14,19 @@ authors.workspace = true
 # shouldn't arrive unnoticed. What can't be turned off from here: ironrdp-connector
 # always enables sspi's `scard` feature (smart-card sign-in, which this engine never
 # uses), which brings in C (zlib, through winscard's flate2), PKCS#11 module loading
-# (cryptoki, libloading) and RSA private-key code (rsa 0.10 pre-releases); see
+# (cryptoki, libloading) and RSA private-key code (rsa); see
 # docs/security.md.
 ironrdp-cliprdr = { version = "0.9", default-features = false }
-ironrdp-connector = { version = "0.12", default-features = false }
+ironrdp-connector = { version = "0.13", default-features = false }
 ironrdp-core = { version = "0.3", default-features = false }
-ironrdp-displaycontrol = { version = "0.10", default-features = false }
+ironrdp-displaycontrol = { version = "0.11", default-features = false }
 ironrdp-dvc = { version = "0.10", default-features = false }
 ironrdp-egfx = { version = "0.5", default-features = false }
 ironrdp-graphics = { version = "0.11", default-features = false }
 ironrdp-pdu = { version = "0.11", default-features = false }
-ironrdp-session = { version = "0.13", default-features = false }
+ironrdp-session = { version = "0.14", default-features = false }
 ironrdp-svc = { version = "0.10", default-features = false }
-ironrdp-tokio = { version = "0.12", default-features = false }
+ironrdp-tokio = { version = "0.13", default-features = false }
 # rustls-native-certs: the system CA roots, checked before Transom's own trust store.
 rustls-native-certs = "0.8"
 secrecy.workspace = true
