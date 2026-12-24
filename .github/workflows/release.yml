@@ -152,7 +152,7 @@ jobs:
     needs: prepare
     runs-on: ${{ matrix.runner }}
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51@sha256:c9ef2bd7f2458a5c9066ad991017f3b7545f8ba6cffdac262f0785f952ff682f # gnome-51, 2026-12-10
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51@sha256:054452fe719c80961f921376e429917d9134e5068c3e011a0204a7a6f153cc3c # gnome-51, 2026-12-24
       options: --privileged
     strategy:
       matrix:
@@ -385,7 +385,7 @@ jobs:
     # Debian 13, with FreeRDP 3.33.1 from trixie-backports: Debian 13's own FreeRDP
     # (3.15) has known security problems a server can exploit, so the package
     # requires 3.33.1 (crates/transom/Cargo.toml) and is built against it.
-    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # trixie, 2026-12-10
+    container: debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # trixie, 2026-12-24
     strategy:
       matrix:
         include:
@@ -431,7 +431,7 @@ jobs:
     # AppImage bundles its libraries and runs on glibc 2.39 and later. FreeRDP is
     # built from the Flatpak's pinned source (build-aux/appimage/build-freerdp.sh),
     # not Debian's: its development files stay uninstalled.
-    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # trixie, 2026-12-10
+    container: debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # trixie, 2026-12-24
     strategy:
       matrix:
         include:
@@ -466,7 +466,7 @@ jobs:
     name: RPM (${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
-    container: registry.fedoraproject.org/fedora:45@sha256:781a22526f6639ccf964f54f4974e45f61354ac2d3840381fc00619984f620ce # 45, 2026-12-10
+    container: registry.fedoraproject.org/fedora:45@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0 # 45, 2026-12-24
     strategy:
       matrix:
         include:
@@ -503,7 +503,7 @@ jobs:
     name: Arch Linux package (x86_64)
     needs: prepare
     runs-on: ubuntu-24.04
-    container: archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062 # base-devel, 2026-12-10
+    container: archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36 # base-devel, 2026-12-24
     steps:
       - name: Install build dependencies
         run: pacman -Syu --noconfirm git rust clang freerdp gtk4 libadwaita libsecret ffmpeg
@@ -702,7 +702,7 @@ jobs:
             exit 1
           fi
           echo "one draft exists for ${TAG}; its assets will be replaced"
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: ${{ needs.prepare.outputs.release_name }}

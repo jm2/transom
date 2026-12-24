@@ -65,8 +65,8 @@ project('transom-android', 'c', 'cpp',
     'libxml2:push=enabled', # fontconfig reads its configuration with these
     'libxml2:sax1=enabled',
     'libjpeg-turbo:simd=disabled', # x86 only: its code there needs nasm; Arm's is C
-    'pcre2:grep=false',
-    'pcre2:test=false',
+    'pcre2:pcre2_build_pcre2grep=false',
+    'pcre2:pcre2_build_tests=false',
     'pixman:gtk=disabled',
     'pixman:libpng=disabled',
     'pixman:tests=disabled',
