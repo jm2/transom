@@ -104,10 +104,10 @@ prerelease has the same one as its release, and minor and patch numbers stop at 
 
 `build-aux/android/subprojects/` has one Meson wrap for each library. Most come from
 Meson's WrapDB: update those with `meson wrap update NAME` in `build-aux/android` (freetype2,
-fribidi, gdk-pixbuf, libpng, libtiff, libxml2, pcre2, pixman, proxy-libintl). WrapDB is
+fribidi, gdk-pixbuf, libpng, libtiff, libxml2, pixman, proxy-libintl). WrapDB is
 behind for the rest, so edit their wraps by hand: GNOME's releases (GLib, GTK,
-libadwaita, Pango) with the SHA-256 that download.gnome.org lists, cairo, HarfBuzz and
-fontconfig from their own release pages, and graphene, libepoxy, gvdb and ministream at
+libadwaita, Pango) with the SHA-256 that download.gnome.org lists, cairo, HarfBuzz,
+fontconfig and PCRE2 from their own release pages, and graphene, libepoxy, gvdb and ministream at
 the commits that GTK's, GLib's and libadwaita's own wraps name. `meson wrap update` on those would go back
 to WrapDB's older release, and on glib.wrap drop its patch. Where a security fix comes
 before WrapDB has it, point the wrap at the new release's commit and keep WrapDB's build
