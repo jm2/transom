@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-23
+
+Adds Android as a first-class platform, touchscreen input and narrow layouts on every
+platform, and updated bundled libraries with security fixes.
+
 ### Added
 
 - **Android:** a package for Android 12 and later, on arm64 and x86_64 alike: phones,
@@ -26,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The login dialog puts the keyboard focus on the first empty field. It was on Log In.
 - An exported `.rdp` file is written whole or not at all, as screenshots already were: a
   full disk could leave half of one.
+
+### Security
+
+- The Android, macOS and Windows packages bundle GLib 2.90.3 (fixing CVE-2026-86469 and
+  CVE-2026-140063) and libjpeg-turbo 3.2.2 (with zlib 1.4 security fixes).
+- The Android package bundles PCRE2 10.50, incorporating twelve security advisories.
+- The Flatpak, AppImage, Android and macOS packages bundle FreeRDP 3.35.0 (WinPR
+  hardening, multi-chunk clipboard fix, and the USB open-failure crash fix upstream);
+  the Windows packages stay on FreeRDP 3.34.2 until MSYS2 updates.
+- The macOS and Windows packages bundle librsvg 2.63.5 (`RUSTSEC-2026-0592`), and the
+  macOS package bundles libcbor 0.15.2 (`GHSA-jjp4-73pq-ppx9`).
 
 ## [0.1.4] — 2026-12-10
 
@@ -343,7 +359,8 @@ The first release.
   ([docs/security.md](https://github.com/jm2/transom/blob/main/docs/security.md),
   [#18](https://github.com/jm2/transom/issues/18)).
 
-[Unreleased]: https://github.com/jm2/transom/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/jm2/transom/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jm2/transom/compare/v0.1.4...v0.2.0
 [0.1.4]: https://github.com/jm2/transom/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/jm2/transom/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/jm2/transom/compare/v0.1.1...v0.1.2
