@@ -979,7 +979,7 @@ MIT License
 
 Used by:
   tracing-core 0.1.36 <https://github.com/tokio-rs/tracing>
-  tracing-subscriber 0.3.23 <https://github.com/tokio-rs/tracing>
+  tracing-subscriber 0.3.24 <https://github.com/tokio-rs/tracing>
   tracing 0.1.45 <https://github.com/tokio-rs/tracing>
 
 Copyright (c) 2019 Tokio Contributors
