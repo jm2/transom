@@ -1939,14 +1939,14 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/tracing/tracing-0.1.44.crate",
-    "sha256": "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100",
-    "dest": "cargo/vendor/tracing-0.1.44"
+    "url": "https://static.crates.io/crates/tracing/tracing-0.1.45.crate",
+    "sha256": "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77",
+    "dest": "cargo/vendor/tracing-0.1.45"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100\", \"files\": {}}",
-    "dest": "cargo/vendor/tracing-0.1.44",
+    "contents": "{\"package\": \"9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77\", \"files\": {}}",
+    "dest": "cargo/vendor/tracing-0.1.45",
     "dest-filename": ".cargo-checksum.json"
   },
   {
