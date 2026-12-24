@@ -12,6 +12,8 @@ pub mod fsutil;
 pub mod geometry;
 pub mod keymap;
 pub mod keys;
+#[cfg(any(feature = "logging", test))]
+pub mod logging;
 pub mod monitors;
 pub mod profile;
 pub mod rdpfile;

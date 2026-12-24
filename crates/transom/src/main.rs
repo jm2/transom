@@ -12,15 +12,23 @@ mod session;
 mod window;
 
 fn main() -> gtk::glib::ExitCode {
-    let log = tracing_subscriber::fmt().with_env_filter(
-        tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| "transom=info,transom_view=info,transom_view_freerdp=info".into()),
-    );
+    // RUST_LOG, but never sspi's trace output, which holds the password
+    // (transom_view_core::logging).
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "transom=info,transom_view=info,transom_view_freerdp=info".into());
     #[cfg(not(target_os = "android"))]
-    log.with_writer(std::io::stderr).init();
+    transom_view_core::logging::init(filter);
     #[cfg(target_os = "android")]
     {
-        log.with_ansi(false).with_writer(|| SystemLog).init();
+        use tracing_subscriber::layer::SubscriberExt as _;
+        use tracing_subscriber::util::SubscriberInitExt as _;
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(|| SystemLog)
+            .finish()
+            .with(transom_view_core::logging::cap())
+            .init();
         std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
         transom_android::init_fonts();
     }

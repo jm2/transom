@@ -93,7 +93,7 @@ fn main() -> ExitCode {
         flag("--out"),
     ) else {
         eprintln!(
-            "usage: logintest HOST[:PORT] RDPUSER --password-file F --trust SHA256 --login-password-file F --out F.png"
+            "usage: logintest HOST[:PORT] RDPUSER --password-file F --trust SHA256 --login-password-file F --out F.png [--engine freerdp|ironrdp]"
         );
         return ExitCode::from(2);
     };
@@ -132,7 +132,11 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    let engine = FreeRdpEngine::new(dir.path());
+    let engine: Box<dyn RdpEngine> = if flag("--engine").as_deref() == Some("ironrdp") {
+        Box::new(transom_view_ironrdp::IronRdpEngine::new())
+    } else {
+        Box::new(FreeRdpEngine::new(dir.path()))
+    };
     let handle = match engine.connect(config, Box::new(move |e| drop(tx.send(e)))) {
         Ok(h) => h,
         Err(e) => {
