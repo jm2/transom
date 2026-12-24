@@ -161,15 +161,15 @@ in the session can open it: `mode COM9` says "Device COM9 is not currently avail
 and no open request ever reaches the client. Drives and printers on the same channel
 work. Not yet compared with mstsc and a physical COM port.
 
-## USB: plugging in a device Transom can't open crashes it (FreeRDP 3.x)
+## USB: plugging in a device Transom can't open crashes it (FreeRDP < 3.35.0)
 
-FreeRDP's USB channel crashes the client when it fails to open a device: `udev_free`
-runs on the `udev_init` failure path before the request queue exists (still the case
-in FreeRDP master, November 2026).
+FreeRDP's USB channel crashed the client when it failed to open a device: `udev_free`
+ran on the `udev_init` failure path before the request queue existed (fixed upstream in
+FreeRDP 3.35.0).
 
 - **At connect:** Transom checks the devices attached now and leaves out any it
   can't open, so this doesn't happen.
 - **During the session:** a matching device plugged in that Transom has no access
-  to still triggers it with a distribution's FreeRDP. The Flatpak carries a fix
-  (`build-aux/flatpak/freerdp-urbdrc-open-failure.patch`). Give access before plugging
-  devices in (docs/usb.md, Permissions).
+  to still triggers it with an older distribution FreeRDP (< 3.35.0). The Flatpak and
+  AppImage bundle FreeRDP 3.35.0. Give access before plugging devices in (docs/usb.md,
+  Permissions).
