@@ -125,7 +125,7 @@ build_gtk() {
     # Given here, because a subproject's own defaults override meson.build's.
     quietly gtk-setup meson setup --cross-file "$out/constants.cross" \
         --cross-file "$aux/android.cross" "${simd[@]}" --buildtype=release -Db_ndebug=true \
-        -Dglib:glib_debug=disabled -Dlibxml2:threads=enabled \
+        -Dglib:glib_debug=disabled -Dlibxml2:threads=enabled -Dpcre2:default_library=shared \
         -Dgdk-pixbuf:builtin_loaders=png -Dgdk-pixbuf:jpeg=disabled -Dgdk-pixbuf:gif=disabled \
         "$out/build/gtk" "$out/src"
     quietly gtk-build meson compile -C "$out/build/gtk"
@@ -149,7 +149,7 @@ build_openssl() {
     )
 }
 
-# FreeRDP: the Flatpak's release and options; its patch is for USB, which isn't built here.
+# FreeRDP: the Flatpak's release and options.
 read -r freerdp_url freerdp_sha256 < <(awk '/^  - name:/ { f = $3 == "freerdp" }
     f && /^        (url|sha256):/ { printf "%s ", $2 } END { print "" }' "$manifest")
 mapfile -t freerdp_options < <(awk '/^  - name:/ { f = $3 == "freerdp" }
