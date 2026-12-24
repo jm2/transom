@@ -49,6 +49,18 @@
     <mediatype>application/x-rdp</mediatype>
   </provides>
   <releases>
+    <release version="0.2.0" date="2026-12-23">
+      <description>
+        <p>Android support, touch screens, narrow windows, and updated bundled libraries.</p>
+        <ul>
+          <li>Android 12+ package (arm64 and x86_64 in one APK) with Keystore-encrypted passwords, rdp:// links and .rdp files, on-screen keyboard, foreground notification, and desktop fullscreen</li>
+          <li>Touchscreen input on every platform: tap to click, drag, long press for right click, and two-finger scroll</li>
+          <li>Compact layout for narrow windows down to 320 pixels wide</li>
+          <li>Login dialog focuses the first empty field, and exported .rdp files are written atomically</li>
+          <li>Updated bundled libraries with security fixes: GLib 2.90.3 (Android, macOS, Windows), PCRE2 10.50 (Android), FreeRDP 3.35.0 (Flatpak, AppImage, Android, macOS), libjpeg-turbo 3.2.2, librsvg 2.63.5 (macOS, Windows), and libcbor 0.15.2 (macOS)</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-10">
       <description>
         <p>A security release.</p>
