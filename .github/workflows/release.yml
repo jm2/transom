@@ -339,7 +339,9 @@ jobs:
         with:
           path: apk
           name: unsigned-android
-      # Only a release's package: a dry run, from any branch, never gets the key.
+      # Only a release's package: a dry run, from any branch, never gets the key. It
+      # still reads the package's certificate, so that a new apksigner this step can't
+      # read stops a dry run, not a release.
       - name: Sign with the project's key
         env:
           KEYSTORE: ${{ needs.prepare.outputs.tag != '' && secrets.ANDROID_KEYSTORE || '' }}
@@ -348,7 +350,25 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          # The SHA-256 of every certificate APK is signed with, one a line. apksigner
+          # writes "Signer #1 certificate SHA-256 digest: ..." up to build-tools 36, and
+          # "V3.0 Signer: certificate SHA-256 digest: ..." from 37, so whatever comes
+          # before it counts: a signer this didn't know would otherwise go unchecked.
+          certificates() {
+            local certs
+            certs=$("$apksigner" verify --print-certs "$1") || return
+            { echo "### ${1##*/}"; echo "$certs"; } >> "$GITHUB_STEP_SUMMARY"
+            sed -n 's/^.* certificate SHA-256 digest: //p' <<< "$certs" | sort -u
+          }
           if [[ -z "$TAG" ]]; then
+            for apk in apk/*.apk; do
+              found=$(certificates "$apk")
+              [[ "$found" =~ ^[0-9a-f]{64}$ ]] || {
+                echo "can't read one certificate for ${apk##*/} from $apksigner; it gave: '$found'" >&2
+                exit 1
+              }
+            done
             echo "::notice::a dry run: the package keeps its throwaway key"
             exit 0
           fi
@@ -359,16 +379,14 @@ jobs:
           key="$RUNNER_TEMP/android.p12"
           trap 'rm -f "$key"' EXIT
           (umask 077 && base64 -d <<< "$KEYSTORE" > "$key")
-          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          pin=${CERTIFICATE//:/}
           for apk in apk/*.apk; do
             "$apksigner" sign --ks "$key" --ks-pass env:KEYSTORE_PASSWORD \
               --v1-signing-enabled false --v4-signing-enabled false "$apk"
-            certs=$("$apksigner" verify --print-certs "$apk")
-            { echo "### ${apk##*/}"; echo "$certs"; } >> "$GITHUB_STEP_SUMMARY"
+            found=$(certificates "$apk")
             # A different key would make the release one no installed copy can update to.
-            pin=${CERTIFICATE//:/}
-            [[ $(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$certs") == "${pin,,}" ]] || {
-              echo "${apk##*/} isn't signed with the certificate ANDROID_CERTIFICATE_SHA256 names" >&2
+            [[ "$found" == "${pin,,}" ]] || {
+              echo "${apk##*/} isn't signed with only the certificate ANDROID_CERTIFICATE_SHA256 names; found: '$found'" >&2
               exit 1
             }
           done

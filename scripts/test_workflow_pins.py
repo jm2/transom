@@ -3,7 +3,8 @@
 """Offline tests of the workflows' supply-chain rules: every action is pinned by commit
 SHA, every checkout drops its token, and every container is pinned by digest
 (scripts/container-pins.py, whose --check and --update are tested here too, and so is
-scripts/sync-report-issue.sh with its report)."""
+scripts/sync-report-issue.sh with its report). The release's Android signing step runs
+here too, with a stand-in for apksigner."""
 
 import contextlib
 import datetime
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -190,6 +192,78 @@ class ContainerPinsTest(unittest.TestCase):
                          ("registry.fedoraproject.org", "fedora"))
         self.assertEqual(cp.split_name("ghcr.io/flathub-infra/flatpak-github-actions"),
                          ("ghcr.io", "flathub-infra/flatpak-github-actions"))
+
+
+def run_script(text, name):
+    """The shell script of the step called NAME, without its indentation."""
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {name}")
+    run = next(i for i in range(start, len(lines)) if lines[i].strip() == "run: |")
+    indent = len(lines[run]) - len(lines[run].lstrip())
+    script = []
+    for line in lines[run + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        script.append(line)
+    return textwrap.dedent("\n".join(script))
+
+
+class AndroidSigningTest(unittest.TestCase):
+    """release.yml's "Sign with the project's key", with a stand-in for apksigner."""
+
+    OURS, OTHER = "4f" * 32, "c6" * 32
+    # What `apksigner verify --print-certs` writes, from build-tools 36 and 37.
+    OLD = "Signer #1 certificate DN: CN=T\nSigner #1 certificate SHA-256 digest: {}\nSigner #1 certificate SHA-1 digest: 00\n"
+    NEW = "V3.0 Signer: certificate DN: CN=T\nV3.0 Signer: certificate SHA-256 digest: {}\nV3.0 Signer: certificate SHA-1 digest: 00\n"
+
+    def sign(self, certs, tag="v1.2.3", pin=OURS, verifies=True):
+        """Run the step with an apksigner that prints CERTS: the step's result, and
+        whether the package was signed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tools = tmp / "sdk/build-tools/37.0.0"
+            tools.mkdir(parents=True)
+            (tmp / "apk").mkdir()
+            (tmp / "apk/transom-android.apk").write_text("")
+            (tmp / "certs").write_text(certs)
+            (tools / "apksigner").write_text(
+                '#!/bin/sh\n[ "$1" = sign ] && { : > "$RUNNER_TEMP/signed"; exit; }\n'
+                f'cat "$RUNNER_TEMP/certs"; exit {0 if verifies else 1}\n')
+            (tools / "apksigner").chmod(0o755)
+            env = {"PATH": os.environ["PATH"], "ANDROID_HOME": str(tmp / "sdk"), "TAG": tag,
+                   "RUNNER_TEMP": str(tmp), "GITHUB_STEP_SUMMARY": str(tmp / "summary"),
+                   "CERTIFICATE": pin, "KEYSTORE": "a2V5" if tag else "",
+                   "KEYSTORE_PASSWORD": "stand-in" if tag else ""}
+            text = (cp.ROOT / ".github/workflows/release.yml").read_text()
+            done = subprocess.run(["bash", "-e", "-c", run_script(text, "Sign with the project's key")],
+                                  cwd=tmp, env=env, capture_output=True, text=True)
+            self.assertFalse((tmp / "android.p12").exists(), "the key was left behind")
+            return done, (tmp / "signed").exists()
+
+    def test_a_release_needs_the_pinned_certificate(self):
+        colons = ":".join(["4F"] * 32)  # as keytool writes it
+        for form in (self.OLD, self.NEW):
+            for pin in (self.OURS, colons):
+                done, signed = self.sign(form.format(self.OURS), pin=pin)
+                self.assertEqual((done.returncode, signed), (0, True), done.stderr)
+            done, _ = self.sign(form.format(self.OTHER))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("isn't signed with only the certificate", done.stderr)
+
+    def test_a_release_refuses_a_second_or_unreadable_certificate(self):
+        for certs in (self.NEW.format(self.OURS) + self.OLD.format(self.OTHER),
+                      self.NEW.format(self.OURS) + f"New kind: certificate SHA-256 digest: {self.OTHER}\n",
+                      "nothing it can read\n", ""):
+            self.assertEqual(self.sign(certs)[0].returncode, 1, certs)
+        self.assertNotEqual(self.sign(self.NEW.format(self.OURS), verifies=False)[0].returncode, 0)
+
+    def test_a_dry_run_reads_the_certificate_without_signing(self):
+        for form in (self.OLD, self.NEW):
+            done, signed = self.sign(form.format(self.OTHER), tag="")
+            self.assertEqual((done.returncode, signed), (0, False), done.stderr)
+        done, signed = self.sign("Signer renamed: SHA-256: " + self.OTHER, tag="")
+        self.assertEqual((done.returncode, signed), (1, False))
+        self.assertIn("can't read one certificate", done.stderr)
 
 
 if __name__ == "__main__":

@@ -95,7 +95,8 @@ The release workflow's `android` job builds the package with a throwaway key.
 this one, and stops the release unless the certificate is the one
 `ANDROID_CERTIFICATE_SHA256` names. Without the secrets and the variable a release stops
 there. Only a tagged release uses the environment and gets the key: a dry run's
-package, and CI's, keep the throwaway one.
+package, and CI's, keep the throwaway one. A dry run still reads its package's
+certificate, so it shows when the runner's `apksigner` has changed what it writes.
 
 The version code Android compares is made from the version (0.1.4 is 104), so a
 prerelease has the same one as its release, and minor and patch numbers stop at 99.
