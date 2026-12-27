@@ -1588,6 +1588,19 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/seccompiler/seccompiler-0.5.0.crate",
+    "sha256": "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884",
+    "dest": "cargo/vendor/seccompiler-0.5.0"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884\", \"files\": {}}",
+    "dest": "cargo/vendor/seccompiler-0.5.0",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/secrecy/secrecy-0.10.3.crate",
     "sha256": "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a",
     "dest": "cargo/vendor/secrecy-0.10.3"

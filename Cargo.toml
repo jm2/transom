@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/transom-view-core",
     "crates/transom-view-freerdp",
+    "crates/transom-view-sandbox",
     "crates/transom-view",
     "crates/transom-view-capi",
     "crates/transom-android",
