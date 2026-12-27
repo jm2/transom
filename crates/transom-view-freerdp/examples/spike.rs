@@ -4,6 +4,7 @@
 //! ```text
 //! spike HOST[:PORT] USER [--domain D] [--password-file FILE] [--trust SHA256]
 //!       [--gateway HOST[:PORT] [--gateway-trust SHA256]]   (RD Gateway, same credentials)
+//!       [--accept-gateway-terms]   (accept the gateway's consent message; else declined)
 //!       [--size WxH] [--scale S] [--out frame.png] [--settle-ms N]
 //!       [--audio] [--mic] [--stay-ms N]   (audio out / microphone in; stay N ms)
 //!       [--video-decode auto|software|verify]
@@ -39,6 +40,7 @@ struct Args {
     trust: Option<String>,
     gateway: Option<(String, u16)>,
     gateway_trust: Option<String>,
+    accept_gateway_terms: bool,
     size: (f64, f64),
     scale: f64,
     out: String,
@@ -71,6 +73,7 @@ fn parse() -> Result<Args, String> {
         video_decode: Default::default(),
         redirections: Default::default(),
         gateway_trust: None,
+        accept_gateway_terms: false,
         size: (1280.0, 800.0),
         scale: 1.0,
         out: "frame.png".into(),
@@ -97,6 +100,7 @@ fn parse() -> Result<Args, String> {
                 a.gateway_trust =
                     Some(normalize_fingerprint(&val()?).ok_or("bad --gateway-trust fingerprint")?)
             }
+            "--accept-gateway-terms" => a.accept_gateway_terms = true,
             "--trust" => {
                 a.trust = Some(normalize_fingerprint(&val()?).ok_or("bad --trust fingerprint")?)
             }
@@ -385,6 +389,27 @@ fn main() -> ExitCode {
                 } else {
                     CertDecision::Reject
                 });
+            }
+            Ok(EngineEvent::GatewayMessage(m)) => {
+                eprintln!(
+                    "gateway message from {} ({:?}, consent required: {}):",
+                    m.gateway, m.kind, m.consent_required
+                );
+                for line in m.text.lines() {
+                    eprintln!("  | {line}");
+                }
+                if m.consent_required {
+                    let ok = args.accept_gateway_terms;
+                    eprintln!(
+                        "  {}",
+                        if ok {
+                            "accepting (--accept-gateway-terms)"
+                        } else {
+                            "declining; re-run with --accept-gateway-terms to accept"
+                        }
+                    );
+                    let _ = m.reply.send(ok);
+                }
             }
             Ok(EngineEvent::Disconnected(r)) => {
                 eprintln!("disconnected: {r}");

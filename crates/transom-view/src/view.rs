@@ -13,8 +13,8 @@ use gtk::{gdk, glib, graphene};
 use transom_view_core::config::SessionConfig;
 use transom_view_core::engine::{
     AuthRequest, CertDecision, CertPrompt, ConnectStage, Credentials, EngineCommand, EngineError,
-    EngineEvent, EngineHandle, EventQueue, Finished, InputEvent, MouseButton, PointerEvent,
-    RdpEngine, Rect, SharedFrame,
+    EngineEvent, EngineHandle, EventQueue, Finished, GatewayMessage, InputEvent, MouseButton,
+    PointerEvent, RdpEngine, Rect, SharedFrame,
 };
 use transom_view_core::geometry::{
     self, DesktopRequest, FitMode, LayoutTracker, LogicalSize, Point, ScaleMode, Size, Viewport,
@@ -47,6 +47,7 @@ const LONG_PRESS: Duration = Duration::from_millis(500);
 
 type AuthHandler = Box<dyn Fn(&TransomView, AuthRequest)>;
 type CertHandler = Box<dyn Fn(&TransomView, CertPrompt)>;
+type GatewayHandler = Box<dyn Fn(&TransomView, GatewayMessage)>;
 type KeyboardProbe = Rc<dyn Fn() -> PlatformKeyboard>;
 type ScanCodeProbe = Rc<dyn Fn(u32, u32) -> Option<u32>>;
 
@@ -80,6 +81,13 @@ struct Geometry {
     desktop: Size,
 }
 
+/// What [`TransomView`] answers an RD Gateway message with when no handler is set
+/// ([`TransomView::set_gateway_message_handler`]): nobody saw it, so nobody agreed to
+/// it. A message that needs consent is declined; any other is accepted.
+fn default_gateway_answer(m: &GatewayMessage) -> bool {
+    !m.consent_required
+}
+
 mod imp {
     use super::*;
     use std::sync::OnceLock;
@@ -93,6 +101,7 @@ mod imp {
         pub(super) auth_handler: RefCell<Option<AuthHandler>>,
         pub(super) clipboard: crate::clipboard::ClipboardBridge,
         pub(super) cert_handler: RefCell<Option<CertHandler>>,
+        pub(super) gateway_handler: RefCell<Option<GatewayHandler>>,
         /// The part of the remote desktop this view shows (multi-monitor); `None`
         /// shows all of it.
         pub(super) region: Cell<Option<Rect>>,
@@ -796,6 +805,21 @@ mod imp {
                         "certificate-prompt",
                         &[&host, &port, &subject, &issuer, &fp, &prev],
                     );
+                }
+                EngineEvent::GatewayMessage(m) => {
+                    if let Some(h) = self.gateway_handler.borrow().as_ref() {
+                        h(&obj, m);
+                        return;
+                    }
+                    let accept = default_gateway_answer(&m);
+                    tracing::info!(
+                        gateway = %m.gateway,
+                        kind = ?m.kind,
+                        consent_required = m.consent_required,
+                        accept,
+                        "RD Gateway message, and no handler to show it"
+                    );
+                    let _ = m.reply.send(accept);
                 }
                 EngineEvent::Notice(text) => {
                     self.obj().emit_by_name::<()>("notice", &[&text]);
@@ -1685,6 +1709,15 @@ impl TransomView {
         *self.imp().cert_handler.borrow_mut() = Some(Box::new(f));
     }
 
+    /// Called with each message from the RD Gateway: a consent message to accept or
+    /// decline before connecting (reply on it; dropping it declines, and the
+    /// connection ends), or a notice to show (the session goes on whatever the reply).
+    /// The text comes from the gateway: show it as plain text. Without a handler, a
+    /// message that needs consent is declined and any other is only logged.
+    pub fn set_gateway_message_handler(&self, f: impl Fn(&TransomView, GatewayMessage) + 'static) {
+        *self.imp().gateway_handler.borrow_mut() = Some(Box::new(f));
+    }
+
     /// How far the connection attempt has got (before `connected`).
     pub fn connect_progress<F: Fn(&Self, ConnectStage) + 'static>(
         &self,
@@ -1747,5 +1780,33 @@ impl TransomView {
             false,
             glib::closure_local!(move |v: &TransomView, w: u32, h: u32| f(v, w, h)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use transom_view_core::engine::GatewayMessageKind;
+
+    fn message(kind: GatewayMessageKind, display: bool, consent: bool) -> GatewayMessage {
+        GatewayMessage {
+            kind,
+            gateway: "gw.example.com".into(),
+            text: "Planned maintenance on Sunday.".into(),
+            display_required: display,
+            consent_required: consent,
+            reply: std::sync::mpsc::sync_channel(1).0,
+        }
+    }
+
+    #[test]
+    fn without_a_handler_consent_is_declined_and_notices_accepted() {
+        use GatewayMessageKind::{Consent, Service};
+        assert!(!default_gateway_answer(&message(Consent, true, true)));
+        // Whatever the kind says: consent decides.
+        assert!(!default_gateway_answer(&message(Service, false, true)));
+        assert!(default_gateway_answer(&message(Service, true, false)));
+        assert!(default_gateway_answer(&message(Consent, true, false)));
+        assert!(default_gateway_answer(&message(Service, false, false)));
     }
 }

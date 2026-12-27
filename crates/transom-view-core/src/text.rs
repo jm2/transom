@@ -60,6 +60,38 @@ pub fn for_display(s: &str) -> String {
     s.chars().filter(|&c| !is_deceptive(c)).collect()
 }
 
+/// `s`, a message from an untrusted source, for showing as plain text in a box of its
+/// own (an RD Gateway's notice, say): like [`for_display`], but its lines stay. Every
+/// line break (CR LF, CR, LF, a line or paragraph separator) becomes `\n`, with at
+/// most one empty line in a row; a tab becomes a space, and white space at the end of
+/// each line and at either end of the message goes. Past `max_chars` characters it is
+/// cut, and ends with "…" (counted) to say so.
+pub fn message_for_display(s: &str, max_chars: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in s
+        .replace("\r\n", "\n")
+        .split(['\n', '\r', '\u{2028}', '\u{2029}'])
+    {
+        let line: String = line
+            .chars()
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|&c| !is_deceptive(c))
+            .collect();
+        let line = line.trim_end();
+        if line.is_empty() && lines.last().is_some_and(|l| l.is_empty()) {
+            continue;
+        }
+        lines.push(line.to_string());
+    }
+    let text = lines.join("\n");
+    let text = text.trim();
+    if text.chars().nth(max_chars).is_none() {
+        return text.to_string();
+    }
+    let keep: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", keep.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +178,50 @@ mod tests {
         for w in HIDDEN.windows(2) {
             assert!(w[0].0 <= w[0].1 && w[0].1 < w[1].0, "{w:?}");
         }
+    }
+
+    #[test]
+    fn a_message_keeps_its_lines() {
+        let m = "Terms of use\r\n\r\nThis system is for authorised users.\nActivity is logged.";
+        assert_eq!(
+            message_for_display(m, 1000),
+            "Terms of use\n\nThis system is for authorised users.\nActivity is logged."
+        );
+        // A lone CR, and the line and paragraph separators, are line breaks too.
+        assert_eq!(
+            message_for_display("a\rb\u{2028}c\u{2029}d", 100),
+            "a\nb\nc\nd"
+        );
+        // Tabs are spaces; plain text is otherwise unchanged.
+        assert_eq!(
+            message_for_display("Bürozeit:\t9–17 Uhr", 100),
+            "Bürozeit: 9–17 Uhr"
+        );
+    }
+
+    #[test]
+    fn a_message_loses_hidden_characters_and_blank_space() {
+        // Bidi overrides, invisible and control characters go, as in names.
+        assert_eq!(
+            message_for_display("Accept\u{202E}tpecca\u{200B} \u{7}now", 100),
+            "Accepttpecca now"
+        );
+        // At most one empty line in a row, however the blank lines are made up (spaces,
+        // tabs, invisible characters), and none at either end.
+        assert_eq!(
+            message_for_display("\n\n  first \t\n \n\t\n\u{200B}\n\n\nsecond\n\n", 100),
+            "first\n\nsecond"
+        );
+        assert_eq!(message_for_display("\u{FEFF}\r\n \u{200B}", 100), "");
+    }
+
+    #[test]
+    fn a_long_message_is_cut_and_says_so() {
+        assert_eq!(message_for_display("abcdef", 6), "abcdef");
+        assert_eq!(message_for_display("abcdefg", 6), "abcde…");
+        // Characters, not bytes; and no space before the ellipsis.
+        assert_eq!(message_for_display("äö üß", 4), "äö…");
+        let long = "x".repeat(100_000);
+        assert_eq!(message_for_display(&long, 32_768).chars().count(), 32_768);
     }
 }
