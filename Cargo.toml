@@ -11,6 +11,8 @@ members = [
     "crates/transom",
 ]
 default-members = ["crates/transom-view-core"]
+# cargo-fuzz targets (their own workspace; cargo +nightly fuzz run decode).
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.2.1"

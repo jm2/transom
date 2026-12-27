@@ -1476,9 +1476,10 @@ pub fn decode_from_helper(frame: &[u8]) -> Result<FromHelper<'_>, DecodeError> {
             let frame = r.size()?;
             let rect = r.rect()?;
             let data = r.take(r.buf.len())?;
-            // Exactly the rectangle's rows, computed without overflow.
-            let want = u64::from(rect.width) * u64::from(rect.height) * 4;
-            if want != data.len() as u64 {
+            // Exactly the rectangle's rows, computed without overflow (a rectangle
+            // can be 2³²-1 on a side, and w × h × 4 then exceeds a u64).
+            let want = (u64::from(rect.width) * u64::from(rect.height)).checked_mul(4);
+            if want != Some(data.len() as u64) {
                 return Err(DecodeError::Invalid("pixel data length"));
             }
             FromHelper::Pixels { frame, rect, data }

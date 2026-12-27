@@ -654,6 +654,24 @@ fn pixel_data_must_match_its_rectangle() {
 }
 
 #[test]
+fn a_rectangle_too_large_to_have_pixels_is_rejected() {
+    // Found by the fuzz target: 2³¹ × 2³¹ × 4 bytes wraps to 0 in a u64, which an
+    // empty body would match.
+    let side = 1u32 << 31;
+    let frame = pixels_header(Size::new(1, 1), Rect::new(0, 0, side, side), 0);
+    assert_eq!(
+        decode_from_helper(&frame).unwrap_err(),
+        DecodeError::Invalid("pixel data length")
+    );
+    // The fuzzer's own input.
+    let frame = [
+        0x1b, 0, 0, 0, 0x43, 0xff, 0x02, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0, 0, 0x20, 0, 0, 0, 0,
+        0, 0, 0xef, 0xff, 0xff, 0x3d, 0x7f, 0x02, 0xff, 0x03,
+    ];
+    assert!(decode_from_helper(&frame).is_err());
+}
+
+#[test]
 fn a_rectangle_whose_edge_overflows_is_rejected() {
     let mut frame = encode_from(FromHelper::FrameUpdate {
         damage: vec![Rect::new(1, 1, 1, 1)],
