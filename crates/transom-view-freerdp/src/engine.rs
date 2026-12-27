@@ -218,6 +218,9 @@ pub(crate) struct State {
     auth_cancelled: AtomicBool,
     /// The user declined the RD Gateway's consent message.
     gateway_declined: AtomicBool,
+    /// The RD Gateway's notices on screen: each one's reply channel, which the dialog
+    /// answers or drops when it closes (see [`notice_slot`]).
+    gateway_notices: Mutex<Vec<mpsc::Receiver<bool>>>,
     /// The credentials for the remote computer this session already has (the saved
     /// or supplied password, or what the user entered for a gateway that shares
     /// them). Handed to FreeRDP only when it asks for them, which tells us how they
@@ -372,6 +375,7 @@ fn run(
         cert_rejected: AtomicBool::new(false),
         auth_cancelled: AtomicBool::new(false),
         gateway_declined: AtomicBool::new(false),
+        gateway_notices: Mutex::new(Vec::new()),
         credentials: Mutex::new(credentials),
         gateway_credentials: Mutex::new(None),
         clip: Default::default(),
@@ -2105,6 +2109,18 @@ const MAX_GATEWAY_MESSAGE_BYTES: usize = 65536;
 /// The most characters of one shown: as many as that many bytes hold, so a message
 /// within the limit is shown whole.
 const MAX_GATEWAY_MESSAGE_CHARS: usize = MAX_GATEWAY_MESSAGE_BYTES / 2;
+/// The most RD Gateway notices on screen at once. A gateway can send one at any time
+/// during a session, and each is a dialog: past this, a notice is logged and not shown
+/// until one is closed. With the one prompt FreeRDP can be waiting on, this stays
+/// within what the helper's UI side allows (`transom_view_ipc::MAX_PROMPTS`).
+const MAX_GATEWAY_NOTICES: usize = 3;
+
+/// Whether one more notice can go on screen beside the `shown` ones (their reply
+/// channels): those closed since (answered or dropped) are forgotten first.
+fn notice_slot(shown: &mut Vec<mpsc::Receiver<bool>>) -> bool {
+    shown.retain(|rx| matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    shown.len() < MAX_GATEWAY_NOTICES
+}
 
 /// An RD Gateway message, UTF-16LE as the gateway sent it, as text to show: up to the
 /// first NUL (if any) and at most [`MAX_GATEWAY_MESSAGE_BYTES`], invalid UTF-16
@@ -2180,8 +2196,22 @@ unsafe extern "C" fn present_gateway_message(
         );
         if !msg.consent_required {
             // Nothing to wait for; an empty notice isn't worth showing.
-            if !msg.text.is_empty() {
+            if msg.text.is_empty() {
+                return TRUE;
+            }
+            let mut shown = state
+                .gateway_notices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if notice_slot(&mut shown) {
+                shown.push(rx);
+                drop(shown);
                 state.emit(EngineEvent::GatewayMessage(msg));
+            } else {
+                tracing::warn!(
+                    shown = MAX_GATEWAY_NOTICES,
+                    "another notice from the RD Gateway while others are on screen; not shown"
+                );
             }
             return TRUE;
         }
@@ -2898,5 +2928,23 @@ mod tests {
         assert_eq!(gateway_text(&full).len(), MAX_GATEWAY_MESSAGE_CHARS);
         let over = utf16le(&"b".repeat(MAX_GATEWAY_MESSAGE_CHARS * 3));
         assert_eq!(gateway_text(&over).len(), MAX_GATEWAY_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn gateway_notices_on_screen_are_bounded() {
+        let mut shown = Vec::new();
+        let mut dialogs = Vec::new();
+        for _ in 0..MAX_GATEWAY_NOTICES {
+            assert!(notice_slot(&mut shown));
+            let (tx, rx) = mpsc::sync_channel(1);
+            shown.push(rx);
+            dialogs.push(tx);
+        }
+        assert!(!notice_slot(&mut shown), "a gateway can't stack dialogs");
+        // One closed without an answer, one answered: room for two more.
+        drop(dialogs.remove(0));
+        dialogs.remove(0).send(true).unwrap();
+        assert!(notice_slot(&mut shown));
+        assert_eq!(shown.len(), MAX_GATEWAY_NOTICES - 2);
     }
 }
