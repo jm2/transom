@@ -20,6 +20,10 @@ transom-view-core.workspace = true
 transom-view-freerdp.workspace = true
 transom-view-ipc.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# transom-view-sandbox: the sandbox the helper applies to itself before it connects.
+transom-view-sandbox.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 # rustix: put /dev/null on fd 0 once the socket is moved off it, and the user ID for
 # the default Kerberos ticket cache, without unsafe code; already in the tree through

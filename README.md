@@ -49,7 +49,7 @@ GTK app runs on macOS, Windows and Android.
 | RemoteApp windows, camera redirection, MTP/PTP devices | 🚧 Planned |
 | Translations | 🚧 Planned |
 | Packages: Flatpak, AppImage, .deb, .rpm, Arch, macOS .dmg, Windows installer and .zip, Android .apk | ✅ Built by the release workflow, for x86_64 and arm64 where the platform has it |
-| The RDP engine (FreeRDP, FFmpeg) in a separate, sandboxed helper process | 🚧 Linux: a helper process per connection with `TRANSOM_ENGINE=helper`, not sandboxed yet; by default the engine runs inside Transom's process, and only the Flatpak sandbox contains it ([#18](https://github.com/jm2/transom/issues/18)) |
+| The RDP engine (FreeRDP, FFmpeg) in a separate, sandboxed helper process | 🚧 Linux: a sandboxed helper process per connection with `TRANSOM_ENGINE=helper`, not yet the default; by default the engine runs inside Transom's process, and only the Flatpak sandbox contains it ([#18](https://github.com/jm2/transom/issues/18)) |
 | A second, memory-safe engine ([IronRDP](https://github.com/Devolutions/IronRDP), in Rust), first for connections opened from `.rdp` files and `rdp://` links | 🚧 Planned, not yet implemented ([#20](https://github.com/jm2/transom/issues/20)) |
 | Linux, macOS, Windows | ✅ Linux daily; macOS (Apple silicon) and Windows 11 tested |
 | Android 12+: phones, tablets, Chromebooks, Googlebooks | ✅ New; uses GTK's Android backend, which GTK calls experimental ([what's missing](docs/packaging.md#feature-availability-by-platform)) |
@@ -69,8 +69,8 @@ Known limitations are listed in [docs/known-issues.md](docs/known-issues.md).
   in the **Flatpak** and on **Android**, whose sandboxes keep it from your other files and
   apps (not from the network, or Transom's own connections and passwords:
   [docs/security.md](docs/security.md)). For servers you don't trust, use the Flatpak. On Linux the engine can already run in a
-  helper process of its own (`TRANSOM_ENGINE=helper`), but that process isn't sandboxed
-  yet ([#18](https://github.com/jm2/transom/issues/18)); a second,
+  sandboxed helper process of its own (`TRANSOM_ENGINE=helper`), not yet the default
+  ([#18](https://github.com/jm2/transom/issues/18)); a second,
   memory-safe engine (IronRDP), first for connections from files and links
   ([#20](https://github.com/jm2/transom/issues/20)).
 - **Bundled libraries:** the AppImage, macOS, Windows and Android packages carry their own
@@ -342,7 +342,7 @@ transom 'rdp://full%20address=s:pc.example:3389'  # connect to a link
 transom office.rdp                                # open an .rdp file
 transom --password-file ~/.pw pc.rdp              # read the password from a file
 RUST_LOG=transom=debug transom                    # debug logging on stderr
-TRANSOM_ENGINE=helper transom                     # Linux: each connection's engine in its own process (not sandboxed yet)
+TRANSOM_ENGINE=helper transom                     # Linux: each connection's engine in its own, sandboxed process
 ```
 
 With the Flatpak, run `flatpak run io.github.jm2.Transom` in place of `transom` (the same

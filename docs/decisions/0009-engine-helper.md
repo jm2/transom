@@ -1,6 +1,6 @@
 # 0009 — The engine in a helper process (Linux)
 
-- Status: accepted (step 1 of #18: the process split; the sandbox is the next step)
+- Status: accepted (step 1 of #18: the process split and its sandbox, opt-in)
 - Date: 2026-12-27
 
 ## Context
@@ -167,17 +167,28 @@ property-tested with random input, and has a fuzz target.
   prompt, or the deadline; the view never waits on the helper. `EngineHandle::shutdown`
   and `Finished` behave as in-process.
 
-### Containment: the next step
+### Containment
 
 The helper computes a `SandboxPolicy` for the session before it connects: the folders
 shared as drives (read-write), FreeRDP's own configuration folder, serial ports, the
 pcscd, CUPS and PulseAudio sockets when the profile uses them, and the Kerberos ticket
-cache. The sandbox (landlock, seccomp, no new privileges, no session bus or display)
-applies it at one marked place in the helper (`run()` in
-`crates/transom-engine/src/main.rs`), after the session is read and before the engine
-connects; failing to apply it fails the session. **Until then nothing is applied**, and
-the helper logs a warning that it runs unconfined: the split alone doesn't contain an
-exploit.
+cache. `run()` in `crates/transom-engine/src/main.rs` applies it with
+`transom-view-sandbox` (landlock, seccomp, no new privileges, no capabilities, no
+inherited descriptors but the connection's) after the session is read and before the
+engine connects, while the process still has one thread; failing to apply it fails the
+session. `crates/transom-engine/src/sandbox.rs` maps the one onto the other:
+
+- FreeRDP's configuration folder is created first (mode 0700): once sandboxed, FreeRDP
+  may write in it but not create it.
+- A path the session lists that isn't there (a shared folder or serial port that's gone,
+  a socket whose service isn't running, a ticket cache never created) is left out and
+  logged, rather than failing the session: FreeRDP couldn't use it either.
+- The helper's own `lib` and `share` folders (the parent of its `bin`) are readable as
+  well: the AppImage's libraries are in its mount, outside the sandbox's system paths.
+
+`transom-engine --sandbox-selftest` applies the policy of a session that shares nothing
+and then tries what it must refuse; `scripts/verify.sh` runs it through
+`scripts/sandbox-check.py`, against a fake home folder and session bus.
 
 ### What a compromised helper still holds
 

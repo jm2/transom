@@ -32,6 +32,7 @@ transom-view-freerdp = { path = "crates/transom-view-freerdp", version = "0.2.1"
 transom-view-win32 = { path = "crates/transom-view-win32", version = "0.2.1" }
 transom-view = { path = "crates/transom-view", version = "0.2.1" }
 transom-view-ipc = { path = "crates/transom-view-ipc", version = "0.2.1" }
+transom-view-sandbox = { path = "crates/transom-view-sandbox", version = "0.2.1" }
 transom-android = { path = "crates/transom-android", version = "0.2.1" }
 transom-macos = { path = "crates/transom-macos", version = "0.2.1" }
 

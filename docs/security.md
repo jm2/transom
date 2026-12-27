@@ -278,17 +278,22 @@ you don't control or don't trust, use the Flatpak, in a Wayland session, or Andr
 **In progress: the engine in a helper process.** On Linux, with `TRANSOM_ENGINE=helper`
 in its environment, Transom runs each connection's engine in its own process,
 `transom-engine`, installed next to `transom` in every Linux package
-([ADR 0009](decisions/0009-engine-helper.md)). It isn't the default, and **it isn't
-sandboxed yet**: the helper runs as you, so an exploit in it still reaches your files,
-your keyring (through the session bus, whose address the helper isn't given but can
-find) and the network. What it changes today: a crash in the engine ends that
-connection with an error instead of closing Transom, and everything the helper sends
-is size-checked before Transom acts on it. In this mode H.264 is decoded in software,
-and connections that share USB devices keep their engine in Transom's process.
+([ADR 0009](decisions/0009-engine-helper.md)). It isn't the default yet. Before it
+connects, the helper applies the sandbox described [below](#the-helpers-sandbox), with
+what that connection needs: an exploit in it can't read your home folder or
+`$XDG_RUNTIME_DIR`, reach the session bus, the display or your keyring through them, run
+programs, or trace, read or signal your other processes. It keeps the network, what the
+connection shares, and the sockets of the devices it uses; with such a socket, on a
+kernel before landlock ABI 9, every socket you can connect to stays reachable, the
+session bus among them. On a kernel without landlock (before Linux 5.13) the rules for
+files don't apply, and the helper logs a warning; if the sandbox can't be applied at all,
+the connection fails. The helper also means that a crash in the engine ends that
+connection with an error instead of closing Transom, and that everything the helper
+sends is size-checked before Transom acts on it. In this mode H.264 is decoded in
+software, and connections that share USB devices keep their engine in Transom's process.
 
-The sandbox the helper is to apply is described [below](#the-helpers-sandbox); until
-it applies it, the helper logs a warning that it runs unconfined. Then the same on
-macOS and Windows: an exploited engine would hold one session, not your account.
+Next: making the helper the default on Linux, then the same on macOS and Windows: an
+exploited engine would hold one session, not your account.
 [#18](https://github.com/jm2/transom/issues/18) tracks the work.
 
 Until then the Flatpak and the AppImage have no software H.264 decoder (FreeRDP's

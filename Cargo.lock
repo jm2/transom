@@ -1551,6 +1551,7 @@ dependencies = [
  "transom-view-core",
  "transom-view-freerdp",
  "transom-view-ipc",
+ "transom-view-sandbox",
 ]
 
 [[package]]

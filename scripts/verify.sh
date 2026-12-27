@@ -58,6 +58,12 @@ echo "$summary"
 }
 
 if [[ "${1:-}" != "--core" ]]; then
+    # The helper applies its sandbox, then tries what it must refuse, against a fake
+    # home folder and session bus. It fails on a kernel without landlock.
+    step "the engine helper's sandbox (scripts/sandbox-check.py)"
+    cargo build -p transom-engine --locked
+    python3 -I scripts/sandbox-check.py target/debug/transom-engine --sandbox-selftest
+
     step "flatpak cargo sources"
     python3 -I build-aux/flatpak/cargo-sources.py Cargo.lock \
         | diff -q build-aux/flatpak/cargo-sources.json - >/dev/null \

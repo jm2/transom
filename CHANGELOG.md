@@ -12,9 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Linux:** the RDP engine can run in a process of its own, one per connection: start
   Transom with `TRANSOM_ENGINE=helper` in its environment. A crash in the engine then
   ends that connection with an error instead of closing Transom. It is a first step
-  ([#18](https://github.com/jm2/transom/issues/18)): the helper isn't sandboxed yet, so
-  it doesn't yet keep an exploited engine from your files; H.264 is decoded in software
-  in this mode, and connections that share USB devices keep their engine in Transom.
+  ([#18](https://github.com/jm2/transom/issues/18)), and not yet the default. Before it
+  connects, the helper sandboxes itself (landlock and seccomp): an exploited engine can't
+  read your home folder, reach the session bus or the display, run programs or trace
+  other processes. It keeps the network and what the connection shares; on a kernel
+  without landlock (before Linux 5.13) the rules for files don't apply, and it logs a
+  warning (docs/security.md, "The helper's sandbox"). H.264 is decoded in software in
+  this mode, and connections that share USB devices keep their engine in Transom.
   Every Linux package installs the helper, `transom-engine`, next to `transom`.
 - RD Gateway messages: terms a gateway asks you to accept before connecting are shown
   in a dialog, to accept or decline (declining ends the connection), and the notices

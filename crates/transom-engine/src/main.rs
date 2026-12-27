@@ -8,11 +8,27 @@
 
 #[cfg(unix)]
 mod policy;
+#[cfg(target_os = "linux")]
+mod sandbox;
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
     use std::io::IsTerminal;
     use std::process::ExitCode;
+
+    // `transom-engine --sandbox-selftest [TARGETS…]`: apply the sandbox a session that
+    // shares nothing gets, then try what it must refuse (scripts/sandbox-check.py, which
+    // scripts/verify.sh runs on the helper).
+    #[cfg(target_os = "linux")]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().is_some_and(|a| a == "--sandbox-selftest") {
+            return transom_view_sandbox::selftest::main(
+                &sandbox::policy(&policy::SandboxPolicy::default(), &[]),
+                args,
+            );
+        }
+    }
 
     if std::io::stdin().is_terminal() {
         eprintln!(
@@ -55,22 +71,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut conn = Connection::new(UnixStream::from(sock))?;
 
     let start = conn.read_start()?;
+    #[cfg(target_os = "linux")]
+    sandbox::create_config_dir(&start.config_dir);
     let policy = policy::SandboxPolicy::for_session(
         &start.config,
         &start.config_dir,
         &policy::Env::from_process(),
     );
 
-    // ---- THE SANDBOX GOES HERE ---------------------------------------------------
-    // Once the session is known and before the engine connects (ADR 0009,
-    // Containment): FreeRDP must never parse a server's bytes unconfined. Failing
-    // to apply it fails the session.
-    if let Err(e) = apply_sandbox(&policy) {
+    // The sandbox, once the session is known and before the engine connects (ADR 0009,
+    // Containment): FreeRDP never parses a server's bytes unconfined. No thread has
+    // started yet (the connection's sender starts in `run`), as the sandbox requires.
+    // Failing to apply it fails the session.
+    if let Err(e) = apply_sandbox(&policy, &conn.socket_fds()) {
         return Ok(conn.refuse(EngineError::Init(format!(
             "couldn't confine the engine: {e}"
         )))?);
     }
-    // -------------------------------------------------------------------------------
 
     let engine = FreeRdpEngine::new(start.config_dir);
     if !conn.run(&engine, start.config)? {
@@ -80,13 +97,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Not yet: the sandbox (landlock, seccomp, no_new_privs) is a separate piece of
-/// work. Until it is applied here the engine runs with the user's full rights.
-#[cfg(unix)]
-fn apply_sandbox(policy: &policy::SandboxPolicy) -> Result<(), String> {
+/// Confine the process to what `policy` needs, keeping the connection's descriptors
+/// `keep_fds` ([`sandbox::apply`]).
+#[cfg(target_os = "linux")]
+fn apply_sandbox(
+    policy: &policy::SandboxPolicy,
+    keep_fds: &[std::os::fd::RawFd],
+) -> Result<(), String> {
+    sandbox::apply(policy, keep_fds)
+}
+
+/// There is no sandbox for other systems yet, nor a helper in their packages: the
+/// engine runs with the user's full rights.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn apply_sandbox(
+    policy: &policy::SandboxPolicy,
+    _keep_fds: &[std::os::fd::RawFd],
+) -> Result<(), String> {
     tracing::warn!(
         ?policy,
-        "no sandbox applied yet: the engine runs with the user's full rights"
+        "no sandbox on this system: the engine runs with the user's full rights"
     );
     Ok(())
 }
