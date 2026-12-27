@@ -207,9 +207,9 @@ files beyond the shared folders, or the display.
   place of the handshake, a helper that exits at once and a missing helper are errors
   from `connect`; the helper's environment has no display, session bus or `PATH`.
 - **Against xrdp** (`scripts/helper-check.sh`, the build container, loopback, 4 shared
-  cores; 1280×800, 10 s each, 40 keys; ranges over seven runs). On a desktop that was
+  cores; 1280×800, 10 s each, 40 keys; ranges over eight runs). On a desktop that was
   already running, the helper's first settled frame was identical to the in-process
-  one, pixel for pixel, in four runs; in one, a single pixel on the top edge differed,
+  one, pixel for pixel, in five runs; in one, a single pixel on the top edge differed,
   one xrdp also changes between in-process sessions. On a freshly started xrdp, two
   in-process sessions themselves disagreed on 3% and 17% of pixels (its RemoteFX is
   lossy), and the helper's frame matched wherever they agreed; the check compares only
@@ -218,12 +218,13 @@ files beyond the shared folders, or the display.
 | | In-process | Helper (UI + helper) |
 |---|---|---|
 | Idle, CPU of one core | 0.1–0.5% | 0.0–0.2% |
-| Dragging a terminal window, ~25 updates/s | 9.1–10.8% | 10.3–12.5% (1.0–1.3% + 9.3–11.3%) |
-| Key to frame, median | 5.5–6.6 ms | 5.6–6.7 ms |
+| Dragging a terminal window, ~25 updates/s | 9.1–10.8% | 10.3–12.9% (1.0–1.4% + 9.3–11.5%) |
+| Key to frame, median | 5.5–6.6 ms | 5.6–6.9 ms |
 | Key to frame, 95th percentile | 6.5–9.5 ms | 6.2–8.4 ms |
 
-The UI side here renders nothing: these are the engine and the transport. The helper
-adds one to three points of a core while the screen changes, and no measurable latency.
+The UI side here renders nothing: these are the engine and the transport. Run for run,
+the helper added 0.6 to 3.1 points of a core while the screen changed, and at most
+0.4 ms to the median key-to-frame time.
 
 **Not verified here:** hardware video decoding (no GPU; it is off in helper mode), macOS
 and Windows (no helper there), the packages' builds (Flatpak, AppImage, .deb, .rpm,
