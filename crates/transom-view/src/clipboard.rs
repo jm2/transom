@@ -1736,6 +1736,15 @@ async fn read_local(cb: &gdk::Clipboard, format: ClipFormat) -> Option<Vec<u8>> 
 mod tests {
     use super::*;
 
+    /// Every test that uses a GDK image calls this first. Tests run in parallel, and
+    /// GObject can deadlock when one thread registers `GdkTexture` (holding that type,
+    /// waiting for GObject's class lock) while another initialises a class that needs it
+    /// (the reverse). The app can't: `local_texture` looks the type up on the main
+    /// thread before an image goes to a worker.
+    fn register_texture_type() {
+        gdk::Texture::static_type();
+    }
+
     fn focused_and_announced() -> Gate {
         let mut g = Gate::default();
         g.reset(true);
@@ -1914,6 +1923,7 @@ mod tests {
 
     #[test]
     fn local_jpeg_tiff_and_bmp_images_are_read() {
+        register_texture_type();
         const JPEG_HEX: &str = concat!(
             "ffd8ffe000104a46494600010200000100010000ffc00011080001000203001100011101021101ff",
             "db0043000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e",
@@ -2020,6 +2030,7 @@ mod tests {
 
     #[test]
     fn textures_are_size_checked_before_converting() {
+        register_texture_type();
         let tex = gdk::MemoryTexture::new(
             2,
             1,
@@ -2050,6 +2061,7 @@ mod tests {
 
     #[test]
     fn local_images_are_size_checked_before_decoding() {
+        register_texture_type();
         let tex = gdk::MemoryTexture::new(
             2,
             1,
@@ -2095,6 +2107,7 @@ mod tests {
 
     #[test]
     fn local_images_are_sent_without_their_metadata() {
+        register_texture_type();
         let tex = gdk::MemoryTexture::new(
             2,
             1,

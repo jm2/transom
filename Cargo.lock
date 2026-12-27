@@ -3528,7 +3528,7 @@ dependencies = [
 
 [[package]]
 name = "transom"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "apple-native-keyring-store",
  "embed-resource",
@@ -3550,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "transom-android"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bindgen",
  "tracing",
@@ -3558,7 +3558,7 @@ dependencies = [
 
 [[package]]
 name = "transom-macos"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "objc2",
  "objc2-foundation",
@@ -3566,7 +3566,7 @@ dependencies = [
 
 [[package]]
 name = "transom-view"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-channel",
  "gdk4-win32",
@@ -3583,7 +3583,7 @@ dependencies = [
 
 [[package]]
 name = "transom-view-capi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gtk4",
  "transom-view",
@@ -3592,7 +3592,7 @@ dependencies = [
 
 [[package]]
 name = "transom-view-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "proptest",
  "secrecy",
@@ -3606,7 +3606,7 @@ dependencies = [
 
 [[package]]
 name = "transom-view-freerdp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bindgen",
  "libc",
@@ -3622,7 +3622,7 @@ dependencies = [
 
 [[package]]
 name = "transom-view-ironrdp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ironrdp-cliprdr",
  "ironrdp-connector",
