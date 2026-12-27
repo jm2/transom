@@ -9,6 +9,8 @@
 //!       [--video-decode auto|software|verify]
 //!       [--kerberos]   (no password: use the Kerberos ticket in KRB5CCNAME)
 //!       [--security negotiate|nla|tls|rdp]   (tls for servers without NLA, e.g. xrdp)
+//!       [--helper]   (run the engine in a transom-engine process, ADR 0009: the one
+//!                     in TRANSOM_ENGINE_HELPER, else target/<profile>/transom-engine)
 //! ```
 //!
 //! The password is read from `--password-file` or, if absent, the first line of stdin.
@@ -50,6 +52,7 @@ struct Args {
     redirections: transom_view_core::devices::Redirections,
     stay: Option<Duration>,
     security: SecurityMode,
+    helper: bool,
 }
 
 fn parse() -> Result<Args, String> {
@@ -80,6 +83,7 @@ fn parse() -> Result<Args, String> {
         kerberos: false,
         stay: None,
         security: SecurityMode::Negotiate,
+        helper: false,
     };
     while let Some(flag) = it.next() {
         let mut val = || it.next().ok_or(format!("{flag} needs a value"));
@@ -138,6 +142,7 @@ fn parse() -> Result<Args, String> {
                         path: p.into(),
                     });
             }
+            "--helper" => a.helper = true,
             "--smartcards" => a.redirections.smartcards = true,
             "--printers" => a.redirections.printers = true,
             "--usb" => {
@@ -293,7 +298,19 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let (tx, rx) = mpsc::channel();
-    let engine = FreeRdpEngine::new(dir.path());
+    let engine: Box<dyn RdpEngine> = if args.helper {
+        #[cfg(unix)]
+        {
+            Box::new(common::helper_engine(dir.path()))
+        }
+        #[cfg(not(unix))]
+        {
+            eprintln!("--helper: only on Linux for now");
+            return ExitCode::FAILURE;
+        }
+    } else {
+        Box::new(FreeRdpEngine::new(dir.path()))
+    };
     let handle = match engine.connect(config, Box::new(move |ev| drop(tx.send(ev)))) {
         Ok(h) => h,
         Err(e) => {

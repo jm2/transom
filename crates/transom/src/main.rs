@@ -7,6 +7,7 @@ mod app;
 mod dev;
 mod devices_ui;
 mod dialogs;
+mod engine;
 mod secrets;
 mod session;
 mod window;

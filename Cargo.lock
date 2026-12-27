@@ -1517,6 +1517,7 @@ dependencies = [
  "transom-macos",
  "transom-view",
  "transom-view-freerdp",
+ "transom-view-ipc",
  "windows-native-keyring-store",
  "winresource",
 ]
@@ -1599,6 +1600,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "transom-view-core",
+ "transom-view-ipc",
  "windows-sys 0.101.0",
 ]
 
