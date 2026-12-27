@@ -66,14 +66,15 @@ def main():
         print(f"## {crate}\n")
         print("| File | Function | Lines (b = block, c = C callback, f = unsafe fn, i = impl; ! = no SAFETY note) |")
         print("|---|---|---|")
-        for path in sorted((ROOT / crate / "src").glob("*.rs")):
+        src = ROOT / crate / "src"
+        for path in sorted(src.rglob("*.rs")):
             by_fn = {}
             for func, line, kind, ok in sites(path):
                 by_fn.setdefault(func, []).append(f"{line}{kind[0]}{'' if ok else '!'}")
                 total += 1
                 unjustified += not ok
             for func, refs in by_fn.items():
-                print(f"| `{path.name}` | `{func}` | {', '.join(refs)} |")
+                print(f"| `{path.relative_to(src)}` | `{func}` | {', '.join(refs)} |")
         print()
     print(f"{total} sites; {unjustified} without their own SAFETY note.")
 

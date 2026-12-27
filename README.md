@@ -396,6 +396,7 @@ with `TARGET=grd|win11|server`.
 |---|---|
 | `crates/transom-view-core` | Pure Rust, no GTK: HiDPI geometry, engine trait, `.rdp` and `rdp://` parsing, profiles, certificate trust, devices |
 | `crates/transom-view-freerdp` | FreeRDP 3 engine (FFI), H.264 and VA-API decoding |
+| `crates/transom-view-sandbox` | The Linux sandbox the engine's helper process applies to itself (landlock, seccomp) |
 | `crates/transom-view` | The `TransomView` GTK 4 widget |
 | `crates/transom-view-capi` | C ABI, GObject type, GIR and VAPI for other languages |
 | `crates/transom-macos` | macOS glue (`rdp://` Apple Events) |

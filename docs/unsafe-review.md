@@ -7,10 +7,11 @@ was written with AI assistance. Treat the notes as claims to check, not as evide
 This guide orders the review by risk: how directly data a server controls reaches the
 code. The rest of the workspace denies `unsafe` (`unsafe_code = "deny"`); the C API
 and macOS crates are small and not covered here. The Android crate has
-[its own section](#the-android-crate).
+[its own section](#the-android-crate), and so does [the sandbox crate](#the-sandbox-crate).
 
 `scripts/unsafe-inventory.py` prints every site by file and function, with line
-numbers, and flags any without a note (name `crates/transom-android` for that crate's). For each site, check two things:
+numbers, and flags any without a note (name `crates/transom-android` or
+`crates/transom-view-sandbox` for those crates'). For each site, check two things:
 - the note states the real precondition;
 - the code around it actually establishes that precondition.
 
@@ -101,6 +102,20 @@ and `.rdp` files from other apps, web pages among them. Check:
 - `platform.rs`: every method name and signature matches `Platform.java` in
   `build-aux/android/java/`, and so do the two native methods it declares (`init`,
   `event`), which Java may call from any thread.
+
+## The sandbox crate
+
+`crates/transom-view-sandbox` (about 25 sites, all in `src/linux/sys.rs`, not reviewed
+by a person either) makes the system calls neither std nor rustix wraps: landlock's
+three, closing inherited descriptors, and the self-test's probes. No server data
+reaches it; it runs once, before the session starts. Check:
+- `RulesetAttr` and `PathBeneathAttr` match `include/uapi/linux/landlock.h` (the second
+  is packed), and the size passed is the struct's;
+- `close_inherited` closes only descriptors without close-on-exec, which no Rust
+  object owns (std opens everything with close-on-exec), so no `OwnedFd` is left
+  dangling;
+- each probe's pointers are valid for the call, or deliberately null or zero where the
+  kernel refuses before reading them.
 
 ## Tools
 
