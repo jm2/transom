@@ -1240,7 +1240,8 @@ unsafe fn loaded_channels(s: *const ffi::rdpSettings) -> (Vec<String>, Vec<Strin
                 .name
                 .iter()
                 .take_while(|&&c| c != 0)
-                .map(|&c| c as u8)
+                // `c_char` is `i8` on some targets and `u8` on others (aarch64).
+                .map(|&c| c.to_ne_bytes()[0])
                 .collect();
             requested.push(String::from_utf8_lossy(&name).into_owned());
         }
