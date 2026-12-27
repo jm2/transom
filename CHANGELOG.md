@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repeating FFmpeg's leak on VA-API decode errors (CVE-2026-125252, fixed in FFmpeg
   9.1). That matters where Transom runs with an older FFmpeg: the AppImage bundles
   Debian 13's, and the distribution packages use the system's.
+- A connection follows at most five server redirections, and ends at the sixth with a
+  message that says so. FreeRDP follows any number, so two servers, or one that
+  redirects to itself, could keep Transom connecting forever (over a thousand times in
+  25 seconds against a test server). `scripts/redirect-check.sh` checks it against a
+  fake server that does that.
 
 ## [0.2.1] — 2026-12-24
 

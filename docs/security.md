@@ -56,7 +56,9 @@ What Transom protects, from whom, and where it falls short. Report problems as
   certificate takes a click, not Enter. A remembered certificate that changes is
   refused unless you explicitly accept it, and accepting is styled as the dangerous
   choice. A server that redirects the connection to another computer can't vouch for
-  that computer's certificate; it's checked like any other.
+  that computer's certificate; it's checked like any other. A connection follows at
+  most five redirections and ends at the sixth, so two servers (or one redirecting to
+  itself) can't keep Transom connecting forever.
 - Remembered certificates are kept in `known-hosts.toml` in Transom's configuration
   folder, which Transom windows and processes share without dropping each other's
   entries (each change re-reads the file). If it can't be used at startup, Transom says

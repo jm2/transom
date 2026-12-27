@@ -8,7 +8,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,6 +39,11 @@ const FALSE: ffi::BOOL = 0;
 const LAYOUT_MIN_INTERVAL: Duration = Duration::from_millis(200);
 /// How often blocked prompts re-check for an abort.
 const PROMPT_POLL: Duration = Duration::from_millis(100);
+/// Server redirections followed per connection, as the IronRDP engine does: two
+/// servers can't bounce the client between them forever. FreeRDP follows a
+/// redirection that arrives while connecting from inside that connection attempt, so
+/// this also bounds how deep that recursion goes.
+const MAX_REDIRECTIONS: u32 = 5;
 
 /// FreeRDP 3 backend.
 #[derive(Debug, Clone)]
@@ -221,6 +226,10 @@ pub(crate) struct State {
     disp_seen: AtomicBool,
     /// The last [`ConnectStage`] reported (as `u8`; `u8::MAX`: none yet).
     stage: AtomicU8,
+    /// Server redirections FreeRDP has followed (`redirect`). Each connection the
+    /// UI starts has its own `State`, so the count starts again there, and not on
+    /// FreeRDP's own hops.
+    redirections: AtomicU32,
 }
 
 impl State {
@@ -357,6 +366,7 @@ fn run(
         clip: Default::default(),
         disp_seen: AtomicBool::new(false),
         stage: AtomicU8::new(u8::MAX),
+        redirections: AtomicU32::new(0),
     });
     // SAFETY: `session` upholds FreeRDP's lifecycle; `state` outlives the context.
     let reason = unsafe { session(&state, &rx, &waker, &config_dir) };
@@ -958,6 +968,18 @@ unsafe extern "C" fn client_new(
     TRUE
 }
 
+/// Count one more server redirection in `count`: `Err` with why it's refused once
+/// there have been more than [`MAX_REDIRECTIONS`].
+fn count_redirection(count: &AtomicU32) -> Result<(), String> {
+    let n = count.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+    if n > MAX_REDIRECTIONS {
+        return Err(format!(
+            "the server redirected the connection more than {MAX_REDIRECTIONS} times"
+        ));
+    }
+    Ok(())
+}
+
 /// FreeRDP is following a Server Redirection PDU: it has applied the new target and
 /// is about to connect to it (or, for a one-time RDSTLS token, back to the broker).
 unsafe extern "C" fn redirect(instance: *mut ffi::freerdp) -> ffi::BOOL {
@@ -967,6 +989,10 @@ unsafe extern "C" fn redirect(instance: *mut ffi::freerdp) -> ffi::BOOL {
         let Some(state) = state(ctx) else {
             return FALSE;
         };
+        if let Err(why) = count_redirection(&state.redirections) {
+            refuse(ctx, state, why);
+            return FALSE;
+        }
         // The new connection reads FreeRDP's system configuration again.
         if let Err(why) = crate::sysconfig::check() {
             refuse(ctx, state, why);
@@ -2116,6 +2142,20 @@ unsafe fn send_ctrl_alt_del(input: *mut ffi::rdpInput) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirections_past_the_limit_are_refused() {
+        let count = AtomicU32::new(0);
+        for _ in 0..MAX_REDIRECTIONS {
+            assert_eq!(count_redirection(&count), Ok(()));
+        }
+        let refused = Err("the server redirected the connection more than 5 times".into());
+        assert_eq!(count_redirection(&count), refused);
+        // However long the server keeps trying (FreeRDP stops at the first refusal).
+        assert_eq!(count_redirection(&count), refused);
+        // A new connection has a new count.
+        assert_eq!(count_redirection(&AtomicU32::new(0)), Ok(()));
+    }
 
     #[test]
     fn freerdp_older_than_3_33_1_is_refused() {
