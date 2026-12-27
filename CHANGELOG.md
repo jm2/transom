@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Linux:** the RDP engine can run in a process of its own, one per connection: start
+  Transom with `TRANSOM_ENGINE=helper` in its environment. A crash in the engine then
+  ends that connection with an error instead of closing Transom. It is a first step
+  ([#18](https://github.com/jm2/transom/issues/18)): the helper isn't sandboxed yet, so
+  it doesn't yet keep an exploited engine from your files; H.264 is decoded in software
+  in this mode, and connections that share USB devices keep their engine in Transom.
+  Every Linux package installs the helper, `transom-engine`, next to `transom`.
+
 ## [0.2.1] — 2026-12-24
 
 Adds Android as a first-class platform, touchscreen input and narrow layouts on every

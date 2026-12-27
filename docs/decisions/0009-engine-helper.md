@@ -31,12 +31,16 @@ reply channels inside prompts, the waker, and passwords.
 - **Spawning needs no `unsafe`.** The UI makes a socketpair and gives one end to the
   child as its stdin (`Stdio::from(OwnedFd)`). The helper moves it off fd 0 and puts
   `/dev/null` there, so nothing that reads stdin can take protocol bytes.
-- **The helper's environment is cleared** to a short list: logging, locale, `HOME`,
-  `TMPDIR`, a CA bundle the user chose, Kerberos' `KRB5CCNAME` and `KRB5_CONFIG`,
-  `FLATPAK_ID`, and the pcscd, CUPS and PulseAudio variables only for a profile that
-  uses them. Notably not `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY` or `WAYLAND_DISPLAY`. The
+- **The helper's environment is cleared** to a short list: logging (`RUST_LOG`,
+  `WLOG_LEVEL`, …), locale and time zone, `HOME`, `USER`, `TMPDIR`, a CA bundle the
+  user chose, OpenSSL's configuration and providers (the AppImage points
+  `OPENSSL_MODULES` at the legacy provider NTLM needs), `KRB5_CONFIG`, `FLATPAK_ID`;
+  and only for a profile that uses them, the Kerberos ticket cache (`KRB5CCNAME`) and
+  the pcscd, CUPS and PulseAudio variables (`XDG_RUNTIME_DIR`, `PULSE_SERVER`). Notably
+  not `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY` or `PATH`. The
   environment is not containment (a library can still find the session bus by its
-  default path); the sandbox is.
+  default path); the sandbox is. The helper's standard output (FreeRDP logs there) goes
+  to the app's standard error.
 - **Where the helper is:** next to the running executable (`/app/bin` in the Flatpak,
   `usr/bin` in the AppImage, `/usr/bin` in the packages).
   `TRANSOM_ENGINE_HELPER=/path` overrides it, for development and tests.
@@ -47,7 +51,7 @@ reply channels inside prompts, the waker, and passwords.
 ### The protocol
 
 `transom-view-ipc` holds both sides of it. It has no `unsafe` (the workspace denies it)
-and no new dependencies.
+and brings no new crate into the tree (it uses `zeroize`, which came with `secrecy`).
 
 - **Framing:** a `u32` length, a `u8` message type, then the body. Every type has a hard
   size cap, checked before its body is read: 64 bytes for most, 64 KiB for text, 4 MiB
@@ -152,9 +156,10 @@ property-tested with random input, and has a fuzz target.
 ### Failures
 
 - **The helper exits, crashes or is killed:** the UI reads end-of-file, reaps it, and
-  ends the session with an error that says so ("the engine process stopped: signal 11"),
-  unless the helper said why first. A helper that has closed its socket gets 5 s to
-  exit before it is killed.
+  ends the session with an error that says so ("the engine process stopped
+  unexpectedly (signal: 11 (SIGSEGV))"), unless the helper said why first, or was
+  asked to disconnect (then it is the disconnect that was asked for). A helper that
+  has closed its socket gets 5 s to exit before it is killed.
 - **The helper sends garbage:** the session ends with a protocol error, and the helper
   is killed.
 - **The UI goes away:** the helper reads end-of-file, disconnects and exits.
@@ -168,9 +173,11 @@ The helper computes a `SandboxPolicy` for the session before it connects: the fo
 shared as drives (read-write), FreeRDP's own configuration folder, serial ports, the
 pcscd, CUPS and PulseAudio sockets when the profile uses them, and the Kerberos ticket
 cache. The sandbox (landlock, seccomp, no new privileges, no session bus or display)
-applies it at one marked place in the helper, before it connects. **Until then nothing
-is applied**, and the helper logs that it runs unconfined: the split alone doesn't
-contain an exploit.
+applies it at one marked place in the helper (`run()` in
+`crates/transom-engine/src/main.rs`), after the session is read and before the engine
+connects; failing to apply it fails the session. **Until then nothing is applied**, and
+the helper logs a warning that it runs unconfined: the split alone doesn't contain an
+exploit.
 
 ### What a compromised helper still holds
 
@@ -184,6 +191,43 @@ Even sandboxed, the helper has what the session needs:
 
 It doesn't have the saved passwords of other connections, the trust store, the user's
 files beyond the shared folders, or the display.
+
+## Verification
+
+- **The protocol:** unit and property tests (round trips of every message, random
+  bytes, mutated frames: rejected or bounded, never a panic), and a cargo-fuzz target
+  (`fuzz/`). Five minutes of fuzzing found one bug, an overflow in the pixel length
+  check, since fixed; 289 million runs after the fix found nothing.
+- **Both sides in one process:** a fake engine over a real socketpair (prompts and
+  their answers, input, frames, the server ending the session, a local disconnect), and
+  scripted helpers that send garbage, pixels outside the frame, an oversized desktop,
+  too many prompts, or go away.
+- **The real helper:** a session ends with the engine's own reason; closing it stops the
+  helper; `SIGKILL` ends the session with an error and the helper is reaped; garbage in
+  place of the handshake, a helper that exits at once and a missing helper are errors
+  from `connect`; the helper's environment has no display, session bus or `PATH`.
+- **Against xrdp** (`scripts/helper-check.sh`, the build container, loopback, 4 shared
+  cores; 1280×800, 10 s each, 40 keys; ranges over seven runs). On a desktop that was
+  already running, the helper's first settled frame was identical to the in-process
+  one, pixel for pixel, in four runs; in one, a single pixel on the top edge differed,
+  one xrdp also changes between in-process sessions. On a freshly started xrdp, two
+  in-process sessions themselves disagreed on 3% and 17% of pixels (its RemoteFX is
+  lossy), and the helper's frame matched wherever they agreed; the check compares only
+  there.
+
+| | In-process | Helper (UI + helper) |
+|---|---|---|
+| Idle, CPU of one core | 0.1–0.5% | 0.0–0.2% |
+| Dragging a terminal window, ~25 updates/s | 9.1–10.8% | 10.3–12.5% (1.0–1.3% + 9.3–11.3%) |
+| Key to frame, median | 5.5–6.6 ms | 5.6–6.7 ms |
+| Key to frame, 95th percentile | 6.5–9.5 ms | 6.2–8.4 ms |
+
+The UI side here renders nothing: these are the engine and the transport. The helper
+adds one to three points of a core while the screen changes, and no measurable latency.
+
+**Not verified here:** hardware video decoding (no GPU; it is off in helper mode), macOS
+and Windows (no helper there), the packages' builds (Flatpak, AppImage, .deb, .rpm,
+Arch), and the app itself with `TRANSOM_ENGINE=helper` on screen.
 
 ## Deferred
 

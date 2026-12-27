@@ -235,11 +235,21 @@ Transom's privileges, next to your saved passwords and certificate trust.
 This is how other Linux RDP clients (Remmina, GNOME Connections) work too. For servers
 you don't control or don't trust, use the Flatpak, in a Wayland session, or Android.
 
-**Planned, not yet implemented:** the engine moves into a separate helper process,
-sandboxed on Linux (landlock, seccomp, no session bus, device access passed in only
-when a connection uses it), then on macOS and Windows. An exploited engine would then
-hold one session, not your account. [#18](https://github.com/jm2/transom/issues/18)
-tracks the work.
+**In progress: the engine in a helper process.** On Linux, with `TRANSOM_ENGINE=helper`
+in its environment, Transom runs each connection's engine in its own process,
+`transom-engine`, installed next to `transom` in every Linux package
+([ADR 0009](decisions/0009-engine-helper.md)). It isn't the default, and **it isn't
+sandboxed yet**: the helper runs as you, so an exploit in it still reaches your files,
+your keyring (through the session bus, whose address the helper isn't given but can
+find) and the network. What it changes today: a crash in the engine ends that
+connection with an error instead of closing Transom, and everything the helper sends
+is size-checked before Transom acts on it. In this mode H.264 is decoded in software,
+and connections that share USB devices keep their engine in Transom's process.
+
+Next, the helper is sandboxed (landlock, seccomp, no new privileges, no session bus or
+display, device access only when a connection uses it), then the same on macOS and
+Windows. An exploited engine would then hold one session, not your account.
+[#18](https://github.com/jm2/transom/issues/18) tracks the work.
 
 ### What the Flatpak sandbox doesn't contain
 

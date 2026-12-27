@@ -49,7 +49,7 @@ GTK app runs on macOS, Windows and Android.
 | RemoteApp windows, camera redirection, MTP/PTP devices | 🚧 Planned |
 | Translations | 🚧 Planned |
 | Packages: Flatpak, AppImage, .deb, .rpm, Arch, macOS .dmg, Windows installer and .zip, Android .apk | ✅ Built by the release workflow, for x86_64 and arm64 where the platform has it |
-| The RDP engine (FreeRDP, FFmpeg) in a separate, sandboxed helper process | 🚧 Planned, not yet implemented: today it runs inside Transom's process, and only the Flatpak sandbox contains it ([#18](https://github.com/jm2/transom/issues/18)) |
+| The RDP engine (FreeRDP, FFmpeg) in a separate, sandboxed helper process | 🚧 Linux: a helper process per connection with `TRANSOM_ENGINE=helper`, not sandboxed yet; by default the engine runs inside Transom's process, and only the Flatpak sandbox contains it ([#18](https://github.com/jm2/transom/issues/18)) |
 | A second, memory-safe engine ([IronRDP](https://github.com/Devolutions/IronRDP), in Rust), first for connections opened from `.rdp` files and `rdp://` links | 🚧 Planned, not yet implemented ([#20](https://github.com/jm2/transom/issues/20)) |
 | Linux, macOS, Windows | ✅ Linux daily; macOS (Apple silicon) and Windows 11 tested |
 | Android 12+: phones, tablets, Chromebooks, Googlebooks | ✅ New; uses GTK's Android backend, which GTK calls experimental ([what's missing](docs/packaging.md#feature-availability-by-platform)) |
@@ -68,8 +68,9 @@ Known limitations are listed in [docs/known-issues.md](docs/known-issues.md).
   run inside Transom's process. A bug a hostile server exploits there runs as you, except
   in the **Flatpak** and on **Android**, whose sandboxes keep it from your other files and
   apps (not from the network, or Transom's own connections and passwords:
-  [docs/security.md](docs/security.md)). For servers you don't trust, use the Flatpak. Moving the engine into a sandboxed helper process is planned, not yet
-  implemented ([#18](https://github.com/jm2/transom/issues/18)), and so is a second,
+  [docs/security.md](docs/security.md)). For servers you don't trust, use the Flatpak. On Linux the engine can already run in a
+  helper process of its own (`TRANSOM_ENGINE=helper`), but that process isn't sandboxed
+  yet ([#18](https://github.com/jm2/transom/issues/18)); a second,
   memory-safe engine (IronRDP), first for connections from files and links
   ([#20](https://github.com/jm2/transom/issues/20)).
 - **Bundled libraries:** the AppImage, macOS, Windows and Android packages carry their own
@@ -107,6 +108,10 @@ Known limitations are listed in [docs/known-issues.md](docs/known-issues.md).
 │ profiles, certificate trust  │ gateway, Kerberos, devices    │
 └──────────────────────────────┴───────────────────────────────┘
 ```
+
+On Linux, `TRANSOM_ENGINE=helper` runs the FreeRDP engine in a `transom-engine` process
+per connection, behind the same engine trait (`transom-view-ipc`,
+[ADR 0009](docs/decisions/0009-engine-helper.md)).
 
 The widget asks the server for a desktop in device pixels, then shows it at exactly one
 device pixel per remote pixel, so text stays sharp at every scale. The design and the
@@ -337,6 +342,7 @@ transom 'rdp://full%20address=s:pc.example:3389'  # connect to a link
 transom office.rdp                                # open an .rdp file
 transom --password-file ~/.pw pc.rdp              # read the password from a file
 RUST_LOG=transom=debug transom                    # debug logging on stderr
+TRANSOM_ENGINE=helper transom                     # Linux: each connection's engine in its own process (not sandboxed yet)
 ```
 
 With the Flatpak, run `flatpak run io.github.jm2.Transom` in place of `transom` (the same
@@ -385,7 +391,8 @@ The interop checks run against throwaway servers on this machine, never real acc
 
 Each `scripts/*-check.sh` covers one area against them: rendering (`view-check.sh`),
 input, clipboard, audio, multiple monitors, latency, remote login, gateway, Kerberos and
-Active Directory, devices, USB, hardware video decoding and accessibility. Pick the server
+Active Directory, devices, USB, hardware video decoding, accessibility, and the engine
+in a helper process (`helper-check.sh`). Pick the server
 with `TARGET=grd|win11|server`.
 
 ---
@@ -397,6 +404,8 @@ with `TARGET=grd|win11|server`.
 | `crates/transom-view-core` | Pure Rust, no GTK: HiDPI geometry, engine trait, `.rdp` and `rdp://` parsing, profiles, certificate trust, devices |
 | `crates/transom-view-freerdp` | FreeRDP 3 engine (FFI), H.264 and VA-API decoding |
 | `crates/transom-view` | The `TransomView` GTK 4 widget |
+| `crates/transom-view-ipc` | The engine in a helper process: its protocol, and the engine that runs a session through it |
+| `crates/transom-engine` | The helper process: one FreeRDP session each |
 | `crates/transom-view-capi` | C ABI, GObject type, GIR and VAPI for other languages |
 | `crates/transom-macos` | macOS glue (`rdp://` Apple Events) |
 | `crates/transom-android` | Android glue (JNI); its Java side is in `build-aux/android/java` |
@@ -406,6 +415,7 @@ with `TARGET=grd|win11|server`.
 | `scripts/` | Build, packaging and test scripts |
 | `tests/servers/` | Test server containers and Windows VM setup |
 | `docs/` | Decisions (ADRs), packaging, USB, known issues |
+| `fuzz/` | cargo-fuzz target for the helper protocol's decoder |
 
 ---
 
