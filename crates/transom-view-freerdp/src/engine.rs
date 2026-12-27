@@ -1542,7 +1542,13 @@ unsafe fn add_devices(
     for d in &r.drives {
         let path = d.path.to_str().ok_or("drive path is not UTF-8")?;
         add(false, &["drive", &d.name, path])?;
-        set(ffi::FreeRDP_RedirectDrives, true)?;
+        // Never FreeRDP's RedirectDrives as well: when no drive is named "drive" (a
+        // share here has the name the user gave it), FreeRDP then adds one of its own,
+        // `drive media *`, which shares every mounted volume (under /media, /mnt,
+        // /run/media/USER and GVFS's mounts on Linux; every drive letter on Windows),
+        // and each one plugged in during the session (freerdp_client_load_addins;
+        // scripts/channels-check.sh checks it). Its only other effect is
+        // DeviceRedirection, set below.
         any = true;
     }
     if r.smartcards {

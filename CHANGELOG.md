@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it sends during a session in another. FreeRDP printed them to a terminal and read
   the answer from it, so without one a gateway with terms ended the connection.
 
+### Security
+
+- A connection that shares a folder shared every mounted volume too. FreeRDP added a
+  drive of its own for the disks, USB sticks and network shares mounted under `/media`,
+  `/mnt`, `/run/media` or GVFS (on macOS, everything in `/Volumes`; on Windows, every
+  drive letter), and for each one plugged in during the session. Only the folders the
+  connection lists are shared now. The Flatpak's sandbox has no other volumes to share,
+  unless it was given access to them.
+
 ## [0.2.1] — 2026-12-24
 
 Adds Android as a first-class platform, touchscreen input and narrow layouts on every
