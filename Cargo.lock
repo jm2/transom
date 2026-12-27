@@ -1530,6 +1530,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "transom-engine"
+version = "0.2.1"
+dependencies = [
+ "rustix",
+ "secrecy",
+ "tracing",
+ "tracing-subscriber",
+ "transom-view-core",
+ "transom-view-freerdp",
+ "transom-view-ipc",
+]
+
+[[package]]
 name = "transom-macos"
 version = "0.2.1"
 dependencies = [

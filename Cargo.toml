@@ -5,6 +5,7 @@ members = [
     "crates/transom-view-freerdp",
     "crates/transom-view",
     "crates/transom-view-ipc",
+    "crates/transom-engine",
     "crates/transom-view-capi",
     "crates/transom-android",
     "crates/transom-macos",
