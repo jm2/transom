@@ -224,7 +224,10 @@ its parsers: a PNG a server puts on the clipboard is passed undecoded to the
 application you paste it into (bitmaps are converted by Transom's own Rust code), and
 reaches GDK's PNG loader (libpng) only when another session's server asks for it, after
 its size is checked. A memory-safety bug a server can trigger in any of them runs with
-Transom's privileges, next to your saved passwords and certificate trust.
+Transom's privileges, next to your saved passwords and certificate trust. The first
+time hardware H.264 decoding fails (VA-API can't decode what the server sent, or a
+decoder can't be created), the rest of the session decodes in software, so a server
+can't run the driver's error paths again with each surface it creates.
 
 | Package | What contains an exploited engine |
 |---|---|

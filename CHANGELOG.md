@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Hardware H.264 decoding (VA-API) stops for the rest of the session the first time a
+  decoder fails: when it can't decode what the server sent, or can't be created.
+  Before, only that surface went to software, so a server could create, break and
+  delete surfaces over and over, getting a new hardware decoder each time and
+  repeating FFmpeg's leak on VA-API decode errors (CVE-2026-125252, fixed in FFmpeg
+  9.1). That matters where Transom runs with an older FFmpeg: the AppImage bundles
+  Debian 13's, and the distribution packages use the system's.
+
 ## [0.2.1] — 2026-12-24
 
 Adds Android as a first-class platform, touchscreen input and narrow layouts on every
