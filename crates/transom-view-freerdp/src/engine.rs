@@ -224,6 +224,9 @@ pub(crate) struct State {
     disp_seen: AtomicBool,
     /// The last [`ConnectStage`] reported (as `u8`; `u8::MAX`: none yet).
     stage: AtomicU8,
+    /// The static channels this connection attempt asks the server for (see
+    /// `load_channels`), to tell them from dynamic ones in the channel events.
+    static_channels: Mutex<Vec<String>>,
 }
 
 impl State {
@@ -361,6 +364,7 @@ fn run(
         clip: Default::default(),
         disp_seen: AtomicBool::new(false),
         stage: AtomicU8::new(u8::MAX),
+        static_channels: Mutex::new(Vec::new()),
     });
     // SAFETY: `session` upholds FreeRDP's lifecycle; `state` outlives the context.
     let reason = unsafe { session(&state, &rx, &waker, &config_dir) };
@@ -954,6 +958,7 @@ unsafe extern "C" fn client_new(
     // SAFETY: FreeRDP passes a valid instance.
     unsafe {
         (*instance).PreConnect = Some(pre_connect);
+        (*instance).LoadChannels = Some(load_channels);
         (*instance).PostConnect = Some(post_connect);
         (*instance).PostDisconnect = Some(post_disconnect);
         (*instance).AuthenticateEx = Some(authenticate_ex);
@@ -1086,6 +1091,124 @@ unsafe extern "C" fn pre_connect(instance: *mut ffi::freerdp) -> ffi::BOOL {
         }
     }
     TRUE
+}
+
+/// FreeRDP's own `LoadChannels`, which picks the channels from the settings
+/// (`apply_settings`, and FreeRDP's own rules), then a record
+/// of what it picked: the static channels the client asks the server for, and the
+/// channel add-ins with their arguments (the dynamic ones are the channels a server may
+/// open). With the channel events (`on_channel_connected`) this is what
+/// `scripts/channels-check.sh` reads. FreeRDP calls it for every connection attempt,
+/// after `pre_connect`.
+unsafe extern "C" fn load_channels(instance: *mut ffi::freerdp) -> ffi::BOOL {
+    // SAFETY: FreeRDP passes a valid instance with our context and its settings, used
+    // on this thread only while the channels load.
+    unsafe {
+        let ctx = (*instance).context;
+        let s = (*ctx).settings;
+        if ffi::freerdp_client_load_channels(instance) == 0 {
+            return FALSE;
+        }
+        let (requested, addins, devices) = loaded_channels(s);
+        let on = |key| ffi::freerdp_settings_get_bool(s, key) != 0;
+        let features: Vec<&str> = [
+            (ffi::FreeRDP_AudioPlayback, "playback"),
+            (ffi::FreeRDP_AudioCapture, "capture"),
+            (ffi::FreeRDP_NetworkAutoDetect, "autodetect"),
+            (ffi::FreeRDP_SupportHeartbeatPdu, "heartbeat"),
+            (ffi::FreeRDP_SupportMultitransport, "multitransport"),
+            (ffi::FreeRDP_SupportMultitransportUdp, "udp"),
+        ]
+        .into_iter()
+        .filter_map(|(key, name)| on(key).then_some(name))
+        .collect();
+        tracing::info!(
+            static_channels = %requested.join(" "),
+            addins = %addins.join(" "),
+            devices = %devices.join(" "),
+            features = %features.join(" "),
+            "channels loaded"
+        );
+        if let Some(state) = state(ctx) {
+            *state
+                .static_channels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = requested;
+        }
+    }
+    TRUE
+}
+
+/// The static channels the settings ask the server for (their names, as in the
+/// client's network data); the static then the dynamic channel add-ins, each with its
+/// arguments joined by `:` (`rdpsnd:sys:fake`); and the devices rdpdr announces, by
+/// type.
+///
+/// # Safety
+/// `s` must be valid settings that no other thread changes during the call.
+unsafe fn loaded_channels(s: *const ffi::rdpSettings) -> (Vec<String>, Vec<String>, Vec<String>) {
+    // SAFETY: per the contract. The getters check each offset against the array's
+    // size and return null past it; a channel definition's name is a fixed array,
+    // read only up to its first NUL; add-in arguments are `argc` C strings.
+    unsafe {
+        let count = |key| ffi::freerdp_settings_get_uint32(s, key) as usize;
+        let mut requested = Vec::new();
+        for i in 0..count(ffi::FreeRDP_ChannelCount) {
+            let def = ffi::freerdp_settings_get_pointer_array(s, ffi::FreeRDP_ChannelDefArray, i)
+                .cast::<ffi::CHANNEL_DEF>();
+            let Some(def) = def.as_ref() else { break };
+            let name: Vec<u8> = def
+                .name
+                .iter()
+                .take_while(|&&c| c != 0)
+                .map(|&c| c as u8)
+                .collect();
+            requested.push(String::from_utf8_lossy(&name).into_owned());
+        }
+        let mut addins = Vec::new();
+        for (array, n) in [
+            (
+                ffi::FreeRDP_StaticChannelArray,
+                ffi::FreeRDP_StaticChannelCount,
+            ),
+            (
+                ffi::FreeRDP_DynamicChannelArray,
+                ffi::FreeRDP_DynamicChannelCount,
+            ),
+        ] {
+            for i in 0..count(n) {
+                let a =
+                    ffi::freerdp_settings_get_pointer_array(s, array, i).cast::<ffi::ADDIN_ARGV>();
+                let Some(a) = a.as_ref() else { continue };
+                let args: Vec<String> = (0..usize::try_from(a.argc).unwrap_or(0))
+                    .map(|j| cstr_lossy(*a.argv.add(j)))
+                    .collect();
+                let kind = if array == ffi::FreeRDP_StaticChannelArray {
+                    "static"
+                } else {
+                    "dynamic"
+                };
+                addins.push(format!("{kind}:{}", args.join(":")));
+            }
+        }
+        let mut devices = Vec::new();
+        for i in 0..count(ffi::FreeRDP_DeviceCount) {
+            let d = ffi::freerdp_settings_get_pointer_array(s, ffi::FreeRDP_DeviceArray, i)
+                .cast::<ffi::RDPDR_DEVICE>();
+            let Some(d) = d.as_ref() else { continue };
+            // DeviceType (MS-RDPEFS, DEVICE_ANNOUNCE; FreeRDP's RDPDR_DTYP_*). Not the
+            // name: a drive's is the share name the user chose.
+            devices.push(match d.Type {
+                0x01 => "serial".into(),
+                0x02 => "parallel".into(),
+                0x04 => "printer".into(),
+                0x08 => "drive".into(),
+                0x20 => "smartcard".into(),
+                t => format!("type-{t:#x}"),
+            });
+        }
+        (requested, addins, devices)
+    }
 }
 
 /// Tell the UI about a new [`ConnectStage`] (once per stage, however many FreeRDP
@@ -1253,7 +1376,23 @@ unsafe extern "C" fn on_channel_connected(
         let ctx = ctx as *mut ffi::rdpContext;
         let Some(state) = state(ctx) else { return };
         let name = CStr::from_ptr((*e).name);
-        tracing::debug!(channel = %name.to_string_lossy(), "channel connected");
+        let channel = name.to_string_lossy();
+        // FreeRDP reports every static channel it loaded once the connection is up, and
+        // a dynamic channel when the server opens it. A static channel's ID is the
+        // server's answer to the client's request: 0 when it didn't allocate it
+        // (MS-RDPBCGR, Server Network Data).
+        let is_static = state
+            .static_channels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|c| *c == channel);
+        if is_static {
+            let id = ffi::freerdp_channels_get_id_by_name((*ctx).instance, name.as_ptr());
+            tracing::debug!(%channel, kind = "static", id, "channel connected");
+        } else {
+            tracing::debug!(%channel, kind = "dynamic", "channel connected");
+        }
         if name.to_bytes_with_nul() == ffi::DISP_DVC_CHANNEL_NAME {
             if state.disp_seen.swap(true, Ordering::SeqCst) {
                 // FreeRDP follows Server Redirection PDUs internally; a second Display
@@ -1289,7 +1428,9 @@ unsafe extern "C" fn on_channel_disconnected(
     unsafe {
         let rctx = ctx as *mut ffi::rdpContext;
         if let Some(state) = state(rctx) {
-            let name = CStr::from_ptr((*e).name).to_bytes_with_nul();
+            let channel = CStr::from_ptr((*e).name);
+            tracing::debug!(channel = %channel.to_string_lossy(), "channel disconnected");
+            let name = channel.to_bytes_with_nul();
             if name == ffi::DISP_DVC_CHANNEL_NAME {
                 state.disp_ready.store(false, Ordering::SeqCst);
                 state.disp.store(ptr::null_mut(), Ordering::SeqCst);

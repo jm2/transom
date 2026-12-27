@@ -60,7 +60,7 @@ There's no server data here, but a mistake is still memory corruption.
 
 | File | Functions |
 |---|---|
-| `engine.rs` | `client_new` (entry points, `ContextSize`), `run`, `session`, `connect_and_loop`, `event_loop` (64 handles: the waker, then up to 63 from FreeRDP), `state`, `pre_connect` / `post_disconnect` (subscribe and unsubscribe in pairs), `post_connect`, `connect`, `wake`, `abort`, `replace_cstring`, `wipe`; `impl Send`/`impl Sync for FreeRdpWaker` and its `Drop` (`drop`) |
+| `engine.rs` | `client_new` (entry points, `ContextSize`), `run`, `session`, `connect_and_loop`, `event_loop` (64 handles: the waker, then up to 63 from FreeRDP), `state`, `pre_connect` / `post_disconnect` (subscribe and unsubscribe in pairs), `load_channels`, `post_connect`, `connect`, `wake`, `abort`, `replace_cstring`, `wipe`; `impl Send`/`impl Sync for FreeRdpWaker` and its `Drop` (`drop`) |
 | `cliprdr.rs` | `attach`, `state_of` |
 | `gfxvideo.rs` | `attach`, `detach`, `state_of`, `with_hooks`, `fall_back_to_software`, `unmappable`. The hooks run on the graphics channel's thread. `attach` replaces FreeRDP's function pointers and nothing restores them: that is harmless only because FreeRDP's GDI sets every one again whenever a graphics channel opens (before `attach`, which won't wrap its own hooks), and a hook that finds no state (after `detach`, or once GDI has cleared `custom`) returns without doing anything. |
 | `hwdec.rs` | `new`, the `Drop` impls (`drop`), `impl Send for H264Decoder` and `HwFrame` |
@@ -73,7 +73,7 @@ For each, check:
 
 `apply_settings`, `add_devices`, `send_input`, `send_ctrl_alt_del`, `send_layout`,
 `classify_error`, `rcg_refused`, `freerdp_version`, `freerdp_supported`,
-`h264_available`, `rdpear_available`, `cstr_lossy`, `cstr_opt` (`engine.rs`); `set_local_formats`,
+`h264_available`, `rdpear_available`, `loaded_channels`, `cstr_lossy`, `cstr_opt` (`engine.rs`); `set_local_formats`,
 `send_format_list`, `request`, `reply`, `file_request`, `send_file_reply` (`cliprdr.rs`);
 `available`, `cstr` (`hwdec.rs`).
 
