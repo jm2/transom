@@ -797,6 +797,12 @@ mod imp {
                         &[&host, &port, &subject, &issuer, &fp, &prev],
                     );
                 }
+                EngineEvent::GatewayMessage(m) => {
+                    // No handler yet: a message that requires consent is declined,
+                    // any other accepted.
+                    tracing::info!(gateway = %m.gateway, kind = ?m.kind, text = %m.text, "RD Gateway message");
+                    let _ = m.reply.send(!m.consent_required);
+                }
                 EngineEvent::Notice(text) => {
                     self.obj().emit_by_name::<()>("notice", &[&text]);
                 }

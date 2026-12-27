@@ -386,6 +386,10 @@ fn main() -> ExitCode {
                     CertDecision::Reject
                 });
             }
+            Ok(EngineEvent::GatewayMessage(m)) => {
+                eprintln!("RD Gateway message from {}: {}", m.gateway, m.text);
+                let _ = m.reply.send(true);
+            }
             Ok(EngineEvent::Disconnected(r)) => {
                 eprintln!("disconnected: {r}");
                 break;
