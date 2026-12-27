@@ -113,8 +113,8 @@ device pixel per remote pixel, so text stays sharp at every scale. The design an
 decisions behind it are in [PLAN.md](PLAN.md) and [docs/decisions](docs/decisions).
 
 `unsafe` code lives only in the FFI crates (`transom-view-freerdp`, `transom-view-capi`,
-`transom-macos`, `transom-android`, `transom-view-win32`) and the dmabuf import in `transom-view`; every block carries a `SAFETY:`
-comment.
+`transom-macos`, `transom-android`, `transom-view-win32`, `transom-view-sandbox`) and the
+dmabuf import in `transom-view`; every block carries a `SAFETY:` comment.
 
 ---
 
@@ -414,8 +414,8 @@ with `TARGET=grd|win11|server`.
 ## License
 
 - The **transom-view** libraries (`transom-view-core`, `transom-view-freerdp`,
-  `transom-view`, `transom-view-capi`, `transom-view-win32`) are licensed under the Apache License, Version 2.0
-  ([LICENSE-APACHE](LICENSE-APACHE)).
+  `transom-view`, `transom-view-capi`, `transom-view-win32`, `transom-view-sandbox`) are
+  licensed under the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)).
 - The **Transom** application (`crates/transom`, `crates/transom-macos`,
   `crates/transom-android`, `build-aux/android/`, `data/`) is
   licensed under the GNU General Public License, version 3 or (at your option) any later
