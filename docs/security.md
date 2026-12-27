@@ -269,9 +269,9 @@ connection with an error instead of closing Transom, and everything the helper s
 is size-checked before Transom acts on it. In this mode H.264 is decoded in software,
 and connections that share USB devices keep their engine in Transom's process.
 
-Next, the helper is sandboxed (landlock, seccomp, no new privileges, no session bus or
-display, device access only when a connection uses it), then the same on macOS and
-Windows. An exploited engine would then hold one session, not your account.
+The sandbox the helper is to apply is described [below](#the-helpers-sandbox); until
+it applies it, the helper logs a warning that it runs unconfined. Then the same on
+macOS and Windows: an exploited engine would hold one session, not your account.
 [#18](https://github.com/jm2/transom/issues/18) tracks the work.
 
 Until then the Flatpak and the AppImage have no software H.264 decoder (FreeRDP's
