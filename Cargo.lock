@@ -1596,6 +1596,7 @@ dependencies = [
  "proptest",
  "secrecy",
  "thiserror",
+ "tracing",
  "transom-view-core",
  "zeroize",
 ]

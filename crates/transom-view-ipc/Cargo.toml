@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 secrecy.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 transom-view-core.workspace = true
 # zeroize: wipe the buffers that carried a password over the socket (already in the
 # tree through secrecy).
