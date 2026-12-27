@@ -110,6 +110,10 @@ const TIOCLINUX: u64 = 0x541c;
 const PERSONALITY_QUERY: u64 = 0xffff_ffff;
 const PER_LINUX: u64 = 0;
 
+/// The bits of socket()'s and socketpair()'s type argument that hold the type (the
+/// kernel's SOCK_TYPE_MASK); SOCK_NONBLOCK and SOCK_CLOEXEC are above them.
+const SOCK_TYPE_MASK: u64 = 0xf;
+
 const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
 const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
@@ -179,8 +183,10 @@ fn rules(policy: &Policy) -> BTreeMap<i64, Vec<SeccompRule>> {
     );
     // No device needs a UNIX socket: refuse creating one, which is what keeps the session
     // bus, the display and every other socket in $XDG_RUNTIME_DIR out of reach on
-    // kernels whose landlock can't restrict connecting to them (before ABI 9).
-    // socketpair() stays allowed: its sockets reach only each other.
+    // kernels whose landlock can't restrict connecting to them (before ABI 9). A
+    // socketpair() of stream or seqpacket sockets stays allowed: those are connected to
+    // each other for good. A datagram pair is refused too: either end can connect() to
+    // another socket, or sendto() one by path (journald's, syslog's).
     if policy.unix_sockets.is_empty() {
         rules.insert(
             libc::SYS_socket,
@@ -189,6 +195,20 @@ fn rules(policy: &Policy) -> BTreeMap<i64, Vec<SeccompRule>> {
                 SeccompCmpArgLen::Dword,
                 libc::AF_UNIX as u64,
             )])],
+        );
+        rules.insert(
+            libc::SYS_socketpair,
+            vec![rule(vec![
+                eq(0, SeccompCmpArgLen::Dword, libc::AF_UNIX as u64),
+                // The type without SOCK_NONBLOCK and SOCK_CLOEXEC, which share its word.
+                SeccompCondition::new(
+                    1,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
+                    libc::SOCK_DGRAM as u64,
+                )
+                .expect("argument index is 0..6"),
+            ])],
         );
     }
     rules
@@ -452,12 +472,25 @@ mod tests {
     #[test]
     fn unix_sockets_only_when_a_device_needs_them() {
         let unix = [libc::AF_UNIX as u64, 1, 0, 0, 0, 0];
-        check(&Policy::default(), |v| assert_eq!(v("socket", unix), EPERM));
+        let pair = |ty: i32| [libc::AF_UNIX as u64, ty as u64, 0, 0, 0, 0];
+        let flags = libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+        check(&Policy::default(), |v| {
+            assert_eq!(v("socket", unix), EPERM);
+            // A datagram pair can reach other sockets; stream and seqpacket pairs can't.
+            assert_eq!(v("socketpair", pair(libc::SOCK_DGRAM)), EPERM);
+            assert_eq!(v("socketpair", pair(libc::SOCK_DGRAM | flags)), EPERM);
+            assert_eq!(v("socketpair", pair(libc::SOCK_STREAM)), RET_ALLOW);
+            assert_eq!(v("socketpair", pair(libc::SOCK_STREAM | flags)), RET_ALLOW);
+            assert_eq!(v("socketpair", pair(libc::SOCK_SEQPACKET)), RET_ALLOW);
+        });
         let audio = Policy {
             unix_sockets: vec!["/run/user/1000/pulse/native".into()],
             ..Policy::default()
         };
-        check(&audio, |v| assert_eq!(v("socket", unix), RET_ALLOW));
+        check(&audio, |v| {
+            assert_eq!(v("socket", unix), RET_ALLOW);
+            assert_eq!(v("socketpair", pair(libc::SOCK_DGRAM)), RET_ALLOW);
+        });
     }
 
     #[test]

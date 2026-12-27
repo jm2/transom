@@ -342,8 +342,10 @@ nothing can undo it. An exploited engine in the helper then:
   `$XDG_RUNTIME_DIR`, `/tmp` or other processes' `/proc` entries, and it can't run a
   program.
 - **Can't reach the session bus or the display.** A connection that uses no device
-  socket can't create a UNIX socket at all (seccomp): the session bus, the systemd user
-  instance, the keyring and SSH agents, Wayland and X11 are out of reach. Landlock
+  socket can't create a UNIX socket that could reach another (seccomp refuses them all
+  but connected pairs of stream sockets, which reach only each other): the session bus,
+  journald and syslog, the systemd user instance, the keyring and SSH agents, Wayland
+  and X11 are out of reach. Landlock
   refuses abstract sockets too (Linux 6.12 and later). Its environment has no
   `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY` or `WAYLAND_DISPLAY`.
 - **Can't touch your other processes.** Tracing them, reading or writing their memory

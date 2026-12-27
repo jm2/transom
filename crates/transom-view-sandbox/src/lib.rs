@@ -26,8 +26,9 @@
 //!    or writing other processes' memory or descriptors, `bpf`, `perf_event_open`,
 //!    `userfaultfd`, io_uring, namespaces and mounts, the kernel keyring, module and
 //!    kernel loading, System V IPC, `listen`; also typing into a terminal (`TIOCSTI`),
-//!    changing the personality, and creating a UNIX socket when no device needs one.
-//!    Calls from another architecture's table kill the process.
+//!    changing the personality, and creating a UNIX socket (or a pair of datagram ones,
+//!    either of which could reach other sockets) when no device needs one. Calls from
+//!    another architecture's table kill the process.
 //!
 //! An older kernel gets what it supports, and the [`Report`] says what that was.
 //!

@@ -262,6 +262,14 @@ pub fn checks(policy: &Policy, report: &Report, targets: &Targets) -> Vec<Check>
             other => Outcome::Skip(format!("the policy lists UNIX sockets ({other:?})")),
         },
     );
+    check(
+        "create a UNIX datagram socket pair".into(),
+        match report.unix_sockets {
+            // Either end could connect() or sendto() another socket by path.
+            UnixSockets::None => refused(std::os::unix::net::UnixDatagram::pair().map(drop)),
+            other => Outcome::Skip(format!("the policy lists UNIX sockets ({other:?})")),
+        },
+    );
     let listen = |r: io::Result<()>| {
         if report.tcp_listen_refused() {
             refused(r)

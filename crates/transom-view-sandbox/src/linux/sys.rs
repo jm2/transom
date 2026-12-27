@@ -304,13 +304,19 @@ pub fn personality(persona: u32) -> io::Result<u32> {
     check(unsafe { libc::syscall(libc::SYS_personality, persona as c_long) }).map(|p| p as u32)
 }
 
-/// `ioctl(fd, cmd, &byte)` with a one-byte argument: for TIOCSTI, the byte a terminal
-/// would receive as typed. On a descriptor that isn't a terminal, `ENOTTY`.
+/// `ioctl(fd, TIOCSTI, &byte)`: the byte a terminal would receive as typed. `cmd` is
+/// `TIOCSTI` with any upper 32 bits, as a program bypassing the filter would pass it
+/// (the kernel uses the low 32); any other command is refused with `EINVAL` before the
+/// call, since another could read or write more than the one byte. On a descriptor
+/// that isn't a terminal, `ENOTTY`.
 pub fn ioctl_byte(fd: BorrowedFd<'_>, cmd: u64) -> io::Result<()> {
+    if cmd & 0xffff_ffff != super::probe::TIOCSTI {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
     let byte: u8 = b' ';
-    // SAFETY: the kernel reads at most one byte through the pointer, from `byte`, which
-    // outlives the call. `cmd` goes in a full register, as a program bypassing the
-    // filter would pass it; the kernel uses its low 32 bits.
+    // SAFETY: `cmd` is TIOCSTI (checked above), for which the kernel reads one byte
+    // through the pointer, from `byte`, which outlives the call. `cmd` goes in a full
+    // register; the kernel uses its low 32 bits.
     check(unsafe {
         libc::syscall(
             libc::SYS_ioctl,
@@ -343,4 +349,27 @@ pub fn x32_getpid() -> io::Result<()> {
     // SAFETY: getpid touches no memory, whichever table it goes through; without x32
     // support the kernel answers ENOSYS.
     check(unsafe { libc::syscall(X32_SYSCALL_BIT | libc::SYS_getpid) }).map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::AsFd;
+
+    use super::*;
+
+    #[test]
+    fn ioctl_byte_runs_only_tiocsti() {
+        let null = std::fs::File::open("/dev/null").unwrap();
+        const FIONREAD: u64 = 0x541b; // writes an int through its pointer
+        let e = ioctl_byte(null.as_fd(), FIONREAD).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EINVAL));
+        // TIOCSTI itself reaches the kernel: /dev/null isn't a terminal.
+        for cmd in [
+            super::super::probe::TIOCSTI,
+            super::super::probe::TIOCSTI | 1 << 32,
+        ] {
+            let e = ioctl_byte(null.as_fd(), cmd).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(libc::ENOTTY), "{cmd:#x}");
+        }
+    }
 }

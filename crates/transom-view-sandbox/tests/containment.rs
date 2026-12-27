@@ -391,6 +391,10 @@ mod linux {
                 say("bus", answer(probe::connect_unix(&dir.join("bus"))));
                 say("socketpair", answer(UnixStream::pair()));
                 say(
+                    "dgram_socketpair",
+                    answer(std::os::unix::net::UnixDatagram::pair()),
+                );
+                say(
                     "thread",
                     answer(std::thread::Builder::new().spawn(|| ()).map(|h| h.join())),
                 );
@@ -609,6 +613,7 @@ mod linux {
         control.errno("tiocsti_high_bits", libc::ENOTTY);
         control.errno("unix_socket", libc::ENOENT);
         control.ok("bus");
+        control.ok("dgram_socketpair");
         let a = f.run("system_calls", true);
         for name in [
             "ptrace_cont",
@@ -624,6 +629,8 @@ mod linux {
             "tiocsti_high_bits",
             "unix_socket",
             "bus",
+            // Either end could connect() or sendto() another socket by path.
+            "dgram_socketpair",
         ] {
             a.errno(name, libc::EPERM);
         }
