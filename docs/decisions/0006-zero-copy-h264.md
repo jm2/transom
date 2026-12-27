@@ -62,6 +62,10 @@ YCbCr.
   `EngineCommand::VideoUnsupported`. The engine copies the video pixels back on its
   channel thread and decodes in software for the rest of the session, including after
   graphics-channel reconnects.
+- **A decoder that fails** (it can't decode what the server sent, or can't be
+  created): the same, for every surface. A server could otherwise get a new hardware
+  decoder, and another run through the driver's error paths, with each surface it
+  creates.
 
 **AVC444 stays in software.** Showing it from the GPU would mean recombining two
 streams in a shader, which GTK doesn't offer. Decoding only the main stream would show

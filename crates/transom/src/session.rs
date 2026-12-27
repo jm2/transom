@@ -10,7 +10,9 @@ use gtk::glib;
 use transom_view::TransomView;
 use transom_view::core::engine::{AuthKind, CertDecision, ConnectStage, Credentials};
 use transom_view::core::profile::Profile;
+use transom_view::core::rdpfile::valid_host;
 use transom_view::core::secrecy::SecretString;
+use transom_view::core::text::for_display;
 use transom_view::core::trust::TrustStatus;
 
 use crate::app::AppState;
@@ -125,10 +127,23 @@ impl Session {
     }
 
     pub fn set_page(&self, page: &adw::TabPage) {
-        page.set_title(&self.profile.borrow().display_name());
-        // Tooltips are markup; the address can come from a file or link.
-        page.set_tooltip(&glib::markup_escape_text(&self.profile.borrow().address()));
         *self.page.borrow_mut() = Some(page.clone());
+        self.set_label(None);
+    }
+
+    /// Name the session in its tab and to screen readers: the connection, or the
+    /// computer a server `redirected` it to ([`tab_label`]).
+    fn set_label(&self, redirected: Option<&str>) {
+        let (title, tooltip) = tab_label(&self.profile.borrow(), redirected);
+        if let Some(page) = self.page.borrow().as_ref() {
+            page.set_title(&title);
+            // Tooltips are markup; the address can come from a file or link.
+            page.set_tooltip(&glib::markup_escape_text(&tooltip));
+        }
+        self.view
+            .update_property(&[gtk::accessible::Property::Label(&format!(
+                "Remote desktop: {title}"
+            ))]);
     }
 
     fn set_loading(&self, loading: bool) {
@@ -191,6 +206,19 @@ impl Session {
                 },
             );
             drop(prompt);
+        });
+
+        // The RD Gateway's terms (or a notice). Unanswered, the reply is dropped when the
+        // dialog goes, which declines.
+        let weak = Rc::downgrade(self);
+        self.view.set_gateway_message_handler(move |view, msg| {
+            if weak.upgrade().is_none() {
+                return;
+            }
+            let reply = msg.reply.clone();
+            dialogs::gateway_message(view, &msg, move |accepted| {
+                let _ = reply.send(accepted);
+            });
         });
 
         let weak = Rc::downgrade(self);
@@ -303,6 +331,13 @@ impl Session {
         });
 
         let weak = Rc::downgrade(self);
+        self.view.connect_redirected(move |_, host| {
+            if let Some(s) = weak.upgrade() {
+                s.set_label(Some(host));
+            }
+        });
+
+        let weak = Rc::downgrade(self);
         let notice_weak = weak.clone();
         self.view.connect_notice(move |_, text| {
             if let Some(s) = notice_weak.upgrade() {
@@ -404,6 +439,8 @@ impl Session {
     }
 
     pub fn start(self: &Rc<Self>, password: Option<SecretString>) {
+        // A new connection goes to the connection's own computer again.
+        self.set_label(None);
         self.show_connecting();
         self.report_device_problems();
         let s = self.clone();
@@ -672,5 +709,95 @@ impl Session {
             )
             .upcast(),
         )
+    }
+}
+
+/// A session's tab title and tooltip, in plain text: the connection's name and address,
+/// or, when a server `redirected` the session to another computer, that computer first
+/// and where it came from. The server chose that name, so it's shown only if it is a
+/// host name or IP address ([`valid_host`], as for any name from a file or link), and
+/// without characters that could make it read as something else ([`for_display`]).
+fn tab_label(profile: &Profile, redirected: Option<&str>) -> (String, String) {
+    let (name, address) = (profile.display_name(), profile.address());
+    match redirected {
+        Some(host) if valid_host(host) && !host.eq_ignore_ascii_case(&profile.host) => {
+            let host = for_display(host);
+            (
+                format!("{host} (redirected from {name})"),
+                format!("{host}, redirected from {address}"),
+            )
+        }
+        _ => (name, address),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_label;
+    use transom_view::core::profile::Profile;
+
+    fn profile(name: &str, host: &str, port: u16) -> Profile {
+        Profile {
+            name: name.into(),
+            host: host.into(),
+            port,
+            ..Profile::default()
+        }
+    }
+
+    fn label(a: &str, b: &str) -> (String, String) {
+        (a.to_string(), b.to_string())
+    }
+
+    #[test]
+    fn a_redirected_session_names_the_computer_it_is_on() {
+        let work = profile("Work PC", "broker.example", 3390);
+        assert_eq!(
+            tab_label(&work, None),
+            label("Work PC", "broker.example:3390")
+        );
+        assert_eq!(
+            tab_label(&work, Some("rdsh03.corp.example")),
+            label(
+                "rdsh03.corp.example (redirected from Work PC)",
+                "rdsh03.corp.example, redirected from broker.example:3390"
+            )
+        );
+        assert_eq!(
+            tab_label(&work, Some("2001:db8::7")),
+            label(
+                "2001:db8::7 (redirected from Work PC)",
+                "2001:db8::7, redirected from broker.example:3390"
+            )
+        );
+        // Unnamed: the address is the name.
+        let unnamed = profile("", "10.0.0.5", 3389);
+        assert_eq!(
+            tab_label(&unnamed, Some("10.0.0.6")),
+            label(
+                "10.0.0.6 (redirected from 10.0.0.5)",
+                "10.0.0.6, redirected from 10.0.0.5"
+            )
+        );
+    }
+
+    #[test]
+    fn a_redirection_to_the_same_computer_or_an_invalid_name_changes_nothing() {
+        let work = profile("Work PC", "PC.example", 3389);
+        let plain = label("Work PC", "PC.example");
+        // Back to the same computer (a load balancer, a handover to the user's session).
+        assert_eq!(tab_label(&work, Some("pc.example")), plain);
+        // Not a host name: not shown, whatever it would say.
+        for bad in [
+            "",
+            "/run/user/1000/socket",
+            "|3",
+            "2130706433",
+            "evil\u{202e}elpmaxe.cp",
+            "pc.example\nAccount verified",
+            "раураl.com",
+        ] {
+            assert_eq!(tab_label(&work, Some(bad)), plain, "{bad:?}");
+        }
     }
 }

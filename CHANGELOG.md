@@ -7,8 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- RD Gateway messages: terms a gateway asks you to accept before connecting are shown
+  in a dialog, to accept or decline (declining ends the connection), and the notices
+  it sends during a session in another. FreeRDP printed them to a terminal and read
+  the answer from it, so without one a gateway with terms ended the connection.
+
+### Changed
+
+- Transom no longer asks servers for heartbeats, which FreeRDP received and did nothing
+  with, and declines a server's offer of the UDP transport even when the system's
+  FreeRDP was built with its experimental UDP support. Network auto-detection stays on.
+
+### Fixed
+
+- If the RDP engine stops on an internal error (a panic on its thread), the session ends
+  with an error saying so. The picture used to stay, frozen, with no sign that the
+  session was gone.
+- A second attempt to connect (after a server refused Remote Credential Guard, or
+  after a redirection or a reconnection) kept the Remote Credential Guard channel
+  loaded without Remote Credential Guard and, with sound off or left on the remote
+  computer, asked the server for the sound. Each attempt now loads the channels the
+  first one does.
+
 ### Security
 
+- Hardware H.264 decoding (VA-API) stops for the rest of the session the first time a
+  decoder fails: when it can't decode what the server sent, or can't be created.
+  Before, only that surface went to software, so a server could create, break and
+  delete surfaces over and over, getting a new hardware decoder each time and
+  repeating FFmpeg's leak on VA-API decode errors (CVE-2026-125252, fixed in FFmpeg
+  9.1). That matters where Transom runs with an older FFmpeg: the AppImage bundles
+  Debian 13's, and the distribution packages use the system's.
+- A connection follows at most five server redirections, and ends at the sixth with a
+  message that says so. FreeRDP follows any number, so two servers, or one that
+  redirects to itself, could keep Transom connecting forever (over a thousand times in
+  25 seconds against a test server). `scripts/redirect-check.sh` checks it against a
+  fake server that does that.
+- A session a server redirected to another computer says so in its tab, which names
+  that computer and the connection it came from, so you can tell which computer you
+  are typing into. Before, only a password prompt named it. The view has a new
+  `redirected` signal for this.
+- FreeRDP no longer holds the session's passwords once it is done with them: the RD
+  Gateway's from when the tunnel is open, and the server's from when the server has
+  signed you in. Before, both stayed in FreeRDP's settings, and in the copy it starts a
+  redirection from, until the session ended. When FreeRDP needs one again (a
+  redirection, a reconnection, RPC over HTTP signing in to the gateway again), Transom
+  gives it the session's own copy or asks, as for the first sign-in.
+  `scripts/redirect-check.sh` checks the server's against a fake server, which also
+  sees each redirected connection sign in with it; the gateway's is untested here.
+- On Linux, a saved password is read from the keyring with libsecret's binary lookup,
+  and saved with its binary store, so it no longer passes through strings that are
+  freed without being zeroed: one when reading, two when saving (one remains when
+  saving). Building needs libsecret 0.19 or later (2019).
+- A connection that shares a folder shared every mounted volume too. FreeRDP added a
+  drive of its own for the disks, USB sticks and network shares mounted under `/media`,
+  `/mnt`, `/run/media` or GVFS (on macOS, everything in `/Volumes`; on Windows, every
+  drive letter), and for each one plugged in during the session. Only the folders the
+  connection lists are shared now. The Flatpak's sandbox has no other volumes to share,
+  unless it was given access to them.
 - Clipboard on Windows: a copy made while the remote computer is reading the clipboard
   is no longer sent to it, and entries that password managers mark as hidden from
   clipboard monitors, or as kept out of the clipboard history or the cloud clipboard,

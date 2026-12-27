@@ -1,0 +1,30 @@
+[package]
+name = "transom-view-sandbox"
+description = "The Linux sandbox transom-view's RDP engine helper applies to itself: landlock, seccomp, no inherited descriptors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# libc: the landlock system calls and the self-test's probes, which rustix doesn't wrap,
+# and each architecture's system call numbers for the seccomp filter.
+libc = "0.2"
+# rustix: no_new_privs, dumpable, capabilities, pidfds, and opening the policy's paths
+# (O_PATH) without unsafe code; already in the tree (transom-view, transom).
+rustix = { version = "1.1", default-features = false, features = ["fs", "process", "std", "thread"] }
+# seccompiler: compiles the seccomp filter to BPF and installs it (rust-vmm, as used by
+# Firecracker); pure Rust, its only dependency is libc, no build script.
+seccompiler = "0.5"
+thiserror.workspace = true
+
+[[test]]
+name = "containment"
+# The test re-runs its own executable as the sandboxed child: a test harness would run
+# the child's code on a second thread, and the sandbox requires a single-threaded process.
+harness = false
+
+[lints]
+workspace = true
