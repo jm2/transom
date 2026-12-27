@@ -1265,7 +1265,8 @@ unsafe extern "C" fn on_state_change(ctx: *mut c_void, e: *const StateChangedArg
         // a connection lost while connecting, and each server redirection. The server
         // password of an earlier attempt (a saved one `authenticate_ex` gave it for
         // NLA, or one the user typed) may still be there: when the attempt ended
-        // before ACTIVE, or from FreeRDP's copy, which a redirection starts from.
+        // before signing in (`done_with`), or from FreeRDP's copy, which a
+        // redirection starts from.
         // With one, FreeRDP skips asking `authenticate_ex` for TLS or legacy RDP
         // security: it would send it straight to whoever answers, which can decline
         // NLA, with no prompt. Cleared, FreeRDP asks again, and `authenticate_ex`
