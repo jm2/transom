@@ -325,7 +325,8 @@ impl Gate {
 }
 
 /// A local file offered to the remote: where it is, how it was described, and (on
-/// Unix) which file it was, so that a different file put in its place isn't read.
+/// Unix and Windows) which file it was, so that a different file put in its place
+/// isn't read.
 #[derive(Debug, Clone)]
 struct LocalFile {
     path: PathBuf,
@@ -333,6 +334,9 @@ struct LocalFile {
     /// Device and inode when it was offered.
     #[cfg(unix)]
     id: (u64, u64),
+    /// Volume and file ID when it was offered.
+    #[cfg(windows)]
+    id: transom_view_win32::fs::FileId,
 }
 
 #[derive(Default)]
@@ -1284,8 +1288,9 @@ fn readable_len(size: u64, offset: u64, len: u32) -> u32 {
         .min(u64::from(len.min(MAX_FILE_CHUNK))) as u32
 }
 
-/// Open a file we offered, if it is still a regular file and not a link put in its
-/// place (which isn't followed); on Unix, also the same device and inode.
+/// Open a file we offered, if it is still the regular file that was offered (by device
+/// and inode on Unix, volume and file ID on Windows) and not a link put in its place
+/// (which isn't followed).
 fn open_offered(f: &LocalFile) -> Option<std::fs::File> {
     #[cfg(unix)]
     {
@@ -1302,19 +1307,9 @@ fn open_offered(f: &LocalFile) -> Option<std::fs::File> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: a link or junction put in its place is opened
-        // itself, not followed, and isn't a regular file, so it's refused below.
-        // There's no identity check here (the volume serial number and file index
-        // aren't in stable std yet): a different regular file put at the same path
-        // is read, up to the size that was offered.
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&f.path)
-            .ok()?;
-        file.metadata().ok()?.file_type().is_file().then_some(file)
+        // A link or junction put in its place is opened itself, not followed, and
+        // refused, as is a different file.
+        transom_view_win32::fs::open_file(&f.path, f.id).ok()
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -1339,10 +1334,12 @@ fn read_range(f: &LocalFile, offset: u64, len: u32) -> Option<Vec<u8>> {
 /// walked; symbolic links and special files (FIFOs, devices, sockets) are skipped,
 /// so only what is really in the copied folders is offered.
 ///
-/// On Unix the walk goes through directory handles: each folder is opened without
-/// following a link, checked to be the one just looked at, and listed and descended
-/// from that handle, so a folder swapped for a link meanwhile isn't followed.
-#[cfg(unix)]
+/// The walk goes through folder handles: each folder is opened without following a
+/// link, checked to be the one just looked at, and listed and descended from that
+/// handle, so a folder swapped for a link meanwhile isn't followed. (On Windows the
+/// folders are also held so that they can't be renamed or replaced during the walk:
+/// see `transom_view_win32::fs`.)
+#[cfg(any(unix, windows))]
 fn walk_roots(roots: &[PathBuf]) -> Vec<LocalFile> {
     let mut walk = Walk::default();
     for r in roots {
@@ -1357,7 +1354,7 @@ fn walk_roots(roots: &[PathBuf]) -> Vec<LocalFile> {
     walk.out
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Default)]
 struct Walk {
     out: Vec<LocalFile>,
@@ -1507,60 +1504,82 @@ fn stat_id(st: &rustix::fs::Stat) -> (u64, u64) {
     (st.st_dev as u64, st.st_ino as u64)
 }
 
-/// [`walk_roots`] elsewhere (Windows), by path: links and junctions are skipped, but
-/// a folder swapped for one between its check and its listing is followed.
-#[cfg(not(unix))]
-fn walk_roots(roots: &[PathBuf]) -> Vec<LocalFile> {
-    fn walk(path: &Path, rel: String, out: &mut Vec<LocalFile>, skipped: &mut usize) {
-        if out.len() >= clipboard::MAX_FILES {
+#[cfg(windows)]
+impl Walk {
+    /// A path the user copied: opened without following a link at its end (a folder is
+    /// held open, and walked from that handle).
+    fn root(&mut self, path: &Path) {
+        if self.out.len() >= clipboard::MAX_FILES {
             return;
         }
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
+        let Some(name) = path.file_name() else {
             return;
         };
-        let kind = meta.file_type();
-        if !kind.is_file() && !kind.is_dir() {
-            *skipped += 1;
+        let Ok(entry) = transom_view_win32::fs::open(path) else {
             return;
-        }
-        let is_dir = kind.is_dir();
-        out.push(LocalFile {
-            path: path.to_path_buf(),
-            desc: FileDescriptor {
-                path: rel.clone(),
-                size: if is_dir { 0 } else { meta.len() },
-                is_dir,
-            },
-        });
-        if is_dir && let Ok(entries) = std::fs::read_dir(path) {
-            let mut names: Vec<_> = entries.flatten().map(|e| e.file_name()).collect();
-            names.sort();
-            for n in names {
-                walk(
-                    &path.join(&n),
-                    format!("{rel}/{}", n.to_string_lossy()),
-                    out,
-                    skipped,
-                );
+        };
+        self.entry(
+            entry,
+            path.to_path_buf(),
+            name.to_string_lossy().into_owned(),
+        );
+    }
+
+    /// An entry at `path`, offered as `rel`: a regular file is listed, a folder listed
+    /// and walked, anything else (links, junctions, devices) skipped.
+    fn entry(&mut self, entry: transom_view_win32::fs::Entry, path: PathBuf, rel: String) {
+        use transom_view_win32::fs::Entry;
+        match entry {
+            Entry::File { id, size } => self.out.push(LocalFile {
+                path,
+                desc: FileDescriptor {
+                    path: rel,
+                    size,
+                    is_dir: false,
+                },
+                id,
+            }),
+            Entry::Dir(dir) => {
+                self.out.push(LocalFile {
+                    path: path.clone(),
+                    desc: FileDescriptor {
+                        path: rel.clone(),
+                        size: 0,
+                        is_dir: true,
+                    },
+                    id: dir.id(),
+                });
+                self.dir(&dir, &path, &rel);
             }
+            Entry::Link | Entry::Other => self.skipped += 1,
         }
     }
-    let mut out = Vec::new();
-    let mut skipped = 0;
-    for r in roots {
-        if let Some(name) = r.file_name() {
-            walk(
-                r,
-                name.to_string_lossy().into_owned(),
-                &mut out,
-                &mut skipped,
-            );
+
+    /// Walk the entries of the folder held at `dir` (at `path`, offered as `rel`),
+    /// each opened through that handle.
+    fn dir(&mut self, dir: &transom_view_win32::fs::Dir, path: &Path, rel: &str) {
+        let Ok(mut names) = dir.names() else {
+            return;
+        };
+        names.sort();
+        for n in names {
+            if self.out.len() >= clipboard::MAX_FILES {
+                return;
+            }
+            let Ok(entry) = dir.open(&n) else {
+                continue;
+            };
+            let rel = format!("{rel}/{}", n.to_string_lossy());
+            self.entry(entry, path.join(&n), rel);
         }
     }
-    if skipped > 0 {
-        tracing::debug!(skipped, "not offering symbolic links or special files");
-    }
-    out
+}
+
+/// [`walk_roots`] elsewhere: there's no walk that a folder swapped for a link can't
+/// lead astray, so no files are offered.
+#[cfg(not(any(unix, windows)))]
+fn walk_roots(_roots: &[PathBuf]) -> Vec<LocalFile> {
+    Vec::new()
 }
 
 /// The files on the local clipboard, expanded by [`walk_roots`].
@@ -2717,5 +2736,145 @@ mod tests {
         if fifo {
             assert_eq!(read_range(f, 0, 100), None);
         }
+    }
+
+    /// A scratch folder under the system temp folder, removed on drop.
+    #[cfg(windows)]
+    struct Scratch(PathBuf);
+
+    #[cfg(windows)]
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "transom-clip-test-{name}-{}-{:x}",
+                std::process::id(),
+                glib::monotonic_time()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A junction at `link` to the folder `target` (unlike a symbolic link, it needs no
+    /// privilege).
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        let ok = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(ok, "mklink /J {} {}", link.display(), target.display());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_walk_skips_junctions() {
+        let t = Scratch::new("walk");
+        let outside = t.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "not offered").unwrap();
+        let dir = t.0.join("copied");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello").unwrap();
+        std::fs::write(dir.join("sub").join("b.txt"), "world!").unwrap();
+        junction(&dir.join("out"), &outside);
+        junction(&dir.join("loop"), &t.0);
+        let root_link = t.0.join("root-link");
+        junction(&root_link, &outside);
+
+        let files = walk_roots(&[dir.clone(), root_link]);
+        let names: Vec<(&str, u64, bool)> = files
+            .iter()
+            .map(|f| (f.desc.path.as_str(), f.desc.size, f.desc.is_dir))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("copied", 0, true),
+                ("copied/a.txt", 5, false),
+                ("copied/sub", 0, true),
+                ("copied/sub/b.txt", 6, false),
+            ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_walk_doesnt_follow_a_folder_swapped_for_a_junction() {
+        use transom_view_win32::fs::{self, Entry};
+        let t = Scratch::new("dirswap");
+        let outside = t.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "not offered").unwrap();
+        let copied = t.0.join("copied");
+        std::fs::create_dir_all(copied.join("sub")).unwrap();
+        std::fs::write(copied.join("sub").join("a.txt"), "offered").unwrap();
+        let Ok(Entry::Dir(held)) = fs::open(&copied) else {
+            panic!("a folder expected");
+        };
+        // The folder being walked can't be renamed or replaced meanwhile...
+        assert!(std::fs::rename(&copied, t.0.join("copied-moved")).is_err());
+        // ...and a folder in it swapped for a junction after the listing isn't
+        // followed: the junction is skipped, the folder found under its new name.
+        std::fs::rename(copied.join("sub"), copied.join("sub-moved")).unwrap();
+        junction(&copied.join("sub"), &outside);
+        let mut walk = Walk::default();
+        walk.dir(&held, &copied, "copied");
+        let found: Vec<&str> = walk.out.iter().map(|f| f.desc.path.as_str()).collect();
+        assert_eq!(found, ["copied/sub-moved", "copied/sub-moved/a.txt"]);
+        assert_eq!(walk.skipped, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_refuse_a_file_swapped_after_the_copy() {
+        let t = Scratch::new("swap");
+        let path = t.0.join("doc.txt");
+        std::fs::write(&path, "0123456789").unwrap();
+        let secret = t.0.join("secret.txt");
+        std::fs::write(&secret, "SECRET-SECRET-SECRET").unwrap();
+        let files = walk_roots(std::slice::from_ref(&path));
+        let [f] = files.as_slice() else {
+            panic!("one file expected")
+        };
+
+        assert_eq!(read_range(f, 0, 4).as_deref(), Some(&b"0123"[..]));
+        assert_eq!(read_range(f, 8, 100).as_deref(), Some(&b"89"[..]));
+        assert_eq!(read_range(f, 10, 100).as_deref(), Some(&b""[..]));
+
+        // Grown after the copy (same file): still only the size that was offered.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut w| std::io::Write::write_all(&mut w, b"ABCDEF"))
+            .unwrap();
+        assert_eq!(read_range(f, 8, 100).as_deref(), Some(&b"89"[..]));
+
+        // Moved aside and replaced by another regular file: a different file ID.
+        let aside = t.0.join("doc-moved.txt");
+        std::fs::rename(&path, &aside).unwrap();
+        std::fs::copy(&secret, &path).unwrap();
+        assert_eq!(read_range(f, 0, 100), None);
+
+        // Replaced by a junction: not followed.
+        std::fs::remove_file(&path).unwrap();
+        junction(&path, &t.0);
+        assert_eq!(read_range(f, 0, 100), None);
+
+        // The file itself, back where it was: read again.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
+        assert_eq!(read_range(f, 0, 4).as_deref(), Some(&b"0123"[..]));
     }
 }

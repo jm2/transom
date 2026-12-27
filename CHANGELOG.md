@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clipboard monitors, or as kept out of the clipboard history or the cloud clipboard,
   are recognised: they're neither offered nor sent to the remote computer
   ([#21](https://github.com/jm2/transom/issues/21)).
+- Clipboard files on Windows: copied folders are walked through folder handles, so a
+  folder swapped for a junction or link during the walk isn't followed, and a file
+  replaced after the copy isn't read, whether by a link or by another file.
 
 ## [0.2.1] — 2026-12-24
 

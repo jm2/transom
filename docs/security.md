@@ -138,6 +138,12 @@ What Transom protects, from whom, and where it falls short. Report problems as
   safe on Windows too: no device names (`CON`, `COM1`, `COM¹`, `CONIN$`, …) and no names
   ending in a dot or a space, which Windows ignores. When it reads your files, it gets
   at most four reads at a time, however many it asks for.
+- Folders you copy are walked through folder handles, without following symbolic links
+  (on Windows, junctions and mount points too): a folder swapped for a link during the
+  walk isn't followed, and a file is read only while it is the one offered (device and
+  inode on Linux and macOS; volume and file ID on Windows, where a folder is also held
+  during the walk so that it can't be renamed). On FAT and exFAT drives that ID is a
+  number a new file can be given once the old one is deleted.
 
 ## FreeRDP's machine-wide settings
 
