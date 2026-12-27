@@ -1,6 +1,6 @@
 # Reviewing the FreeRDP engine's `unsafe` code
 
-**Status: not yet reviewed by a person.** `crates/transom-view-freerdp` has about 250
+**Status: not yet reviewed by a person.** `crates/transom-view-freerdp` has about 280
 `unsafe` sites: blocks, functions, C callbacks and `Send`/`Sync` impls. Every block
 carries a `// SAFETY:` note, every `unsafe fn` a `# Safety` contract, and every site
 was written with AI assistance. Treat the notes as claims to check, not as evidence.
