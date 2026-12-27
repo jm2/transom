@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Write build-aux/packaging/RUST-CRATE-LICENSES.txt: the licence texts of the Rust
-# crates compiled into the transom app (MIT, BSD, Apache-2.0, ... require them in
+# crates compiled into Transom's programs (MIT, BSD, Apache-2.0, ... require them in
 # binary distributions). Every package ships the file (docs/packaging.md). It is
 # committed, so offline builds (Flatpak, RPM, Arch) need no cargo-about; rerun this
 # after Cargo.lock changes, and scripts/verify.sh fails while it is stale.
@@ -38,10 +38,11 @@ trap 'rm -f "$tmp"' EXIT
 # Download every target's crates, then generate offline: the result depends only on
 # Cargo.lock and the crates' own licence files, never on what a git host serves.
 cargo fetch --locked --quiet
-# The transom package's graph (not the whole workspace): what the shipped binary
-# contains. Crate licence files come with CRLF line ends and trailing blanks; strip
+# The whole workspace's graph: the transom app, the transom-engine helper the Linux
+# packages ship next to it (with its sandbox), and the C API library, whose crates are
+# the app's. Crate licence files come with CRLF line ends and trailing blanks; strip
 # them, and the blank lines at the end, so the committed file is clean text.
-cargo about generate --frozen --fail -c about.toml -m crates/transom/Cargo.toml \
+cargo about generate --frozen --fail -c about.toml --workspace \
         build-aux/packaging/about.hbs |
     awk '{ sub(/[ \t\r]+$/, "") }
          $0 == "" { blank++; next }
