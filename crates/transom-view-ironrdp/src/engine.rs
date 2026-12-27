@@ -345,6 +345,22 @@ impl Session {
         }
     }
 
+    /// Run `fut` unless the UI aborts first, or, once a disconnect is under way
+    /// (`closing`), until the disconnect's deadline: the abort is what asked for the
+    /// disconnect, and its last messages must still go out (the Disconnect Provider
+    /// Ultimatum that answers the server's Shutdown Request Denied, MS-RDPBCGR
+    /// 1.3.1.4.1). `None` if cut short.
+    async fn bounded<T>(
+        &self,
+        closing: Option<tokio::time::Instant>,
+        fut: impl Future<Output = T>,
+    ) -> Option<T> {
+        match closing {
+            Some(deadline) => tokio::time::timeout_at(deadline, fut).await.ok(),
+            None => self.abortable(fut).await,
+        }
+    }
+
     /// Wait for a reply on a std channel the UI answers, unless aborted.
     async fn reply<T: Send + 'static>(&self, rx: mpsc::Receiver<T>) -> Option<T> {
         let wait = tokio::task::spawn_blocking(move || rx.recv().ok());
@@ -1060,21 +1076,19 @@ impl Session {
         Ok(None)
     }
 
-    /// Ask the server to end the session (it then closes the connection). `false` if
-    /// the request couldn't be sent within the grace period: a server that stopped
-    /// reading doesn't hold the engine thread.
+    /// Ask the server to end the session: it answers Shutdown Request Denied, which
+    /// IronRDP answers with the Disconnect Provider Ultimatum, and the server closes the
+    /// connection. `false` if the request couldn't be sent within the grace period: a
+    /// server that stopped reading doesn't hold the engine thread.
     async fn request_shutdown(&self, a: &mut Active) -> bool {
         let Ok(outputs) = a.stage.graceful_shutdown() else {
             return false;
         };
-        let deadline = a.closing.unwrap_or_else(tokio::time::Instant::now);
         for out in outputs {
-            if let ActiveStageOutput::ResponseFrame(bytes) = out {
-                // Not `write`: the UI has already aborted, which is what asked for this.
-                let sent = tokio::time::timeout_at(deadline, a.framed.write_all(&bytes)).await;
-                if !matches!(sent, Ok(Ok(()))) {
-                    return false;
-                }
+            if let ActiveStageOutput::ResponseFrame(bytes) = out
+                && self.write(a, &bytes).await.is_err()
+            {
+                return false;
             }
         }
         true
@@ -1174,10 +1188,10 @@ impl Session {
         }
     }
 
-    /// Send `bytes`, unless the UI aborts first: a server that stops reading would
-    /// otherwise hold the engine thread (and the socket) for good.
+    /// Send `bytes`, within [`Self::bounded`]'s limit: a server that stops reading
+    /// would otherwise hold the engine thread (and the socket) for good.
     async fn write(&self, a: &mut Active, bytes: &[u8]) -> Result<(), DisconnectReason> {
-        self.abortable(a.framed.write_all(bytes))
+        self.bounded(a.closing, a.framed.write_all(bytes))
             .await
             .ok_or(DisconnectReason::Local)?
             .map_err(|e| DisconnectReason::Network(e.to_string()))
@@ -1459,6 +1473,40 @@ mod tests {
             DisconnectReason::Protocol(m)
                 if m == "the server chose a 65535×65535 desktop, more than Transom supports"
         ));
+    }
+
+    /// After the UI asks for a disconnect (which aborts), the engine's writes still go
+    /// out until the disconnect's deadline, so the server's Shutdown Request Denied gets
+    /// its Disconnect Provider Ultimatum; before, the abort cuts them short. Against
+    /// xrdp, the engine used to close the connection without it.
+    #[test]
+    fn writes_go_out_after_a_disconnect_request_until_its_deadline() {
+        let (_tx, rx) = mpsc::channel();
+        let session = Session {
+            cfg: transom_view_core::profile::Profile::default().session_config(None),
+            sink: Box::new(|_| {}),
+            rx,
+            signal: Arc::default(),
+            clip_local: RefCell::default(),
+            clip_reads: Arc::default(),
+        };
+        session.signal.abort(); // what dropping the EngineHandle does
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let now = tokio::time::Instant::now();
+            assert_eq!(session.bounded(None, async { 1 }).await, None);
+            let closing = Some(now + SHUTDOWN_GRACE);
+            assert_eq!(session.bounded(closing, async { 1 }).await, Some(1));
+            // A server that stops reading still can't hold the thread past the deadline.
+            let soon = Some(now + Duration::from_millis(10));
+            assert_eq!(
+                session.bounded(soon, std::future::pending::<u8>()).await,
+                None
+            );
+        });
     }
 
     #[test]
