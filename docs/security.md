@@ -95,7 +95,12 @@ What Transom protects, from whom, and where it falls short. Report problems as
   Android, Transom's own storage, encrypted with a key that Android's Keystore holds)
   only when you ask: Remember Password is off by default, and logging in with it off
   forgets a saved one, as does Forget Saved Password in the connection editor. They are
-  never passed on a command line or in the environment.
+  never passed on a command line or in the environment. On Linux, Transom reads a saved
+  password from libsecret as bytes, which libsecret keeps in memory it locks into RAM
+  and zeroes when freed (where it can lock memory at all), and copies it once, into a
+  `secrecy` secret, zeroed when dropped. Saving one still leaves one copy that isn't
+  zeroed, made on the way into libsecret; GLib's conversion of the string can't be
+  avoided without unsafe code in the app.
 - On Linux and macOS, Transom turns off core dumps, which would hold the session's
   password (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). It does so with the
   core size limit, which systemd-coredump honours; a crash collector that ignores the

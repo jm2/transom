@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gives it the session's own copy or asks, as for the first sign-in.
   `scripts/redirect-check.sh` checks the server's against a fake server, which also
   sees each redirected connection sign in with it; the gateway's is untested here.
+- On Linux, a saved password is read from the keyring with libsecret's binary lookup,
+  and saved with its binary store, so it no longer passes through strings that are
+  freed without being zeroed: one when reading, two when saving (one remains when
+  saving). Building needs libsecret 0.19 or later (2019).
 
 ## [0.2.1] — 2026-12-24
 
