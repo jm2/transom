@@ -41,13 +41,13 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_FULL_DIR_INFO, FILE_GENERIC_READ, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TYPE_DISK, FileAttributeTagInfo,
-    FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo, FileStandardInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType, SECURITY_IDENTIFICATION,
-    SYNCHRONIZE,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_READ, FILE_ID_INFO,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TYPE_DISK, FileAttributeTagInfo,
+    FileBasicInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo,
+    FileStandardInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
+    SECURITY_IDENTIFICATION, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -336,13 +336,19 @@ fn classify(file: &File) -> io::Result<Class> {
     if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
         return Ok(other(Kind::Other));
     }
-    // SAFETY: FileAttributeTagInfo writes a FILE_ATTRIBUTE_TAG_INFO.
-    let tag: FILE_ATTRIBUTE_TAG_INFO = unsafe { query(file, FileAttributeTagInfo) }?;
-    let reparse = tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-    if reparse && tag.ReparseTag & NAME_SURROGATE != 0 {
-        return Ok(other(Kind::Link));
+    // The attributes first, and the reparse tag only for a reparse point: FAT and exFAT,
+    // which have none, answer FileAttributeTagInfo with ERROR_INVALID_PARAMETER.
+    // SAFETY: FileBasicInfo writes a FILE_BASIC_INFO.
+    let basic: FILE_BASIC_INFO = unsafe { query(file, FileBasicInfo) }?;
+    let reparse = basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    if reparse {
+        // SAFETY: FileAttributeTagInfo writes a FILE_ATTRIBUTE_TAG_INFO.
+        let tag: FILE_ATTRIBUTE_TAG_INFO = unsafe { query(file, FileAttributeTagInfo) }?;
+        if tag.ReparseTag & NAME_SURROGATE != 0 {
+            return Ok(other(Kind::Link));
+        }
     }
-    if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+    if basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         return Ok(Class {
             kind: Kind::Dir,
             filtered: reparse,
