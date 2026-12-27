@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::net::Shutdown;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
@@ -67,6 +68,12 @@ impl Connection {
             out: sock.try_clone()?,
             reader: FrameReader::new(sock, Direction::ToHelper),
         })
+    }
+
+    /// The descriptors of the connection (it holds the socket twice, to read and to
+    /// write), for a sandbox that closes all others.
+    pub fn socket_fds(&self) -> [RawFd; 2] {
+        [self.reader.get_ref().as_raw_fd(), self.out.as_raw_fd()]
     }
 
     /// Read the first message, which must start a session, from a UI of the same
@@ -514,6 +521,16 @@ fn clamp(mut s: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_connection_names_its_descriptors() {
+        let (a, _b) = UnixStream::pair().unwrap();
+        let raw = a.as_raw_fd();
+        let conn = Connection::new(a).unwrap();
+        let [read, write] = conn.socket_fds();
+        assert_eq!(read, raw);
+        assert_ne!(write, read);
+    }
 
     #[test]
     fn clamp_cuts_at_a_character_boundary() {
