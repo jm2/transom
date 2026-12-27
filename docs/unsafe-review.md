@@ -60,7 +60,7 @@ There's no server data here, but a mistake is still memory corruption.
 
 | File | Functions |
 |---|---|
-| `engine.rs` | `client_new` (entry points, `ContextSize`), `run`, `session`, `connect_and_loop`, `event_loop` (64 handles: the waker, then up to 63 from FreeRDP), `state`, `pre_connect` / `post_disconnect` (subscribe and unsubscribe in pairs), `load_channels`, `post_connect`, `connect`, `wake`, `abort`, `replace_cstring`, `wipe`; `impl Send`/`impl Sync for FreeRdpWaker` and its `Drop` (`drop`) |
+| `engine.rs` | `client_new` (entry points, `ContextSize`), `run`, `session`, `connect_and_loop`, `event_loop` (64 handles: the waker, then up to 63 from FreeRDP), `state`, `pre_connect` / `post_disconnect` (subscribe and unsubscribe in pairs), `load_channels` (it deletes channel entries from FreeRDP's settings, which FreeRDP frees: only before an attempt's channels load, when the last attempt's are already freed), `post_connect`, `connect`, `wake`, `abort`, `replace_cstring`, `wipe`; `impl Send`/`impl Sync for FreeRdpWaker` and its `Drop` (`drop`) |
 | `cliprdr.rs` | `attach`, `state_of` |
 | `gfxvideo.rs` | `attach`, `detach`, `state_of`, `with_hooks`, `fall_back_to_software`, `unmappable`. The hooks run on the graphics channel's thread. `attach` replaces FreeRDP's function pointers and nothing restores them: that is harmless only because FreeRDP's GDI sets every one again whenever a graphics channel opens (before `attach`, which won't wrap its own hooks), and a hook that finds no state (after `detach`, or once GDI has cleared `custom`) returns without doing anything. |
 | `hwdec.rs` | `new`, the `Drop` impls (`drop`), `impl Send for H264Decoder` and `HwFrame` |

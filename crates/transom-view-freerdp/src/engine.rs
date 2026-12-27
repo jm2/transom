@@ -1102,10 +1102,29 @@ unsafe extern "C" fn pre_connect(instance: *mut ffi::freerdp) -> ffi::BOOL {
 /// after `pre_connect`.
 unsafe extern "C" fn load_channels(instance: *mut ffi::freerdp) -> ffi::BOOL {
     // SAFETY: FreeRDP passes a valid instance with our context and its settings, used
-    // on this thread only while the channels load.
+    // on this thread only while the channels load. The channels of the attempt before
+    // are already freed (utils_reload_channels), so nothing uses the add-in entries
+    // removed here; the names are static C strings.
     unsafe {
         let ctx = (*instance).context;
         let s = (*ctx).settings;
+        // FreeRDP adds channels to the settings and never takes them out, and its rules
+        // read what an attempt before left there. So a second attempt (without Remote
+        // Credential Guard after a refusal, a redirection, a reconnection) kept rdpear
+        // after RCG was turned off, and found the "fake" rdpsnd and so asked the server
+        // for the sound that the fake backend then drops (scripts/channels-check.sh,
+        // kerberos). Take out what FreeRDP adds by itself, so that every attempt loads
+        // what the first one does.
+        if let Some(state) = state(ctx) {
+            use transom_view_core::config::AudioMode;
+            if state.config.audio != AudioMode::Local {
+                ffi::freerdp_static_channel_collection_del(s, c"rdpsnd".as_ptr());
+                ffi::freerdp_dynamic_channel_collection_del(s, c"rdpsnd".as_ptr());
+            }
+        }
+        if ffi::freerdp_settings_get_bool(s, ffi::FreeRDP_RemoteCredentialGuard) == 0 {
+            ffi::freerdp_dynamic_channel_collection_del(s, c"rdpear".as_ptr());
+        }
         if ffi::freerdp_client_load_channels(instance) == 0 {
             return FALSE;
         }

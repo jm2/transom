@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it sends during a session in another. FreeRDP printed them to a terminal and read
   the answer from it, so without one a gateway with terms ended the connection.
 
+### Fixed
+
+- A second attempt to connect (after a server refused Remote Credential Guard, or
+  after a redirection or a reconnection) kept the Remote Credential Guard channel
+  loaded without Remote Credential Guard and, with sound off or left on the remote
+  computer, asked the server for the sound. Each attempt now loads the channels the
+  first one does.
+
 ### Security
 
 - A connection that shares a folder shared every mounted volume too. FreeRDP added a
