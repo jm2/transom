@@ -58,7 +58,9 @@ What Transom protects, from whom, and where it falls short. Report problems as
   choice. A server that redirects the connection to another computer can't vouch for
   that computer's certificate; it's checked like any other. A connection follows at
   most five redirections and ends at the sixth, so two servers (or one redirecting to
-  itself) can't keep Transom connecting forever.
+  itself) can't keep Transom connecting forever. The session's tab names the computer
+  it was redirected to, and the connection it came from (the name only if it is a host
+  name or address, like any name from a file or link).
 - Remembered certificates are kept in `known-hosts.toml` in Transom's configuration
   folder, which Transom windows and processes share without dropping each other's
   entries (each change re-reads the file). If it can't be used at startup, Transom says

@@ -35,7 +35,9 @@ G_DECLARE_FINAL_TYPE (TransomView, transom_view, TRANSOM, VIEW, GtkWidget)
  * "configuring"), `connected`, `first-frame` (the first picture arrived),
  * `disconnected` (reason), `desktop-resized` (width, height), `certificate-prompt`
  * (host, port, subject, issuer, sha256, previous sha256 or ""),
- * `credentials-required` (username, domain), `notice` (text).
+ * `credentials-required` (username, domain), `notice` (text), `redirected` (host:
+ * the server redirected the session there; it is the server's choice, so check it
+ * before showing it).
  *
  * Returns: (transfer floating): a new #TransomView
  */

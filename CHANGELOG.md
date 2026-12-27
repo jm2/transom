@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   redirects to itself, could keep Transom connecting forever (over a thousand times in
   25 seconds against a test server). `scripts/redirect-check.sh` checks it against a
   fake server that does that.
+- A session a server redirected to another computer says so in its tab, which names
+  that computer and the connection it came from, so you can tell which computer you
+  are typing into. Before, only a password prompt named it. The view has a new
+  `redirected` signal for this.
 
 ## [0.2.1] — 2026-12-24
 
