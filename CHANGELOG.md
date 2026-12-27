@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it sends during a session in another. FreeRDP printed them to a terminal and read
   the answer from it, so without one a gateway with terms ended the connection.
 
+### Changed
+
+- Transom no longer asks servers for heartbeats, which FreeRDP received and did nothing
+  with, and declines a server's offer of the UDP transport even when the system's
+  FreeRDP was built with its experimental UDP support. Network auto-detection stays on.
+
 ### Fixed
 
 - A second attempt to connect (after a server refused Remote Credential Guard, or

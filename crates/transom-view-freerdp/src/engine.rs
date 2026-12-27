@@ -871,6 +871,28 @@ unsafe fn apply_settings(
     )?;
     // SAFETY: `s` is valid and not yet connected.
     unsafe { add_devices(s, &cfg.redirections)? };
+    // Features FreeRDP turns on by default that Transom doesn't use (#27; what each kind
+    // of profile loads and opens is in scripts/channels-check.sh):
+    // - Heartbeat PDUs. FreeRDP's client reads them and does nothing with them (only its
+    //   proxy sets a `ServerHeartbeat` handler), and its TCP keep-alives, on by default,
+    //   already keep an idle connection open. So the client doesn't ask for them.
+    set_bool(ffi::FreeRDP_SupportHeartbeatPdu, false)?;
+    // - The UDP transport (MS-RDPEMT). A FreeRDP built with its experimental
+    //   WITH_RDPEUDP takes every server's offer of a UDP tunnel; with this off it
+    //   declines the offers, as a FreeRDP built without UDP does (/multitransport:tcp-only).
+    //   Transom's packages build without it; a distribution's FreeRDP might not.
+    //   Multitransport itself stays advertised: FreeRDP asks for server redirection
+    //   version 6 only with it (gcc.c), and Transom follows redirections.
+    set_bool(ffi::FreeRDP_SupportMultitransportUdp, false)?;
+    // - Network auto-detection stays on, as FreeRDP's default: Windows uses it to
+    //   measure bandwidth and round-trip time and to pick the connection type, and so
+    //   how much it sends. Turning it off needs measurements against Windows first.
+    //   While it's on, FreeRDP loads rdpdr even with no devices (freerdp_client_load_addins:
+    //   "these RDP8 features require rdpdr to be registered"), and with rdpdr, rdpsnd:
+    //   when sound isn't played here, with its "fake" backend, which drops any sound
+    //   (the client also tells the server not to send any). Whether Windows still
+    //   auto-detects, and the microphone still works, without them is for the same
+    //   measurements.
 
     let (nla, tls, rdp) = match cfg.security {
         SecurityMode::Negotiate => (true, true, false),
@@ -1094,7 +1116,7 @@ unsafe extern "C" fn pre_connect(instance: *mut ffi::freerdp) -> ffi::BOOL {
 }
 
 /// FreeRDP's own `LoadChannels`, which picks the channels from the settings
-/// (`apply_settings`, and FreeRDP's own rules), then a record
+/// (`apply_settings`, and FreeRDP's rules: see the channel notes there), then a record
 /// of what it picked: the static channels the client asks the server for, and the
 /// channel add-ins with their arguments (the dynamic ones are the channels a server may
 /// open). With the channel events (`on_channel_connected`) this is what
