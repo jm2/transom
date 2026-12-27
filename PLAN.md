@@ -294,8 +294,9 @@ Integration tests against a headless grd in a VM are optional, behind `--feature
 - Run `scripts/verify.sh` (fmt, clippy -D warnings, tests, cargo-deny) before every commit;
   create it in Phase 0.
 - `unsafe` lives **only** in `transom-view-freerdp` (FFI), `transom-view-capi`,
-  `transom-macos` (Objective-C: Apple Events for links) and `transom-android` (JNI). Every `unsafe` block
-  gets a `// SAFETY:` comment.
+  `transom-macos` (Objective-C: Apple Events for links), `transom-android` (JNI) and
+  `transom-view-win32` (Win32: the clipboard, files by handle, error reporting). Every
+  `unsafe` block gets a `// SAFETY:` comment.
 - No new dependencies without a one-line justification in the commit message. Prefer
   well-maintained crates; no network access at runtime except the RDP connection itself.
 - Secrets: never log credentials. Use `secrecy::SecretString`; never pass passwords on argv

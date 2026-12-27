@@ -323,7 +323,8 @@ these paths, is still to do.
 ## The engine's `unsafe` code
 
 Transom's Rust code denies `unsafe` everywhere except where it calls C: the FreeRDP
-engine (`crates/transom-view-freerdp`), the C API, and the macOS and Android glue. The FreeRDP crate
+engine (`crates/transom-view-freerdp`), the C API, the macOS and Android glue, and the
+Win32 calls (`crates/transom-view-win32`). The FreeRDP crate
 has about 200 `unsafe` blocks and functions, written with AI assistance; a line-by-line
 human review is still to come. [unsafe-review.md](unsafe-review.md) is its guide: every
 site, ordered by how directly a server's data reaches it.

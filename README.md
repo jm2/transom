@@ -113,7 +113,7 @@ device pixel per remote pixel, so text stays sharp at every scale. The design an
 decisions behind it are in [PLAN.md](PLAN.md) and [docs/decisions](docs/decisions).
 
 `unsafe` code lives only in the FFI crates (`transom-view-freerdp`, `transom-view-capi`,
-`transom-macos`, `transom-android`) and the dmabuf import in `transom-view`; every block carries a `SAFETY:`
+`transom-macos`, `transom-android`, `transom-view-win32`) and the dmabuf import in `transom-view`; every block carries a `SAFETY:`
 comment.
 
 ---
@@ -397,6 +397,7 @@ with `TARGET=grd|win11|server`.
 | `crates/transom-view-core` | Pure Rust, no GTK: HiDPI geometry, engine trait, `.rdp` and `rdp://` parsing, profiles, certificate trust, devices |
 | `crates/transom-view-freerdp` | FreeRDP 3 engine (FFI), H.264 and VA-API decoding |
 | `crates/transom-view` | The `TransomView` GTK 4 widget |
+| `crates/transom-view-win32` | Win32 calls (FFI) for the widget and the app: the clipboard, files by handle, error reporting |
 | `crates/transom-view-capi` | C ABI, GObject type, GIR and VAPI for other languages |
 | `crates/transom-macos` | macOS glue (`rdp://` Apple Events) |
 | `crates/transom-android` | Android glue (JNI); its Java side is in `build-aux/android/java` |
@@ -412,7 +413,7 @@ with `TARGET=grd|win11|server`.
 ## License
 
 - The **transom-view** libraries (`transom-view-core`, `transom-view-freerdp`,
-  `transom-view`, `transom-view-capi`) are licensed under the Apache License, Version 2.0
+  `transom-view`, `transom-view-capi`, `transom-view-win32`) are licensed under the Apache License, Version 2.0
   ([LICENSE-APACHE](LICENSE-APACHE)).
 - The **Transom** application (`crates/transom`, `crates/transom-macos`,
   `crates/transom-android`, `build-aux/android/`, `data/`) is

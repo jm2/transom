@@ -43,6 +43,7 @@ PACKAGE_NAMES = (
     "transom-view-capi",
     "transom-view-core",
     "transom-view-freerdp",
+    "transom-view-win32",
 )
 
 
