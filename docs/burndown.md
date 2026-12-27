@@ -6,6 +6,40 @@ so this plan says what is actually left, not only what the boxes say.
 
 Sizes: **S** under a day, **M** 1–3 days, **L** 1–2 weeks, **XL** several weeks.
 
+## 0. Progress (2026-12-27, branch `claude/great-brahmagupta-h7xf2i`)
+
+M0 to M4 are done on the branch. The rest of this plan is kept as it was written; the
+code references in it are to `7e32f01`.
+
+| Milestone | Done | Not checked here (no Windows, macOS, GPU, RD Gateway or Windows servers) |
+|---|---|---|
+| M0 | #27's done boxes ticked; #71 opened (Windows FreeRDP from source); `main` merged into `spike/ironrdp-engine` (#48) with a disconnect fix | #69's triage: MSYS2's and Homebrew's sites and repositories were out of reach |
+| M1 | Hardware H.264 off for the session at its first failure; at most 5 redirections; the redirected computer named in the tab; FreeRDP's server and gateway passwords cleared once signed in; libsecret's binary calls. Windows: `transom-view-win32`, the clipboard race and concealed formats (#21), the folder walk by handle and file identity, no WER dumps, the installer folder's ACL | All of the Windows part (built and linted for Windows only); VA-API; the gateway's passwords; the tab title in the app |
+| M2 | RD Gateway messages (a dialog); **sharing a folder no longer shares every mounted volume** (a bug since 2026-11-23); the same channels on every attempt; no heartbeats or UDP transport; why the Flatpak and AppImage have no software H.264 | A gateway; Windows servers (auto-detect without rdpdr) |
+| M3 | ADR 0008 (proposed); the view ends a session whose engine thread stops silently | Windows, Server 2025, gnome-remote-desktop reruns with the merged spike |
+| M4 | ADR 0009; `transom-engine`, a helper process per connection with `TRANSOM_ENGINE=helper` (opt-in), sandboxed with `transom-view-sandbox` (landlock, seccomp); `verify.sh` runs its self-test | Shared folders, devices and Kerberos under the sandbox; the AppImage, Flatpak and distribution packages with the helper; the app on screen in helper mode |
+
+**Still needs the maintainer:**
+
+- `.github/workflows/release.yml` must build the helper for the `.deb` and `.rpm`, whose
+  packages now include it (this session couldn't push workflow changes):
+
+  ```diff
+  @@ jobs: (Build .deb)
+  -          cargo build --release --locked -p transom
+  +          cargo build --release --locked -p transom -p transom-engine
+  @@ jobs: (Build .rpm)
+  -          cargo build --release --locked -p transom
+  +          cargo build --release --locked -p transom -p transom-engine
+  ```
+
+- ADR 0008's go or no-go; an advisory or point release for the drive-sharing bug; v0.2.2;
+  the signing accounts (M6).
+- Found and left alone: "TLS Only" still requests HYBRID_EX (FreeRDP's `ExtSecurity` is on
+  by default); FreeRDP command-line callbacks Transom still inherits (`ChooseSmartcard`,
+  `GetAccessToken`, `LogonErrorInfo`, `RetryDialog`); `TRANSOM_ENGINE_HELPER` picks the
+  helper program from the environment, as `LD_PRELOAD` could.
+
 ## 1. Where each issue stands
 
 | Issue | Subject | Actual state | Left | Milestone |
