@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A helper that dies ends its session with an error (its own test binary, so the
 //! only helper this process starts is this one).
+// The helper runs only on Unix for now (HelperEngine is Unix-only).
+#![cfg(unix)]
 
 mod common;
 

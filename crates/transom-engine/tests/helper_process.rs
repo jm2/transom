@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The real helper process, with servers that aren't RDP servers (the xrdp comparison
 //! is scripts/helper-check.sh).
+// The helper runs only on Unix for now (HelperEngine is Unix-only).
+#![cfg(unix)]
 
 mod common;
 
