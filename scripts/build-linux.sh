@@ -139,7 +139,7 @@ if (( HOST || APPIMAGE )); then
     # The pkg-config the build scripts use: PKG_CONFIG, else pkg-config.
     pc=${PKG_CONFIG:-pkg-config}
     if command -v "$pc" >/dev/null; then
-        check_modules "$pc" "gtk4 4.16" "libadwaita-1 1.6" "libsecret-1"
+        check_modules "$pc" "gtk4 4.16" "libadwaita-1 1.6" "libsecret-1 0.19"
         if (( HOST )); then
             # FreeRDP 3.33.1 or later (crates/transom-view-freerdp/build.rs): older
             # releases have known security problems a server can exploit.
