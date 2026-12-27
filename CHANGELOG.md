@@ -93,7 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   debugging a crash.
 - Windows installer: an install for all users in a folder outside Program Files is
   made changeable only by administrators. Before, a folder such as `C:\Transom` let
-  every account replace the DLLs Transom loads.
+  every account replace the DLLs Transom loads. Setup stops if the folder, or one above
+  it, is a link, so those permissions can't go to the folder a link leads to.
 
 ## [0.2.1] — 2026-12-24
 

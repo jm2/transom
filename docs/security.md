@@ -462,8 +462,13 @@ folder belong to Administrators and lets only them and SYSTEM change it, before 
 file goes in: a folder an administrator makes elsewhere, such as `C:\Transom`, lets every
 account change what is in it, and Transom loads the DLLs and modules installed there.
 Files already in the folder with permissions of their own keep them. Setup stops if the
-folder can't be locked (on a drive without permissions, such as FAT) or is a link. An
-install for the current user only is left as it is.
+folder can't be locked (on a drive without permissions, such as FAT), or if it or a
+folder above it is a link: the permissions would go to wherever the link leads. It holds
+the folder open while it changes them, and checks that it opened the folder it asked
+for, so a link swapped in above it meanwhile is found, not followed. An account that
+can rename a folder above the install folder could still put its own files at that path
+later, so for all users, install in Program Files or in a folder only administrators can
+change. An install for the current user only is left as it is.
 
 ## The engine's `unsafe` code
 
