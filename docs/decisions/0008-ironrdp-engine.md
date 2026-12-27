@@ -202,8 +202,8 @@ same sandbox.
 
 - Until the decision, the IronRDP crate stays on `spike/ironrdp-engine`, and the app keeps
   one engine.
-- The spike's engine-neutral changes don't wait for the decision. The view ends the session
-  when the engine thread stops without a `Disconnected` event, and cargo-deny checks only
-  the targets Transom is built for. The IronRDP-specific parts stay on the branch: the sspi
-  log cap, the `--engine` and `ENGINE=` switches, and the `deny.toml` and build-time
-  allow-list entries for IronRDP's crates.
+- The spike's engine-neutral change doesn't wait for the decision: the view ends the session
+  when the engine thread stops without a `Disconnected` event. The rest stays on the
+  branch: the sspi log cap, the `--engine` and `ENGINE=` switches, the `deny.toml` and
+  build-time allow-list entries for IronRDP's crates, and restricting cargo-deny to the
+  targets Transom is built for (a policy choice for the maintainer; `main` doesn't need it).
