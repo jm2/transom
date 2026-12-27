@@ -101,6 +101,7 @@ fn main() {
         .allowlist_var("CHANNEL_RC_.*")
         .allowlist_var("AUTH_.*")
         .allowlist_var("GW_AUTH_.*")
+        .allowlist_var("GATEWAY_MESSAGE_.*")
         .allowlist_var("FREERDP_ERROR_.*")
         .allowlist_var("ERRINFO_.*");
 

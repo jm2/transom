@@ -264,6 +264,15 @@ when a connection uses it), then on macOS and Windows. An exploited engine would
 hold one session, not your account. [#18](https://github.com/jm2/transom/issues/18)
 tracks the work.
 
+Until then the Flatpak and the AppImage have no software H.264 decoder (FreeRDP's
+`WITH_VIDEO_FFMPEG` is off): they use H.264 only when VA-API decoding works, and the
+server sends other codecs otherwise. Once the engine runs in the helper, software
+decoding is turned on there. This keeps out less of FFmpeg than it may seem: VA-API
+decoding still runs FFmpeg's parsing of the H.264 bitstream (the sequence and picture
+parameter sets and the slice headers) in Transom's process, and only the decoding
+itself happens on the GPU. Software decoding would add FFmpeg's macroblock decoding,
+not the whole decoder.
+
 ### What the Flatpak sandbox doesn't contain
 
 Three of the Flatpak's permissions reach past the sandbox, and an exploited engine has

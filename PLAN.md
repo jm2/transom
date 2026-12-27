@@ -225,9 +225,11 @@ It never fails the connection. Probe what the server announced, not what we aske
 for, and test refusals as well as success.
 - [ ] Capability reporting: per-session list of the redirections the server accepted or
       refused (static/dynamic channel open results), shown in the session info popover.
-      *Next step:* record which FreeRDP channel events fire when a server accepts or
-      refuses each channel, using a containerised client (as devices-check.sh) so no
-      real local device is involved.
+      *Started:* `scripts/channels-check.sh` records, per kind of profile and in a
+      containerised client (as devices-check.sh), the channels FreeRDP loads, the ID the
+      server gives each static one (0: refused), the dynamic ones it opens or asks for in
+      vain, and the devices and folders announced; run against xrdp so far. *Next:* run
+      it against Windows (`TARGET=win11`, `server`) with a channel refused by policy.
 - [x] Drives (MS-RDPEFS): user-chosen folders via the file chooser (portal-friendly);
       `scripts/devices-check.sh` reads and writes `\\tsclient\transom` on Windows 11, and a
       server-side refusal leaves the session and other devices working. Read-only: not

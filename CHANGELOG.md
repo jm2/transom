@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- RD Gateway messages: terms a gateway asks you to accept before connecting are shown
+  in a dialog, to accept or decline (declining ends the connection), and the notices
+  it sends during a session in another. FreeRDP printed them to a terminal and read
+  the answer from it, so without one a gateway with terms ended the connection.
+
+### Changed
+
+- Transom no longer asks servers for heartbeats, which FreeRDP received and did nothing
+  with, and declines a server's offer of the UDP transport even when the system's
+  FreeRDP was built with its experimental UDP support. Network auto-detection stays on.
+
+### Fixed
+
+- If the RDP engine stops on an internal error (a panic on its thread), the session ends
+  with an error saying so. The picture used to stay, frozen, with no sign that the
+  session was gone.
+- A second attempt to connect (after a server refused Remote Credential Guard, or
+  after a redirection or a reconnection) kept the Remote Credential Guard channel
+  loaded without Remote Credential Guard and, with sound off or left on the remote
+  computer, asked the server for the sound. Each attempt now loads the channels the
+  first one does.
+
 ### Security
 
 - Hardware H.264 decoding (VA-API) stops for the rest of the session the first time a
@@ -37,12 +61,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and saved with its binary store, so it no longer passes through strings that are
   freed without being zeroed: one when reading, two when saving (one remains when
   saving). Building needs libsecret 0.19 or later (2019).
-
-### Fixed
-
-- If the RDP engine stops on an internal error (a panic on its thread), the session ends
-  with an error saying so. The picture used to stay, frozen, with no sign that the
-  session was gone.
+- A connection that shares a folder shared every mounted volume too. FreeRDP added a
+  drive of its own for the disks, USB sticks and network shares mounted under `/media`,
+  `/mnt`, `/run/media` or GVFS (on macOS, everything in `/Volumes`; on Windows, every
+  drive letter), and for each one plugged in during the session. Only the folders the
+  connection lists are shared now. The Flatpak's sandbox has no other volumes to share,
+  unless it was given access to them.
 
 ## [0.2.1] — 2026-12-24
 
