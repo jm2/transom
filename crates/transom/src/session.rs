@@ -193,6 +193,19 @@ impl Session {
             drop(prompt);
         });
 
+        // The RD Gateway's terms (or a notice). Unanswered, the reply is dropped when the
+        // dialog goes, which declines.
+        let weak = Rc::downgrade(self);
+        self.view.set_gateway_message_handler(move |view, msg| {
+            if weak.upgrade().is_none() {
+                return;
+            }
+            let reply = msg.reply.clone();
+            dialogs::gateway_message(view, &msg, move |accepted| {
+                let _ = reply.send(accepted);
+            });
+        });
+
         let weak = Rc::downgrade(self);
         self.view.set_auth_handler(move |view, req| {
             let Some(s) = weak.upgrade() else { return };

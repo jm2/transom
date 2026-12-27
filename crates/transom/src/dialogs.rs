@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Certificate, credential and profile-editor dialogs.
+//! Certificate, credential, RD Gateway message and profile-editor dialogs.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -9,7 +9,7 @@ use adw::prelude::*;
 use gtk::glib;
 use transom_view::core::config::GatewayConfig;
 use transom_view::core::config::{AudioMode, CertPolicy, ClipboardMode, SecurityMode};
-use transom_view::core::engine::{CertDecision, CertPrompt};
+use transom_view::core::engine::{CertDecision, CertPrompt, GatewayMessage};
 use transom_view::core::geometry::{FitMode, ScaleMode};
 use transom_view::core::profile::{Gateway, Profile};
 use transom_view::core::rdpfile::{split_host_port, valid_host};
@@ -110,6 +110,79 @@ pub fn certificate(
         };
         if let Some(f) = done.borrow_mut().take() {
             f(d);
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+/// Show a message from the RD Gateway: terms to accept or decline before the connection
+/// goes on (`consent_required`), or a notice. `done` gets whether the user accepted
+/// (always true for a notice).
+///
+/// The text is the gateway's: shown as plain text, never markup, without the
+/// characters that could make it read as something else (the engine has removed them),
+/// in a box of its own below Transom's words. As for a certificate, the default and
+/// close responses decline: the message can arrive while the user is typing, and Enter
+/// must not accept terms nobody read.
+pub fn gateway_message(
+    parent: &impl IsA<gtk::Widget>,
+    msg: &GatewayMessage,
+    done: impl FnOnce(bool) + 'static,
+) {
+    let gateway = for_display(&msg.gateway);
+    let consent = msg.consent_required;
+    let (heading, body) = if consent {
+        (
+            "Accept the RD Gateway's Terms?",
+            format!(
+                "The RD Gateway {gateway} asks you to accept these terms before you \
+                 connect. If you decline, the connection ends."
+            ),
+        )
+    } else {
+        (
+            "Message from the RD Gateway",
+            format!("The RD Gateway {gateway} sent this message."),
+        )
+    };
+    let dialog = adw::AlertDialog::new(Some(heading), Some(&body));
+    // A read-only text view: plain text by construction, selectable and scrollable from
+    // the keyboard, and (unlike a selectable label) not all selected when it gets focus.
+    let text = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(12)
+        .bottom_margin(12)
+        .left_margin(12)
+        .right_margin(12)
+        .build();
+    text.buffer().set_text(&msg.text);
+    // A long text scrolls rather than growing the dialog past the window.
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&text)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(320)
+        .build();
+    scroller.add_css_class("card");
+    scroller.set_overflow(gtk::Overflow::Hidden); // the card's rounded corners
+    dialog.set_extra_child(Some(&scroller));
+    if consent {
+        dialog.add_response("decline", "_Decline");
+        dialog.add_response("accept", "_Accept");
+        dialog.set_response_appearance("accept", adw::ResponseAppearance::Suggested);
+        dialog.set_close_response("decline");
+        dialog.set_default_response(Some("decline"));
+    } else {
+        dialog.add_response("ok", "_OK");
+        dialog.set_close_response("ok");
+        dialog.set_default_response(Some("ok"));
+    }
+    let done = RefCell::new(Some(done));
+    dialog.connect_response(None, move |_, response| {
+        if let Some(f) = done.borrow_mut().take() {
+            f(!consent || response == "accept");
         }
     });
     dialog.present(Some(parent));

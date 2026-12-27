@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- RD Gateway messages: terms a gateway asks you to accept before connecting are shown
+  in a dialog, to accept or decline (declining ends the connection), and the notices
+  it sends during a session in another. FreeRDP printed them to a terminal and read
+  the answer from it, so without one a gateway with terms ended the connection.
+
 ## [0.2.1] — 2026-12-24
 
 Adds Android as a first-class platform, touchscreen input and narrow layouts on every
