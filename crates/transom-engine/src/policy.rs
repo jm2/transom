@@ -37,6 +37,7 @@ pub struct Env {
     pub xdg_runtime_dir: Option<PathBuf>,
     pub pulse_server: Option<String>,
     pub pcsclite_csock_name: Option<PathBuf>,
+    pub cups_server: Option<String>,
     pub krb5ccname: Option<String>,
 }
 
@@ -52,6 +53,7 @@ impl Env {
             xdg_runtime_dir: path("XDG_RUNTIME_DIR"),
             pulse_server: text("PULSE_SERVER"),
             pcsclite_csock_name: path("PCSCLITE_CSOCK_NAME"),
+            cups_server: text("CUPS_SERVER"),
             krb5ccname: text("KRB5CCNAME"),
         }
     }
@@ -59,7 +61,8 @@ impl Env {
 
 /// pcscd's socket when `PCSCLITE_CSOCK_NAME` doesn't name one.
 const PCSCD: &str = "/run/pcscd/pcscd.comm";
-/// CUPS' local socket (FreeRDP's printer backend talks IPP to it).
+/// CUPS' local socket (FreeRDP's printer backend talks IPP to it) when `CUPS_SERVER`
+/// doesn't name one (a Flatpak with `--socket=cups` sets it).
 const CUPS: &str = "/run/cups/cups.sock";
 
 impl SandboxPolicy {
@@ -86,7 +89,12 @@ impl SandboxPolicy {
             );
         }
         if r.printers {
-            p.unix_sockets.push(CUPS.into());
+            match env.cups_server.as_deref() {
+                // A host name: CUPS over the network, no socket.
+                Some(s) if !s.starts_with('/') => {}
+                Some(s) => p.unix_sockets.push(s.into()),
+                None => p.unix_sockets.push(CUPS.into()),
+            }
         }
         if audio || config.microphone {
             p.unix_sockets.extend(pulse_socket(env));
@@ -201,6 +209,7 @@ mod tests {
             xdg_runtime_dir: Some("/run/user/1000".into()),
             pulse_server: None,
             pcsclite_csock_name: None,
+            cups_server: None,
             krb5ccname: Some("FILE:/tmp/krb5cc_1000".into()),
         };
         let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
@@ -242,6 +251,30 @@ mod tests {
             Some("/run/user/1/pulse/native".into())
         );
         assert_eq!(pulse_socket(&Env::default()), None);
+    }
+
+    #[test]
+    fn the_cups_socket_comes_from_cups_server() {
+        if devices::flatpak_sockets().is_some() {
+            return; // printers depend on the sandbox's grants there
+        }
+        let printers = config(Redirections {
+            printers: true,
+            ..Default::default()
+        });
+        let sockets = |cups: Option<&str>| {
+            let env = Env {
+                cups_server: cups.map(str::to_string),
+                ..Default::default()
+            };
+            SandboxPolicy::for_session(&printers, Path::new("/cfg"), &env).unix_sockets
+        };
+        assert_eq!(sockets(None), [PathBuf::from(CUPS)]);
+        assert_eq!(
+            sockets(Some("/run/flatpak/cups")),
+            [PathBuf::from("/run/flatpak/cups")]
+        );
+        assert!(sockets(Some("printers.example:631")).is_empty());
     }
 
     #[test]

@@ -70,6 +70,10 @@ const KEEP_ENV: &[&str] = &[
     // A CA bundle the user chose, for certificate validation.
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
+    // OpenSSL's configuration and providers (the AppImage's AppRun points
+    // OPENSSL_MODULES at its legacy provider, which NTLM needs).
+    "OPENSSL_CONF",
+    "OPENSSL_MODULES",
     // Kerberos' configuration (the ticket cache is added for Kerberos sessions).
     "KRB5_CONFIG",
     // In a Flatpak: which sockets were granted (devices::usable reads it).
