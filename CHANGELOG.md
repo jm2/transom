@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clipboard files on Windows: copied folders are walked through folder handles, so a
   folder swapped for a junction or link during the walk isn't followed, and a file
   replaced after the copy isn't read, whether by a link or by another file.
+- Windows: Transom turns off Windows Error Reporting for its own crashes, so no crash
+  dump holds the session's password. Set `TRANSOM_CORE_DUMPS=1` to keep them when
+  debugging a crash.
 
 ## [0.2.1] — 2026-12-24
 

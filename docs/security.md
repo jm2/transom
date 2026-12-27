@@ -92,13 +92,18 @@ What Transom protects, from whom, and where it falls short. Report problems as
   only when you ask: Remember Password is off by default, and logging in with it off
   forgets a saved one, as does Forget Saved Password in the connection editor. They are
   never passed on a command line or in the environment.
-- On Linux and macOS, Transom turns off core dumps, which would hold the session's
-  password (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). It does so with the
-  core size limit, which systemd-coredump honours; a crash collector that ignores the
-  limit can still keep a dump. (Making the process non-dumpable would stop those too,
-  but xdg-desktop-portal then refuses the app's requests outside Flatpak.) On Windows,
-  Windows Error Reporting isn't affected. On Android, a crash report (tombstone) holds
-  the crashing thread's stack and registers, not the whole memory.
+- Transom turns off core dumps, which would hold the session's password
+  (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). On Linux and macOS it does so with
+  the core size limit, which systemd-coredump honours; a crash collector that ignores
+  the limit can still keep a dump. (Making the process non-dumpable would stop those
+  too, but xdg-desktop-portal then refuses the app's requests outside Flatpak.) On
+  Windows it sets its error mode so that a crash doesn't start Windows Error Reporting,
+  which would otherwise keep a report, and a dump wherever an administrator's
+  `LocalDumps` setting asks; when Transom stops responding and you close it, Windows
+  reports that from outside the process, and the report leaves out its heap. The
+  setting ends with Transom: nothing is written to the registry. On Android, a crash
+  report (tombstone) holds the crashing thread's stack and registers, not the whole
+  memory.
 - FreeRDP's packet traces (`WLOG_LEVEL=TRACE`) include the password: don't enable them
   for a connection you care about.
 - The remote computer can read your clipboard only while the session has focus (in

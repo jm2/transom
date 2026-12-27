@@ -1517,6 +1517,7 @@ dependencies = [
  "transom-macos",
  "transom-view",
  "transom-view-freerdp",
+ "transom-view-win32",
  "windows-native-keyring-store",
  "winresource",
 ]
