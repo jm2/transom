@@ -52,6 +52,7 @@ Cargo workspace, Rust 2024 edition:
 |---|---|---|
 | `transom-view-core` | lib, no GTK | Engine trait, session state machine, config model, geometry/scale math, `.rdp` file + `rdp://` URI parsing, cert-trust store (TOFU + system CA). Pure, heavily unit-tested. |
 | `transom-view-freerdp` | lib | FreeRDP 3 backend implementing the engine trait via FFI. Owns the FreeRDP event thread. |
+| `transom-view-sandbox` | lib, Linux | The sandbox the engine's helper process applies to itself before it connects: landlock, seccomp, no inherited descriptors (#18). |
 | `transom-view` | lib | `TransomView` GTK4 widget (subclass of `gtk::Widget`): rendering, input, cursor, clipboard bridge, resize/scale negotiation. |
 | `transom-view-capi` | cdylib | C ABI + GIR + VAPI (librsvg is the precedent for Rust→C→GIR). Phase 5. |
 | `transom` | bin | libadwaita app: connection list, profiles, credentials, tabs/windows, preferences. |
@@ -224,9 +225,11 @@ It never fails the connection. Probe what the server announced, not what we aske
 for, and test refusals as well as success.
 - [ ] Capability reporting: per-session list of the redirections the server accepted or
       refused (static/dynamic channel open results), shown in the session info popover.
-      *Next step:* record which FreeRDP channel events fire when a server accepts or
-      refuses each channel, using a containerised client (as devices-check.sh) so no
-      real local device is involved.
+      *Started:* `scripts/channels-check.sh` records, per kind of profile and in a
+      containerised client (as devices-check.sh), the channels FreeRDP loads, the ID the
+      server gives each static one (0: refused), the dynamic ones it opens or asks for in
+      vain, and the devices and folders announced; run against xrdp so far. *Next:* run
+      it against Windows (`TARGET=win11`, `server`) with a channel refused by policy.
 - [x] Drives (MS-RDPEFS): user-chosen folders via the file chooser (portal-friendly);
       `scripts/devices-check.sh` reads and writes `\\tsclient\transom` on Windows 11, and a
       server-side refusal leaves the session and other devices working. Read-only: not
@@ -294,7 +297,8 @@ Integration tests against a headless grd in a VM are optional, behind `--feature
 - Run `scripts/verify.sh` (fmt, clippy -D warnings, tests, cargo-deny) before every commit;
   create it in Phase 0.
 - `unsafe` lives **only** in `transom-view-freerdp` (FFI), `transom-view-capi`,
-  `transom-macos` (Objective-C: Apple Events for links) and `transom-android` (JNI). Every `unsafe` block
+  `transom-macos` (Objective-C: Apple Events for links), `transom-android` (JNI) and
+  `transom-view-sandbox` (system calls std and rustix don't wrap, in `src/linux/sys.rs`). Every `unsafe` block
   gets a `// SAFETY:` comment.
 - No new dependencies without a one-line justification in the commit message. Prefer
   well-maintained crates; no network access at runtime except the RDP connection itself.

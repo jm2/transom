@@ -12,9 +12,9 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
 use transom_view_core::config::SessionConfig;
 use transom_view_core::engine::{
-    AuthRequest, CertDecision, CertPrompt, ConnectStage, Credentials, EngineCommand, EngineError,
-    EngineEvent, EngineHandle, EventQueue, Finished, InputEvent, MouseButton, PointerEvent,
-    RdpEngine, Rect, SharedFrame,
+    AuthRequest, CertDecision, CertPrompt, ConnectStage, Credentials, DisconnectReason,
+    EngineCommand, EngineError, EngineEvent, EngineHandle, EventQueue, Finished, GatewayMessage,
+    InputEvent, MouseButton, PointerEvent, RdpEngine, Rect, SharedFrame,
 };
 use transom_view_core::geometry::{
     self, DesktopRequest, FitMode, LayoutTracker, LogicalSize, Point, ScaleMode, Size, Viewport,
@@ -47,6 +47,7 @@ const LONG_PRESS: Duration = Duration::from_millis(500);
 
 type AuthHandler = Box<dyn Fn(&TransomView, AuthRequest)>;
 type CertHandler = Box<dyn Fn(&TransomView, CertPrompt)>;
+type GatewayHandler = Box<dyn Fn(&TransomView, GatewayMessage)>;
 type KeyboardProbe = Rc<dyn Fn() -> PlatformKeyboard>;
 type ScanCodeProbe = Rc<dyn Fn(u32, u32) -> Option<u32>>;
 
@@ -80,6 +81,13 @@ struct Geometry {
     desktop: Size,
 }
 
+/// What [`TransomView`] answers an RD Gateway message with when no handler is set
+/// ([`TransomView::set_gateway_message_handler`]): nobody saw it, so nobody agreed to
+/// it. A message that needs consent is declined; any other is accepted.
+fn default_gateway_answer(m: &GatewayMessage) -> bool {
+    !m.consent_required
+}
+
 mod imp {
     use super::*;
     use std::sync::OnceLock;
@@ -93,6 +101,7 @@ mod imp {
         pub(super) auth_handler: RefCell<Option<AuthHandler>>,
         pub(super) clipboard: crate::clipboard::ClipboardBridge,
         pub(super) cert_handler: RefCell<Option<CertHandler>>,
+        pub(super) gateway_handler: RefCell<Option<GatewayHandler>>,
         /// The part of the remote desktop this view shows (multi-monitor); `None`
         /// shows all of it.
         pub(super) region: Cell<Option<Rect>>,
@@ -239,6 +248,11 @@ mod imp {
                         .build(),
                     // (text): something the user should know about the session.
                     Signal::builder("notice")
+                        .param_types([String::static_type()])
+                        .build(),
+                    // (host): the server redirected the session to this computer,
+                    // as the server named it (unchecked).
+                    Signal::builder("redirected")
                         .param_types([String::static_type()])
                         .build(),
                 ]
@@ -798,10 +812,19 @@ mod imp {
                     );
                 }
                 EngineEvent::GatewayMessage(m) => {
-                    // No handler yet: a message that requires consent is declined,
-                    // any other accepted.
-                    tracing::info!(gateway = %m.gateway, kind = ?m.kind, text = %m.text, "RD Gateway message");
-                    let _ = m.reply.send(!m.consent_required);
+                    if let Some(h) = self.gateway_handler.borrow().as_ref() {
+                        h(&obj, m);
+                        return;
+                    }
+                    let accept = default_gateway_answer(&m);
+                    tracing::info!(
+                        gateway = %m.gateway,
+                        kind = ?m.kind,
+                        consent_required = m.consent_required,
+                        accept,
+                        "RD Gateway message, and no handler to show it"
+                    );
+                    let _ = m.reply.send(accept);
                 }
                 EngineEvent::Notice(text) => {
                     self.obj().emit_by_name::<()>("notice", &[&text]);
@@ -816,6 +839,7 @@ mod imp {
                     }
                     obj.queue_draw();
                     self.each_follower(|v| v.queue_draw());
+                    obj.emit_by_name::<()>("redirected", &[&target]);
                 }
                 EngineEvent::ResizeAvailable => {
                     let mut inner = self.inner.borrow_mut();
@@ -1391,7 +1415,8 @@ glib::wrapper! {
     ///
     /// Signals: `progress(stage: String)`, `connected`, `first-frame`,
     /// `disconnected(reason: String)`, `desktop-resized(width: u32, height: u32)`,
-    /// `certificate-prompt`, `credentials-required`, `notice(text: String)`.
+    /// `certificate-prompt`, `credentials-required`, `notice(text: String)`,
+    /// `redirected(host: String)`.
     pub struct TransomView(ObjectSubclass<imp::TransomView>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
@@ -1457,6 +1482,7 @@ impl TransomView {
 
         let weak = self.downgrade();
         glib::spawn_future_local(async move {
+            let mut ended = false;
             'wake: while woken.recv().await.is_ok() {
                 let events = queue.lock().unwrap_or_else(|e| e.into_inner()).take();
                 for ev in events {
@@ -1466,8 +1492,24 @@ impl TransomView {
                     if view.imp().inner.borrow().session != session {
                         break 'wake;
                     }
+                    ended |= matches!(ev, EngineEvent::Disconnected(_));
                     view.imp().handle_event(ev);
                 }
+            }
+            // The channel closes when the engine thread drops its event sink, after
+            // every event it sent has been handled above. Without a `Disconnected`
+            // among them the thread died (a panic the engine didn't catch): end the
+            // session with an error rather than leave a frozen picture.
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            let current = view.imp().inner.borrow().session == session;
+            if !ended && current {
+                tracing::error!("the RDP engine stopped without ending the session");
+                view.imp()
+                    .handle_event(EngineEvent::Disconnected(DisconnectReason::Protocol(
+                        "the RDP engine stopped unexpectedly".into(),
+                    )));
             }
         });
         Ok(())
@@ -1691,6 +1733,15 @@ impl TransomView {
         *self.imp().cert_handler.borrow_mut() = Some(Box::new(f));
     }
 
+    /// Called with each message from the RD Gateway: a consent message to accept or
+    /// decline before connecting (reply on it; dropping it declines, and the
+    /// connection ends), or a notice to show (the session goes on whatever the reply).
+    /// The text comes from the gateway: show it as plain text. Without a handler, a
+    /// message that needs consent is declined and any other is only logged.
+    pub fn set_gateway_message_handler(&self, f: impl Fn(&TransomView, GatewayMessage) + 'static) {
+        *self.imp().gateway_handler.borrow_mut() = Some(Box::new(f));
+    }
+
     /// How far the connection attempt has got (before `connected`).
     pub fn connect_progress<F: Fn(&Self, ConnectStage) + 'static>(
         &self,
@@ -1733,6 +1784,17 @@ impl TransomView {
         )
     }
 
+    /// The server redirected the session to another computer, `host` as the server
+    /// named it: check it before showing it (`core::rdpfile::valid_host`). FreeRDP
+    /// connects to it by itself; it may be the same computer.
+    pub fn connect_redirected<F: Fn(&Self, &str) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_closure(
+            "redirected",
+            false,
+            glib::closure_local!(move |v: &TransomView, host: String| f(v, &host)),
+        )
+    }
+
     pub fn connect_disconnected<F: Fn(&Self, &str) + 'static>(
         &self,
         f: F,
@@ -1753,5 +1815,33 @@ impl TransomView {
             false,
             glib::closure_local!(move |v: &TransomView, w: u32, h: u32| f(v, w, h)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use transom_view_core::engine::GatewayMessageKind;
+
+    fn message(kind: GatewayMessageKind, display: bool, consent: bool) -> GatewayMessage {
+        GatewayMessage {
+            kind,
+            gateway: "gw.example.com".into(),
+            text: "Planned maintenance on Sunday.".into(),
+            display_required: display,
+            consent_required: consent,
+            reply: std::sync::mpsc::sync_channel(1).0,
+        }
+    }
+
+    #[test]
+    fn without_a_handler_consent_is_declined_and_notices_accepted() {
+        use GatewayMessageKind::{Consent, Service};
+        assert!(!default_gateway_answer(&message(Consent, true, true)));
+        // Whatever the kind says: consent decides.
+        assert!(!default_gateway_answer(&message(Service, false, true)));
+        assert!(default_gateway_answer(&message(Service, true, false)));
+        assert!(default_gateway_answer(&message(Consent, true, false)));
+        assert!(default_gateway_answer(&message(Service, false, false)));
     }
 }

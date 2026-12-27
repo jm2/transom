@@ -85,6 +85,11 @@ modules:
       - -DWITH_FFMPEG=ON
       - -DWITH_SWSCALE=ON
       - -DWITH_DSP_FFMPEG=OFF
+      # No software H.264 decoder, in the AppImage either (it builds with these
+      # options): the maintainer's decision (#27) until the engine runs in its
+      # sandboxed helper (#18), then on, inside the helper. VA-API decoding already
+      # runs FFmpeg's H.264 parsing in Transom's process; software decoding would add
+      # the macroblock decoding (docs/security.md).
       - -DWITH_VIDEO_FFMPEG=OFF
       - -DWITH_GFX_AV1=OFF
       # Experimental codecs since 3.34 (off by default; kept off explicitly).
