@@ -544,6 +544,70 @@ fn a_prompt_answer_goes_back_with_its_id() {
     assert_eq!(answers.recv_timeout(WAIT).unwrap(), (77, true));
 }
 
+/// What `connect` says, and how long it took, with a helper that does `helper` with
+/// its end of the socket.
+fn start_against(
+    config: SessionConfig,
+    helper: impl FnOnce(UnixStream) + Send + 'static,
+) -> (Result<EngineHandle, EngineError>, Duration) {
+    let (ui, theirs) = UnixStream::pair().unwrap();
+    thread::spawn(move || helper(theirs));
+    let t = std::time::Instant::now();
+    let r = connect_over(ui, None, Path::new("/x"), config, Box::new(|_| {}));
+    (r, t.elapsed())
+}
+
+fn timed_out(r: Result<EngineHandle, EngineError>, took: Duration) {
+    match r {
+        Err(EngineError::Init(m)) => assert!(m.contains("didn't answer"), "{m}"),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(took >= STARTUP && took < STARTUP * 3, "{took:?}");
+}
+
+#[test]
+fn a_helper_that_never_reads_the_session_times_out() {
+    // A session larger than the socket's buffer: the write itself blocks.
+    let mut c = config("fake");
+    c.redirections.drives = (0..256)
+        .map(|i| transom_view_core::devices::DriveShare {
+            name: format!("d{i}"),
+            path: PathBuf::from(format!("/{}", "x".repeat(4000))),
+        })
+        .collect();
+    let (r, took) = start_against(c, |sock| {
+        thread::sleep(STARTUP * 4);
+        drop(sock);
+    });
+    timed_out(r, took);
+}
+
+#[test]
+fn a_helper_that_answers_a_byte_at_a_time_times_out() {
+    let (r, took) = start_against(config("fake"), |mut sock| {
+        let mut reader =
+            crate::io::FrameReader::new(sock.try_clone().unwrap(), Direction::ToHelper);
+        let _ = reader.read_frame();
+        let mut out = Vec::new();
+        FromHelper::Started {
+            protocol: PROTOCOL,
+            build: BUILD.into(),
+            result: Ok(()),
+        }
+        .encode(&mut out)
+        .unwrap();
+        // Each byte well within any per-read timeout, the whole answer far past the
+        // deadline.
+        for b in out {
+            if sock.write_all(&[b]).is_err() {
+                return;
+            }
+            thread::sleep(STARTUP / 4);
+        }
+    });
+    timed_out(r, took);
+}
+
 #[test]
 fn a_helper_of_another_version_is_refused() {
     let (ui, mut helper) = UnixStream::pair().unwrap();

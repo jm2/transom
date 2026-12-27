@@ -37,8 +37,12 @@ use crate::wire::{self, BUILD, Direction, FromHelper, PROTOCOL, Start, ToHelper}
 pub const HELPER_NAME: &str = "transom-engine";
 /// Names the helper to run instead (development and tests).
 pub const HELPER_ENV: &str = "TRANSOM_ENGINE_HELPER";
-/// How long `connect` waits for the helper to say it started.
-const STARTUP: Duration = Duration::from_secs(10);
+/// How long `connect` waits for the helper to take the session and say it started.
+const STARTUP: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(10)
+};
 /// How long a helper that should stop (asked to disconnect, or its socket closed) has
 /// before it is killed.
 const GRACE: Duration = Duration::from_secs(5);
@@ -252,10 +256,57 @@ pub(crate) fn connect_over(
     ))
 }
 
-/// Send the session to the helper and wait (at most [`STARTUP`]) for it to say how
-/// starting the engine went, so `connect` returns the engine's own errors.
+/// Send the session to the helper and wait for it to say how starting the engine went,
+/// so `connect` returns the engine's own errors: all of it within [`STARTUP`].
 /// `Err(None)`: the helper went away.
+///
+/// One deadline for the whole exchange, not a timeout per read: a helper that doesn't
+/// read would hold the write of the session (which can be larger than the socket's
+/// buffer), and one that answers a byte at a time would keep each read within any
+/// per-read limit. At the deadline the socket is shut down, which ends the write or
+/// read in progress; the caller then kills the helper.
 fn handshake(
+    shared: &Shared,
+    reader: &mut FrameReader<UnixStream>,
+    config_dir: &Path,
+    config: SessionConfig,
+) -> Result<(), Option<EngineError>> {
+    let init = |e: io::Error| {
+        Some(EngineError::Init(format!(
+            "the engine helper's socket: {e}"
+        )))
+    };
+    let sock = reader.get_ref().try_clone().map_err(init)?;
+    let expired = Arc::new(AtomicBool::new(false));
+    let (done, wait) = mpsc::channel::<()>();
+    let watchdog = {
+        let expired = expired.clone();
+        thread::Builder::new()
+            .name("transom-helper-start".into())
+            .spawn(move || {
+                // Disconnected (`done` dropped): the exchange is over.
+                if wait.recv_timeout(STARTUP) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    expired.store(true, Ordering::SeqCst);
+                    let _ = sock.shutdown(Shutdown::Both);
+                }
+            })
+            .map_err(init)?
+    };
+    let result = exchange(shared, reader, config_dir, config);
+    drop(done);
+    let _ = watchdog.join();
+    if expired.load(Ordering::SeqCst) {
+        // Whatever the exchange made of it, the socket is shut down.
+        return Err(Some(EngineError::Init(format!(
+            "the engine helper didn't start: it didn't answer within {} s",
+            STARTUP.as_secs()
+        ))));
+    }
+    result
+}
+
+/// [`handshake`]'s messages, without its deadline.
+fn exchange(
     shared: &Shared,
     reader: &mut FrameReader<UnixStream>,
     config_dir: &Path,
@@ -291,10 +342,6 @@ fn handshake(
     buf.zeroize();
     written.map_err(io_fail)?;
 
-    reader
-        .get_ref()
-        .set_read_timeout(Some(STARTUP))
-        .map_err(io_fail)?;
     let frame = match reader.read_frame() {
         Ok(Some(f)) => f,
         Ok(None) | Err(ReadError::Truncated) => return Err(None),
@@ -317,7 +364,7 @@ fn handshake(
         Ok(_) => return Err(fail("it sent something else first")),
         Err(e) => return Err(fail(&e.to_string())),
     }
-    reader.get_ref().set_read_timeout(None).map_err(io_fail)
+    Ok(())
 }
 
 /// What the UI's threads share for one helper.
