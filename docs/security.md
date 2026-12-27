@@ -263,8 +263,9 @@ reaches GDK's PNG loader (libpng) only when another session's server asks for it
 its size is checked. A memory-safety bug a server can trigger in any of them runs with
 Transom's privileges, next to your saved passwords and certificate trust. The first
 time hardware H.264 decoding fails (VA-API can't decode what the server sent, or a
-decoder can't be created), the rest of the session decodes in software, so a server
-can't run the driver's error paths again with each surface it creates.
+decoder can't be created), no new hardware decoder is created for the rest of the
+session, so a server can't run the driver's error paths again with each surface it
+creates: at most once for each of the four hardware decoders a session can have.
 
 | Package | What contains an exploited engine |
 |---|---|

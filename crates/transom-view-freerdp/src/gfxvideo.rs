@@ -82,12 +82,18 @@ enum Fallback {
 }
 
 impl Fallback {
-    /// Whether every surface of the session goes to software, and every later one
-    /// starts there. A failure does: the server chooses the stream, and could
-    /// otherwise create, break and delete surfaces over and over, getting a new
-    /// hardware decoder each time, and another run through the error paths of FFmpeg
-    /// and the VA-API driver (FFmpeg before 9.1 leaks on a VA-API decode error,
-    /// CVE-2026-125252). The other reasons concern that surface alone.
+    /// Whether no surface gets a hardware decoder for the rest of the session. A
+    /// failure does: the server chooses the stream, and could otherwise create, break
+    /// and delete surfaces over and over, getting a new hardware decoder each time, and
+    /// another run through the error paths of FFmpeg and the VA-API driver (FFmpeg
+    /// before 9.1 leaks on a VA-API decode error, CVE-2026-125252). The other reasons
+    /// concern that surface alone.
+    ///
+    /// Surfaces whose hardware decoder already has their stream keep it (until it
+    /// fails too, or the surface goes): a software decoder started mid-stream would
+    /// lack the stream's parameter sets and reference frames, and nothing in the
+    /// graphics channel lets a client ask the server for a new IDR frame. So a session
+    /// still runs through at most [`MAX_HW_DECODERS`] hardware failures.
     fn session_wide(self) -> bool {
         self == Self::Failed
     }
@@ -107,6 +113,9 @@ struct Surface {
     /// are shown; anything else falls back to software.
     mapped: bool,
     software: bool,
+    /// `decoder` has been given this surface's stream, so it holds what a software
+    /// decoder started now wouldn't have (see [`Fallback::session_wide`]).
+    streaming: bool,
     new_frame: bool,
     dirty: bool,
     /// The renderer currently has a layer for this surface.
@@ -619,16 +628,26 @@ impl Hooks {
     /// As for [`Self::fall_back_to_software`].
     unsafe fn fall_back(&mut self, gfx: *mut ffi::RdpgfxClientContext, id: u16, why: Fallback) {
         if why.session_wide() {
+            self.all_software = true;
+            // Those not yet decoding in hardware switch now, at the start of their
+            // stream; those that are keep their decoder.
+            let idle: Vec<u16> = self
+                .surfaces
+                .iter()
+                .filter(|&(&other, s)| other != id && !s.software && !s.streaming)
+                .map(|(&other, _)| other)
+                .collect();
             tracing::warn!(
                 surface = id,
-                "hardware H.264 off for the rest of the session"
+                "hardware H.264 failed: no new hardware decoder for the rest of the session"
             );
-            // SAFETY: forwarded contract.
-            unsafe { self.all_to_software(gfx) };
-        } else {
-            // SAFETY: forwarded contract.
-            unsafe { self.fall_back_to_software(gfx, id) };
+            for other in idle {
+                // SAFETY: forwarded contract.
+                unsafe { self.fall_back_to_software(gfx, other) };
+            }
         }
+        // SAFETY: forwarded contract.
+        unsafe { self.fall_back_to_software(gfx, id) };
     }
 
     /// Stop hardware decoding for every surface, and for those created later.
@@ -660,6 +679,7 @@ impl Hooks {
         if let Some(s) = self.surfaces.get_mut(&id) {
             s.software = true;
             s.decoder = None;
+            s.streaming = false;
             s.frame = None;
             s.nv12 = None;
             s.region = Region::new();
@@ -751,9 +771,14 @@ unsafe extern "C" fn surface_command(
                     .collect()
             };
             let decoders = h.surfaces.values().filter(|s| s.decoder.is_some()).count();
+            let all_software = h.all_software;
             let s = h.surfaces.get_mut(&id).expect("checked");
-            if s.decoder.is_none() && decoders >= MAX_HW_DECODERS {
-                tracing::info!(surface = id, "hardware decoder limit reached; software");
+            if s.decoder.is_none() && (all_software || decoders >= MAX_HW_DECODERS) {
+                tracing::info!(
+                    surface = id,
+                    all_software,
+                    "no hardware decoder for this surface; software"
+                );
                 h.fall_back(gfx, id, Fallback::Limit);
                 return Next::Software;
             }
@@ -764,7 +789,10 @@ unsafe extern "C" fn surface_command(
                 let align = |v: u32| u64::from(v.div_ceil(64) * 64);
                 let max_pixels = (align(sw) * align(sh)).max(64 * 64) as i64;
                 match H264Decoder::new(max_pixels) {
-                    Ok(d) => s.decoder = Some(d),
+                    Ok(d) => {
+                        s.decoder = Some(d);
+                        s.streaming = true;
+                    }
                     Err(e) => {
                         // The probe found one working: the device is failing now.
                         tracing::warn!("hardware decoder: {e}");
@@ -1244,7 +1272,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hardware_failure_turns_hardware_decoding_off_for_the_session() {
+    fn a_hardware_failure_turns_new_hardware_decoders_off_for_the_session() {
         let mut h = hooks();
         for id in 1..=3 {
             h.create(id, (64, 64));
@@ -1259,7 +1287,12 @@ mod tests {
         h.create(1, (64, 64));
         assert_eq!(software(&h), [2]);
 
-        // A decode error (or a decoder that can't be created): every surface...
+        // Surface 5 is decoding in hardware (its decoder has the stream).
+        h.create(5, (64, 64));
+        h.surfaces.get_mut(&5).unwrap().streaming = true;
+
+        // A decode error (or a decoder that can't be created): every surface not yet
+        // decoding in hardware...
         fall_back(&mut h, 3, Fallback::Failed);
         assert_eq!(software(&h), [1, 2, 3]);
         // ...and every later one, however the server goes about it.
@@ -1269,6 +1302,10 @@ mod tests {
         h.create(1, (128, 128));
         assert_eq!(software(&h), [1, 2, 3, 4]);
         assert!(h.all_software);
+        // The one mid-stream keeps its decoder, until that fails too.
+        assert!(h.surfaces[&5].streaming);
+        fall_back(&mut h, 5, Fallback::Failed);
+        assert_eq!(software(&h), [1, 2, 3, 4, 5]);
     }
 
     #[test]

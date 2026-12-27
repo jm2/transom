@@ -44,10 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Hardware H.264 decoding (VA-API) stops for the rest of the session the first time a
-  decoder fails: when it can't decode what the server sent, or can't be created.
-  Before, only that surface went to software, so a server could create, break and
-  delete surfaces over and over, getting a new hardware decoder each time and
+- No new hardware H.264 decoder (VA-API) is created for the rest of the session the
+  first time one fails: when it can't decode what the server sent, or can't be
+  created. That surface and those not yet decoding go to software; a surface already
+  decoding in hardware keeps its decoder, since a software decoder started mid-stream
+  would show nothing until the server's next IDR frame. Before, a server could create,
+  break and delete surfaces over and over, getting a new hardware decoder each time and
   repeating FFmpeg's leak on VA-API decode errors (CVE-2026-125252, fixed in FFmpeg
   9.1). That matters where Transom runs with an older FFmpeg: the AppImage bundles
   Debian 13's, and the distribution packages use the system's.
