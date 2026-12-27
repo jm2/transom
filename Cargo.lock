@@ -1527,6 +1527,7 @@ dependencies = [
  "transom-view",
  "transom-view-freerdp",
  "transom-view-ipc",
+ "transom-view-win32",
  "windows-native-keyring-store",
  "winresource",
 ]
@@ -1574,6 +1575,7 @@ dependencies = [
  "tracing-subscriber",
  "transom-view-core",
  "transom-view-freerdp",
+ "transom-view-win32",
 ]
 
 [[package]]
@@ -1633,6 +1635,13 @@ dependencies = [
  "rustix",
  "seccompiler",
  "thiserror",
+]
+
+[[package]]
+name = "transom-view-win32"
+version = "0.2.1"
+dependencies = [
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

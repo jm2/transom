@@ -101,13 +101,18 @@ What Transom protects, from whom, and where it falls short. Report problems as
   `secrecy` secret, zeroed when dropped. Saving one still leaves one copy that isn't
   zeroed, made on the way into libsecret; GLib's conversion of the string can't be
   avoided without unsafe code in the app.
-- On Linux and macOS, Transom turns off core dumps, which would hold the session's
-  password (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). It does so with the
-  core size limit, which systemd-coredump honours; a crash collector that ignores the
-  limit can still keep a dump. (Making the process non-dumpable would stop those too,
-  but xdg-desktop-portal then refuses the app's requests outside Flatpak.) On Windows,
-  Windows Error Reporting isn't affected. On Android, a crash report (tombstone) holds
-  the crashing thread's stack and registers, not the whole memory.
+- Transom turns off core dumps, which would hold the session's password
+  (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). On Linux and macOS it does so with
+  the core size limit, which systemd-coredump honours; a crash collector that ignores
+  the limit can still keep a dump. (Making the process non-dumpable would stop those
+  too, but xdg-desktop-portal then refuses the app's requests outside Flatpak.) On
+  Windows it sets its error mode so that a crash doesn't start Windows Error Reporting,
+  which would otherwise keep a report, and a dump wherever an administrator's
+  `LocalDumps` setting asks; when Transom stops responding and you close it, Windows
+  reports that from outside the process, and the report leaves out its heap. The
+  setting ends with Transom: nothing is written to the registry. On Android, a crash
+  report (tombstone) holds the crashing thread's stack and registers, not the whole
+  memory.
 - FreeRDP keeps the passwords it is given in its settings, and in a copy it starts each
   server redirection from. Transom clears both (FreeRDP zeroes them as it frees them)
   once FreeRDP is done with them: the RD Gateway's once the tunnel is open, and the
@@ -131,10 +136,16 @@ What Transom protects, from whom, and where it falls short. Report problems as
 - Entries a password manager marks as concealed are neither offered nor sent to the
   remote computer, including one copied while the remote is reading the clipboard.
   Transom recognises KDE's marker on Linux, and on macOS the concealed and transient
-  markers, which it reads from the pasteboard itself.
-- On Windows and Android, password managers' markers aren't recognised yet, and a copy made while
-  the remote is reading the clipboard can slip through to it
-  ([#21](https://github.com/jm2/transom/issues/21)).
+  markers, which it reads from the pasteboard itself. On Windows it recognises
+  `ExcludeClipboardContentFromMonitorProcessing`, and `CanIncludeInClipboardHistory` or
+  `CanUploadToCloudClipboard` set to 0 (kept out of the clipboard history or the cloud
+  clipboard); a marker whose value can't be read counts as 0. GDK reports a change on
+  Windows only once its main loop gets to it, so Transom also asks Windows: the
+  clipboard's sequence number shows a copy GDK hasn't reported yet (until it does, the
+  remote's requests are refused) or one made during a read (which isn't sent), and the
+  markers are looked for on the clipboard itself too.
+- On Android, password managers' markers aren't recognised yet, and a copy made while
+  the remote is reading the clipboard can slip through to it.
 - Clipboard content is limited to 64 MiB each way, and images are checked by the size
   their header gives before anything decodes them: a small file can declare a huge
   image; so images from other applications are read only as PNG, JPEG, TIFF or BMP,
@@ -152,6 +163,12 @@ What Transom protects, from whom, and where it falls short. Report problems as
   safe on Windows too: no device names (`CON`, `COM1`, `COM¹`, `CONIN$`, …) and no names
   ending in a dot or a space, which Windows ignores. When it reads your files, it gets
   at most four reads at a time, however many it asks for.
+- Folders you copy are walked through folder handles, without following symbolic links
+  (on Windows, junctions and mount points too): a folder swapped for a link during the
+  walk isn't followed, and a file is read only while it is the one offered (device and
+  inode on Linux and macOS; volume and file ID on Windows, where a folder is also held
+  during the walk so that it can't be renamed). On FAT and exFAT drives that ID is a
+  number a new file can be given once the old one is deleted.
 
 ## FreeRDP's machine-wide settings
 
@@ -431,11 +448,21 @@ administrator should create `C:\ProgramData\FreeRDP` and `C:\clang64` and let on
 administrators write to them. Making the packages do this, or building FreeRDP without
 these paths, is still to do.
 
+The Windows installer puts an install for all users in Program Files by default, which only
+administrators can change. Installing for all users anywhere else, it makes the install
+folder belong to Administrators and lets only them and SYSTEM change it, before any
+file goes in: a folder an administrator makes elsewhere, such as `C:\Transom`, lets every
+account change what is in it, and Transom loads the DLLs and modules installed there.
+Files already in the folder with permissions of their own keep them. Setup stops if the
+folder can't be locked (on a drive without permissions, such as FAT) or is a link. An
+install for the current user only is left as it is.
+
 ## The engine's `unsafe` code
 
 Transom's Rust code denies `unsafe` everywhere except where it calls C: the FreeRDP
-engine (`crates/transom-view-freerdp`), the C API, and the macOS and Android glue; and
-the helper's sandbox, for the system calls it makes directly. The FreeRDP crate
+engine (`crates/transom-view-freerdp`), the C API, and the macOS and Android glue; the
+helper's sandbox, for the system calls it makes directly; and the Win32 calls
+(`crates/transom-view-win32`). The FreeRDP crate
 has about 200 `unsafe` blocks and functions, written with AI assistance; a line-by-line
 human review is still to come. [unsafe-review.md](unsafe-review.md) is its guide: every
 site, ordered by how directly a server's data reaches it.

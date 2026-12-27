@@ -6,12 +6,14 @@ carries a `// SAFETY:` note, every `unsafe fn` a `# Safety` contract, and every 
 was written with AI assistance. Treat the notes as claims to check, not as evidence.
 This guide orders the review by risk: how directly data a server controls reaches the
 code. The rest of the workspace denies `unsafe` (`unsafe_code = "deny"`); the C API
-and macOS crates are small and not covered here. The Android crate has
-[its own section](#the-android-crate), and so does [the sandbox crate](#the-sandbox-crate).
+and macOS crates are small and not covered here. The Android, sandbox and Windows
+crates have sections of their own: [Android](#the-android-crate),
+[sandbox](#the-sandbox-crate), [Windows](#the-windows-crate).
 
 `scripts/unsafe-inventory.py` prints every site by file and function, with line
-numbers, and flags any without a note (name `crates/transom-android` or
-`crates/transom-view-sandbox` for those crates'). For each site, check two things:
+numbers, and flags any without a note (name `crates/transom-android`,
+`crates/transom-view-sandbox` or `crates/transom-view-win32` for those crates'). For
+each site, check two things:
 - the note states the real precondition;
 - the code around it actually establishes that precondition.
 
@@ -117,6 +119,26 @@ reaches it; it runs once, before the session starts. Check:
   dangling;
 - each probe's pointers are valid for the call, or deliberately null or zero where the
   kernel refuses before reading them.
+
+## The Windows crate
+
+`crates/transom-view-win32` (about 20 sites, not reviewed by a person either) calls
+Win32 and ntdll for transom-view's clipboard bridge and for the app. No server data
+reaches its `unsafe` code, but the remote picks which of the files a copy offered it
+reads, and those are walked and opened through this crate. Check:
+- `fs.rs`: `open_in` builds its `UNICODE_STRING` from the name it was given (length in
+  bytes, within `u16`), passes the folder's handle as `RootDirectory`, and takes
+  ownership of the new handle only when `NtCreateFile` succeeds; `query` is called only
+  with the structure its class writes; `names` gives `GetFileInformationByHandleEx` a
+  buffer as long as it says, 8-byte aligned. The entries in that buffer are parsed by
+  `dirinfo.rs`, safe code that checks every offset and length (its tests run on any
+  system).
+- `fs.rs` again, for what it promises rather than for memory safety: a folder being
+  walked is held without `FILE_SHARE_DELETE`, its entries are opened relative to that
+  handle with `FILE_OPEN_REPARSE_POINT`, a reparse point that is a name surrogate is
+  never followed, and a file is read only while its `FileId` is the one offered.
+- `clipboard.rs` and `wer.rs`: plain calls; the format name passed to Windows is
+  NUL-terminated.
 
 ## Tools
 

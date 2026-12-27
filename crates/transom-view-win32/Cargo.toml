@@ -1,0 +1,28 @@
+[package]
+name = "transom-view-win32"
+description = "Win32 calls for transom-view: the clipboard's sequence number and formats, file identity, handle-based folder walks, error reporting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# windows-sys: the clipboard's sequence number and formats, file IDs and directory
+# listings by handle, opening a file relative to its folder (NtCreateFile), and turning
+# off Windows Error Reporting. Already in the tree through transom-view-freerdp.
+windows-sys = { version = "0.101", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_ErrorReporting",
+    "Win32_System_IO",
+] }
+
+[lints]
+workspace = true

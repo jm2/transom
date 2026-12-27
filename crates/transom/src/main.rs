@@ -25,7 +25,7 @@ fn main() -> gtk::glib::ExitCode {
         std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
         transom_android::init_fonts();
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     disable_core_dumps();
     // Before GTK or FreeRDP load any DLL.
     transom_view_freerdp::restrict_dll_search();
@@ -51,14 +51,20 @@ impl std::io::Write for SystemLog {
     }
 }
 
+/// `TRANSOM_CORE_DUMPS=1` keeps core dumps (and on Windows, error reports), for
+/// debugging a crash.
+#[cfg(any(unix, windows))]
+fn core_dumps_wanted() -> bool {
+    std::env::var_os("TRANSOM_CORE_DUMPS").is_some_and(|v| v == "1")
+}
+
 /// No core dumps: one would hold the session's password, and whatever else was in
-/// memory, in a file (or systemd-coredump's store) that outlives the session.
-/// `TRANSOM_CORE_DUMPS=1` keeps them, for debugging a crash. Only the soft limit is
-/// lowered, so programs Transom starts can raise it again.
+/// memory, in a file (or systemd-coredump's store) that outlives the session. Only the
+/// soft limit is lowered, so programs Transom starts can raise it again.
 #[cfg(unix)]
 fn disable_core_dumps() {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
-    if std::env::var_os("TRANSOM_CORE_DUMPS").is_some_and(|v| v == "1") {
+    if core_dumps_wanted() {
         return;
     }
     let limit = Rlimit {
@@ -67,5 +73,19 @@ fn disable_core_dumps() {
     };
     if let Err(e) = setrlimit(Resource::Core, limit) {
         tracing::warn!("couldn't turn off core dumps: {e}");
+    }
+}
+
+/// No Windows Error Reporting dumps, for the same reason. This sets the process's error
+/// mode, which ends with the process and which programs Transom starts inherit (and
+/// can change), rather than excluding transom.exe in the registry, which would outlast
+/// it: see [`transom_view_win32::disable_error_reporting`].
+#[cfg(windows)]
+fn disable_core_dumps() {
+    if core_dumps_wanted() {
+        return;
+    }
+    if let Err(e) = transom_view_win32::disable_error_reporting() {
+        tracing::warn!("couldn't turn off Windows Error Reporting: {e}");
     }
 }

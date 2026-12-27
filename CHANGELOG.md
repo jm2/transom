@@ -74,6 +74,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drive letter), and for each one plugged in during the session. Only the folders the
   connection lists are shared now. The Flatpak's sandbox has no other volumes to share,
   unless it was given access to them.
+- Clipboard on Windows: a copy made while the remote computer is reading the clipboard
+  is no longer sent to it, and entries that password managers mark as hidden from
+  clipboard monitors, or as kept out of the clipboard history or the cloud clipboard,
+  are recognised: they're neither offered nor sent to the remote computer
+  ([#21](https://github.com/jm2/transom/issues/21)).
+- Clipboard files on Windows: copied folders are walked through folder handles, so a
+  folder swapped for a junction or link during the walk isn't followed, and a file
+  replaced after the copy isn't read, whether by a link or by another file.
+- Windows: Transom turns off Windows Error Reporting for its own crashes, so no crash
+  dump holds the session's password. Set `TRANSOM_CORE_DUMPS=1` to keep them when
+  debugging a crash.
+- Windows installer: an install for all users in a folder outside Program Files is
+  made changeable only by administrators. Before, a folder such as `C:\Transom` let
+  every account replace the DLLs Transom loads.
 
 ## [0.2.1] — 2026-12-24
 

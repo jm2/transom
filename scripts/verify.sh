@@ -50,7 +50,7 @@ python3 -I scripts/test_bundled_versions.py
 python3 -I scripts/test_workflow_pins.py
 
 step "unsafe sites justified (docs/unsafe-review.md)"
-summary=$(python3 -I scripts/unsafe-inventory.py crates/transom-view-freerdp crates/transom-android crates/transom-view-sandbox | tail -1)
+summary=$(python3 -I scripts/unsafe-inventory.py crates/transom-view-freerdp crates/transom-android crates/transom-view-sandbox crates/transom-view-win32 | tail -1)
 echo "$summary"
 [[ $summary == *"; 0 without"* ]] || {
     echo "every unsafe site needs its own SAFETY note: run scripts/unsafe-inventory.py for the ones marked !" >&2
