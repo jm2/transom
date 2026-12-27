@@ -163,7 +163,7 @@ fn main() -> ExitCode {
         flag("--trust"),
     ) else {
         eprintln!(
-            "usage: inputtest HOST[:PORT] USER --password-file F --trust SHA256 [--wait-ms N]"
+            "usage: inputtest HOST[:PORT] USER --password-file F --trust SHA256 [--wait-ms N] [--engine freerdp|ironrdp]"
         );
         return ExitCode::from(2);
     };
@@ -207,15 +207,19 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
+    let engine: Box<dyn RdpEngine> = if flag("--engine").as_deref() == Some("ironrdp") {
+        Box::new(transom_view_ironrdp::IronRdpEngine::new())
+    } else {
+        Box::new(FreeRdpEngine::new(dir.path()))
+    };
     let (tx, rx) = mpsc::channel();
-    let handle =
-        match FreeRdpEngine::new(dir.path()).connect(config, Box::new(move |e| drop(tx.send(e)))) {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::FAILURE;
-            }
-        };
+    let handle = match engine.connect(config, Box::new(move |e| drop(tx.send(e)))) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut connected_at = None;
     loop {

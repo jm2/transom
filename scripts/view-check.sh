@@ -14,7 +14,7 @@ source scripts/lib/target.sh
 cargo build -q -p transom-view --example transom-view-demo
 tag=$TARGET-$(echo "$SCALE" | tr . _)
 podman run --rm --network host --userns=keep-id \
-    -e SCALE="$SCALE" -e MONITOR="$MONITOR" -e TRANSOM_CHECK_INVALIDATE -e SCALE2 -e SCALE2_AFTER \
+    -e SCALE="$SCALE" -e MONITOR="$MONITOR" -e TRANSOM_CHECK_INVALIDATE -e SCALE2 -e SCALE2_AFTER -e RUST_LOG \
     -v "$PWD/target/debug:/demo:ro,Z" \
     -v "$PWD/tests/servers/view-check/inner.sh:/inner.sh:ro,Z" \
     -v "$STATE:/state:Z" \

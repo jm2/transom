@@ -13,8 +13,11 @@ adw.workspace = true
 gtk.workspace = true
 tracing.workspace = true
 transom-view.workspace = true
+# The `logging` feature: the subscriber, with the cap on libraries that log secrets.
+transom-view-core = { workspace = true, features = ["logging"] }
 transom-view-freerdp.workspace = true
-# tracing-subscriber: RUST_LOG-controlled logging to stderr.
+# tracing-subscriber: RUST_LOG-controlled logging to stderr (installed through
+# transom_view_core::logging; "ansi" for colour).
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi"] }
 
 [target.'cfg(unix)'.dependencies]

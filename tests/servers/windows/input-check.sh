@@ -26,7 +26,7 @@ cargo build -q -p transom-view-freerdp --example inputtest
 # The client connects first (creating or reattaching the rdp session), the probe starts
 # inside that session, and the script is sent after --wait-ms.
 target/debug/examples/inputtest "$T_ADDR" "$T_USER" --password-file "$T_PW" --trust "$T_FP" \
-    --wait-ms 12000 > "$STATE/inputtest.log" 2>&1 &
+    --wait-ms 12000 --engine "$ENGINE" > "$STATE/inputtest.log" 2>&1 &
 client=$!
 sleep 3
 start_probe 40
@@ -45,7 +45,7 @@ podman run --rm --network host --userns=keep-id \
     -v "$STATE:/state:Z" \
     --entrypoint /inner.sh transom-test-grd \
     "$T_ADDR" "$T_USER" --password-file /state/target.pw --trust "$T_FP" \
-    --size 1200x800 --quit-after-ms 20000 >"$STATE/widget-input.log" 2>&1 &
+    --size 1200x800 --quit-after-ms 20000 --engine "$ENGINE" >"$STATE/widget-input.log" 2>&1 &
 demo=$!
 sleep 7
 start_probe 30

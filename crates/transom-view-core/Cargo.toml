@@ -8,15 +8,25 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# `logging`: the subscriber the app and the example programs install, which caps
+# libraries that log secrets (sspi) whatever RUST_LOG says.
+logging = ["dep:tracing", "dep:tracing-subscriber"]
+
 [dependencies]
 secrecy.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { version = "0.3", optional = true, default-features = false, features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
 proptest.workspace = true
+# The `logging` module's tests run without the feature, too.
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 
 [lints]
 workspace = true

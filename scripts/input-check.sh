@@ -8,9 +8,11 @@
 #
 #   scripts/input-check.sh                 # grd (scripts/test-servers.sh up)
 #   TARGET=win11 scripts/input-check.sh    # or server (scripts/winvm.sh)
+#   ENGINE=ironrdp scripts/input-check.sh  # the IronRDP engine (#20; grd, no app pass)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib/target.sh
+ENGINE=${ENGINE:-freerdp}
 if [[ $T_KIND == windows ]]; then
     source tests/servers/windows/input-check.sh
     exit
@@ -19,7 +21,7 @@ cargo build -q -p transom-view-freerdp --example inputtest
 fp=$(podman logs transom-grd 2>&1 | sed -n 's/^TLS fingerprint: //p' | tail -1)
 podman exec transom-grd rm -f /tmp/input-probe.log
 target/debug/examples/inputtest localhost:13389 transom \
-    --password-file "$STATE/grd.pw" --trust "$fp" --wait-ms 6000 &
+    --password-file "$STATE/grd.pw" --trust "$fp" --wait-ms 6000 --engine "$ENGINE" &
 client=$!
 sleep 2.5
 # Start the probe inside the remote session (same Wayland display and session bus
@@ -49,7 +51,7 @@ podman run --rm --network host --userns=keep-id \
     -v "$STATE:/state:Z" \
     --entrypoint /inner.sh transom-test-grd \
     localhost:13389 transom --password-file /state/grd.pw --trust "$fp" \
-    --size 1200x800 --quit-after-ms 12000 >"$STATE/widget-input.log" 2>&1 &
+    --size 1200x800 --quit-after-ms 12000 --engine "$ENGINE" >"$STATE/widget-input.log" 2>&1 &
 demo=$!
 sleep 5
 podman exec -d transom-grd bash -c '
@@ -63,6 +65,10 @@ podman exec transom-grd cat /tmp/input-probe.log > "$STATE/input-probe-widget.lo
 grep -q "injected" "$STATE/widget-input.log" || { echo "injection failed:"; tail -20 "$STATE/widget-input.log"; exit 1; }
 python3 -I tests/servers/grd-headless/probe/check-input.py --widget "$STATE/input-probe-widget.log"
 
+if [[ $ENGINE != freerdp ]]; then
+    echo "--- app path skipped: the app can't choose the $ENGINE engine yet"
+    exit 0
+fi
 # --- Third pass: through the app, with two tabs open. Keys the app or its widgets have
 # shortcuts for (tab switching, F10) must still reach the focused session.
 echo "--- app path (shortcut keys with two tabs open)"
