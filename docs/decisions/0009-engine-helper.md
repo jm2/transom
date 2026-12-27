@@ -1,0 +1,199 @@
+# 0009 — The engine in a helper process (Linux)
+
+- Status: accepted (step 1 of #18: the process split; the sandbox is the next step)
+- Date: 2026-12-27
+
+## Context
+
+FreeRDP (the protocol, its codecs and every channel), FFmpeg's H.264 decoder and VA-API
+run on a thread inside Transom's process, next to the keyring, the certificate trust
+store and the devices a profile shares. A memory-safety bug a server can trigger in any
+of them runs with the user's privileges (docs/security.md, "Where the RDP engine runs").
+
+The engine API is already message-shaped: `EngineCommand`s go in and `EngineEvent`s
+come out (`transom-view-core/src/engine.rs`). Most of a protocol between two processes
+is there. A few things can't cross as they are: the shared framebuffer, dmabufs, the
+reply channels inside prompts, the waker, and passwords.
+
+## Decision
+
+### The boundary
+
+- **One helper process per session**, `transom-engine` (crate `crates/transom-engine`,
+  Apache-2.0). It runs `transom-view-freerdp` and nothing else: no GTK, no keyring, no
+  trust store, no saved connections.
+- **The UI process keeps everything else.** It decides about certificates (the helper
+  only asks), stores passwords, renders, and owns the local clipboard and the files
+  copied through it.
+- **`HelperEngine` implements `RdpEngine`** (crate `transom-view-ipc`), so
+  `TransomView` and the app don't change: `view.connect_session(&engine, config)` works
+  the same with either engine.
+- **Spawning needs no `unsafe`.** The UI makes a socketpair and gives one end to the
+  child as its stdin (`Stdio::from(OwnedFd)`). The helper moves it off fd 0 and puts
+  `/dev/null` there, so nothing that reads stdin can take protocol bytes.
+- **The helper's environment is cleared** to a short list: logging, locale, `HOME`,
+  `TMPDIR`, a CA bundle the user chose, Kerberos' `KRB5CCNAME` and `KRB5_CONFIG`,
+  `FLATPAK_ID`, and the pcscd, CUPS and PulseAudio variables only for a profile that
+  uses them. Notably not `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY` or `WAYLAND_DISPLAY`. The
+  environment is not containment (a library can still find the session bus by its
+  default path); the sandbox is.
+- **Where the helper is:** next to the running executable (`/app/bin` in the Flatpak,
+  `usr/bin` in the AppImage, `/usr/bin` in the packages).
+  `TRANSOM_ENGINE_HELPER=/path` overrides it, for development and tests.
+- **During the transition, in-process stays the default.** `TRANSOM_ENGINE=helper`
+  makes the app use the helper; the examples take `--helper`. Connections that share
+  USB devices stay in-process (see Deferred). Linux only.
+
+### The protocol
+
+`transom-view-ipc` holds both sides of it. It has no `unsafe` (the workspace denies it)
+and no new dependencies.
+
+- **Framing:** a `u32` length, a `u8` message type, then the body. Every type has a hard
+  size cap, checked before its body is read: 64 bytes for most, 64 KiB for text, 4 MiB
+  for a band of pixels, 64 MiB for clipboard data (`MAX_CLIP_BYTES`).
+- **Encoding: a small hand-written codec**, little-endian, with `u32`-prefixed strings,
+  byte strings and lists. Every length and count is checked against its own limit as it
+  is read, before anything is allocated. It needs no dependency. postcard with serde
+  would have needed wire copies of most core types (they don't derive serde), and its
+  limits would be checks after decoding. The format is private to two binaries built
+  from the same source, so it needs no compatibility story: the helper must answer with
+  the same protocol version and build, or the session doesn't start.
+- **`decode(&[u8])` is a pure function**, for property tests and the fuzz target in
+  `fuzz/`.
+
+What crosses, and how:
+
+| In process | Over the socket |
+|---|---|
+| `EngineCommand` | One message per variant, as it is |
+| `EngineEvent` (most) | One message per variant, as it is |
+| `SessionConfig`, with `SecretString` passwords | Once, in the first message (`Start`); never on argv or in the environment. The buffers that held it are zeroed. |
+| `connect`'s `Result` | `Started`, the helper's first message: `connect` waits for it (10 s at most), so an invalid host or an outdated FreeRDP is still an error from `connect`, as in-process |
+| `SharedFrame` (`Arc<Mutex<FrameData>>`) | The UI keeps its own `SharedFrame`; the helper sends the damaged pixels (`Pixels`, then `FrameUpdate`; below) |
+| `VideoUpdate` (dmabuf fds and a keepalive) | Nothing: the helper decodes H.264 in software (below) |
+| `AuthRequest`, `CertPrompt`, `GatewayMessage` (a `SyncSender` inside) | The request with an id; the UI makes its own reply channel and sends the answer back (`AuthReply`, `CertReply`, `GatewayReply`). Dropping the request answers "cancel", "reject" or "decline", as in-process |
+| `Waker::wake` | Nothing: commands go straight to the socket |
+| `Waker::abort` | `Disconnect` crosses as a command, and the helper aborts FreeRDP itself. The UI also starts a deadline (5 s): a helper still running then is killed |
+| `Finished` | Set when the helper process has exited and been reaped |
+
+No file descriptors cross in this version. When they do (dmabufs, USB devices), they go
+with rustix's `sendmsg`/`recvmsg` and `SCM_RIGHTS`, which are safe functions.
+
+### Frames
+
+The helper sends damage inline over the socket. For each frame update it locks its
+framebuffer, copies the damaged rectangles out (clipped to the frame), unlocks it, and
+sends them as `Pixels { frame size, rectangle, rows }` messages of at most 4 MiB (a large
+rectangle goes as bands of rows), then `FrameUpdate { damage }`. The UI copies each band
+into its own frame and passes `FrameUpdate` on to the view.
+
+- **Flow control is the socket.** One thread in the helper sends, and the socket's
+  buffer is the only queue. While a write waits for the UI, frame updates merge in an
+  `EventQueue` in the helper, the same merging the in-process queue does for a busy UI.
+  Pixels are read from the framebuffer when they're sent, not when they were damaged, so
+  a slow UI gets the latest picture, not a backlog. No acknowledgement is needed.
+- **Neither side holds a frame lock while waiting for the other.** The helper copies
+  out under FreeRDP's frame lock and writes without it; the UI reads a whole message
+  before it locks its frame.
+- **An idle session costs nothing**: every thread on both sides sleeps in a blocking
+  read or wait.
+
+Measured in the build container (Ubuntu 26.04, 4 shared cores), CPU time per update for
+three ways to move pixels between processes, against the in-process copy:
+
+| Update | Bytes | In-process copy | Inline over the socket | memfd, pwrite/pread per row | memfd as a packed buffer, pwritev/preadv, ack |
+|---|---|---|---|---|---|
+| Full 3840×2160 frame | 33.2 MB | 3.2–5.0 ms | 17–36 ms | 16–18 ms | 14 ms |
+| A 1600×1000 window | 6.4 MB | 0.5 ms | 1.9–3.9 ms | 2.0–2.6 ms | 1.3 ms |
+| 64 glyphs, 16×32 each | 0.13 MB | 0.01 ms | 0.04–0.08 ms | 0.8–1.0 ms | 0.64 ms |
+| One line, 1600×32 | 0.2 MB | 0.005 ms | 0.06–0.10 ms | 0.07–0.17 ms | 0.04 ms |
+
+(Ranges are over runs; other builds shared the machine.)
+
+- **Inline is cheapest for the common case**, small updates (typing, a terminal, a
+  cursor), and simplest. It costs about four copies of a large update: out of the
+  framebuffer, into and out of the kernel, into the UI's frame.
+- **A memfd framebuffer mapped by both processes** (the issue's first idea) would need
+  `mmap`, which is `unsafe`. Without it, a memfd means `pread`/`pwrite`, a system call
+  per row of each rectangle, which loses badly on many small rectangles. As a packed
+  transfer buffer with vectored I/O it saves about a fifth on full frames, but needs an
+  acknowledgement per update and a buffer the size of the desktop.
+- **For full-screen video at 4K this is a real cost** (around 0.5 core at 30 frames a
+  second, on top of decoding). If it shows in profiles, the next step is the packed
+  memfd for large updates only, keeping small ones inline.
+
+**Hardware video: software decoding in the helper, for now.** In helper mode the UI asks
+for `VideoDecode::Software`, and the helper drops any video layers. Passing VA-API's
+dmabufs back needs `SCM_RIGHTS`, a release message in place of the `keepalive`, and the
+GPU's render node in the helper's sandbox. Nothing here has a GPU to test that on, so it
+is deferred. Builds without FFmpeg's software H.264 (the Flatpak and the AppImage today)
+get RemoteFX and progressive in helper mode, not H.264.
+
+### The helper is untrusted
+
+Once the engine runs in its own process, a compromised helper is the attacker the UI
+defends against. Every message from it is bounded before the UI acts on it:
+
+- a message larger than its type's cap, an unknown type, a string that isn't UTF-8 or
+  is longer than 64 KiB, a list longer than its limit, or bytes left over: the session
+  ends;
+- a desktop size must pass `remote_desktop_size_ok`, the same limit the engine puts on
+  a server;
+- a `Pixels` rectangle must lie inside the frame size it names, and carry exactly its
+  area in bytes; `FrameUpdate` damage is at most `MAX_DAMAGE_RECTS` rectangles, each
+  clipped to the UI's own frame;
+- a pointer image is at most 512×512, with exactly its size in bytes;
+- at most 4 prompts wait for the user at once.
+
+Anything else ends the session with an error and kills the helper. The decoder is
+property-tested with random input, and has a fuzz target.
+
+### Failures
+
+- **The helper exits, crashes or is killed:** the UI reads end-of-file, reaps it, and
+  ends the session with an error that says so ("the engine process stopped: signal 11"),
+  unless the helper said why first. A helper that has closed its socket gets 5 s to
+  exit before it is killed.
+- **The helper sends garbage:** the session ends with a protocol error, and the helper
+  is killed.
+- **The UI goes away:** the helper reads end-of-file, disconnects and exits.
+- **Nothing hangs.** The UI's threads wait only on the socket, the user's answer to a
+  prompt, or the deadline; the view never waits on the helper. `EngineHandle::shutdown`
+  and `Finished` behave as in-process.
+
+### Containment: the next step
+
+The helper computes a `SandboxPolicy` for the session before it connects: the folders
+shared as drives (read-write), FreeRDP's own configuration folder, serial ports, the
+pcscd, CUPS and PulseAudio sockets when the profile uses them, and the Kerberos ticket
+cache. The sandbox (landlock, seccomp, no new privileges, no session bus or display)
+applies it at one marked place in the helper, before it connects. **Until then nothing
+is applied**, and the helper logs that it runs unconfined: the split alone doesn't
+contain an exploit.
+
+### What a compromised helper still holds
+
+Even sandboxed, the helper has what the session needs:
+
+- the session itself: the remote desktop, the input sent to it, and the clipboard and
+  folders the profile shares;
+- the session's passwords (server and RD Gateway);
+- with Kerberos, the ticket cache: tickets for other services, too;
+- the network.
+
+It doesn't have the saved passwords of other connections, the trust store, the user's
+files beyond the shared folders, or the display.
+
+## Deferred
+
+- **macOS** (an XPC service under App Sandbox, which needs signing) and **Windows** (an
+  AppContainer or low-integrity process, with devices brokered by the app).
+- **Zero-copy video** in helper mode: dmabufs over `SCM_RIGHTS` with a release message.
+- **USB devices.** FreeRDP's URBDRC opens devices itself through libusb. To run in a
+  sandbox, it must accept file descriptors the UI opened (`libusb_wrap_sys_device`),
+  which is an upstream patch. Until then, connections that share USB devices run
+  in-process even when the helper is chosen.
+- **A shared-memory transfer** for large updates, if the copies show in profiles.
+- **Making the helper the default**, once the sandbox is applied and every check
+  script passes through it.
