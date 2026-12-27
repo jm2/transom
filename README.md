@@ -424,8 +424,9 @@ with `TARGET=grd|win11|server`.
 ## License
 
 - The **transom-view** libraries (`transom-view-core`, `transom-view-freerdp`,
-  `transom-view`, `transom-view-capi`, `transom-view-win32`, `transom-view-sandbox`) are
-  licensed under the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)).
+  `transom-view`, `transom-view-capi`, `transom-view-win32`, `transom-view-sandbox`,
+  `transom-view-ipc`) and the engine's helper process (`transom-engine`) are licensed
+  under the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)).
 - The **Transom** application (`crates/transom`, `crates/transom-macos`,
   `crates/transom-android`, `build-aux/android/`, `data/`) is
   licensed under the GNU General Public License, version 3 or (at your option) any later

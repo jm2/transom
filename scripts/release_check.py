@@ -38,11 +38,13 @@ RPM_SPEC = Path("build-aux/rpm/transom.spec")
 PACKAGE_NAMES = (
     "transom",
     "transom-android",
+    "transom-engine",
     "transom-macos",
     "transom-view",
     "transom-view-capi",
     "transom-view-core",
     "transom-view-freerdp",
+    "transom-view-ipc",
     "transom-view-sandbox",
     "transom-view-win32",
 )
