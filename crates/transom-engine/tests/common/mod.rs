@@ -83,6 +83,7 @@ pub fn disconnected(rx: &Receiver<EngineEvent>) -> DisconnectReason {
 }
 
 /// The pids of this process's `transom-engine` children.
+#[cfg(target_os = "linux")]
 pub fn helper_pids() -> Vec<u32> {
     let me = std::process::id();
     let mut pids = Vec::new();
@@ -101,4 +102,25 @@ pub fn helper_pids() -> Vec<u32> {
         }
     }
     pids
+}
+
+/// The pids of this process's `transom-engine` children, from `pgrep` (no `/proc` on
+/// macOS and the BSDs).
+#[cfg(not(target_os = "linux"))]
+pub fn helper_pids() -> Vec<u32> {
+    let out = std::process::Command::new("pgrep")
+        .args([
+            "-P",
+            &std::process::id().to_string(),
+            "-x",
+            "transom-engine",
+        ])
+        .output()
+        .expect("pgrep");
+    // pgrep exits 1 when nothing matches.
+    assert!(out.status.code().is_some_and(|c| c <= 1), "pgrep: {out:?}");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().parse().unwrap())
+        .collect()
 }
