@@ -20,7 +20,9 @@
 # ~/.cache/transom and checked against its SHA-256 (APPIMAGE_RUNTIME names a local
 # copy instead, checked the same way). The AppDir:
 #   AppRun, io.github.jm2.Transom.desktop and .png, .DirIcon   (the entry points)
-#   usr/bin/                transom, gdk-pixbuf-query-loaders (AppRun runs it)
+#   usr/bin/                transom, transom-engine (the engine in a helper process,
+#                           built next to BINARY), gdk-pixbuf-query-loaders (AppRun
+#                           runs it)
 #   usr/lib/*.so*           every library those and the modules need, except the
 #                           host's (build-aux/appimage/excludelist: glibc, the
 #                           graphics stack, ...), each with RUNPATH $ORIGIN
@@ -36,6 +38,7 @@ usage="usage: build-appimage.sh BINARY FREERDP OUTPUT"
 BIN=${1:?$usage}
 FREERDP=${2:?$usage}
 OUT=${3:?$usage}
+HELPER=$(dirname "$BIN")/transom-engine
 ID=io.github.jm2.Transom
 ARCH=$(uname -m)
 # https://github.com/AppImage/type2-runtime/releases
@@ -114,6 +117,8 @@ bundle_libs() {
 # ---- programs, modules, data ----
 info "assembling the AppDir"
 install -Dm755 "$BIN" "$APPDIR/usr/bin/transom"
+[[ -f $HELPER ]] || fail "no $HELPER: build it with cargo build --release -p transom-engine"
+install -Dm755 "$HELPER" "$APPDIR/usr/bin/transom-engine"
 copy "$PIXBUF/gdk-pixbuf-query-loaders" usr/bin/gdk-pixbuf-query-loaders
 install -m755 build-aux/appimage/AppRun "$APPDIR/AppRun"
 
@@ -156,7 +161,7 @@ ln -s "$ID.png" "$APPDIR/.DirIcon"
 
 # ---- libraries ----
 info "bundling libraries"
-bundle_libs "$BIN" "$PIXBUF/gdk-pixbuf-query-loaders" "${modules[@]}"
+bundle_libs "$BIN" "$HELPER" "$PIXBUF/gdk-pixbuf-query-loaders" "${modules[@]}"
 info "bundled $(find "$APPDIR/usr/lib" -maxdepth 1 -name '*.so*' | wc -l) libraries"
 # The FreeRDP built from source, never another copy (Debian's, say).
 for so in libfreerdp3.so.3 libfreerdp-client3.so.3 libwinpr3.so.3; do

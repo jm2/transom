@@ -58,10 +58,11 @@ CFG
 # Fedora's Rust flags (debuginfo for the -debuginfo package, frame pointers, ...), as
 # %%cargo_build would set them; %%check uses the same so nothing is rebuilt.
 export RUSTFLAGS="%{?build_rustflags}"
-cargo build --release --locked --offline -p transom
+cargo build --release --locked --offline -p transom -p transom-engine
 
 %install
 install -Dm755 target/release/transom %{buildroot}%{_bindir}/transom
+install -Dm755 target/release/transom-engine %{buildroot}%{_bindir}/transom-engine
 install -Dm644 data/io.github.jm2.Transom.desktop %{buildroot}%{_datadir}/applications/io.github.jm2.Transom.desktop
 install -Dm644 data/io.github.jm2.Transom.metainfo.xml %{buildroot}%{_metainfodir}/io.github.jm2.Transom.metainfo.xml
 install -Dm644 data/io.github.jm2.Transom.mime.xml %{buildroot}%{_datadir}/mime/packages/io.github.jm2.Transom.xml
@@ -79,6 +80,7 @@ cargo test --release --locked --offline -p transom-view-core
 %license COPYING LICENSE-APACHE build-aux/packaging/RUST-CRATE-LICENSES.txt
 %doc README.md CHANGELOG.md
 %{_bindir}/transom
+%{_bindir}/transom-engine
 %{_datadir}/applications/io.github.jm2.Transom.desktop
 %{_metainfodir}/io.github.jm2.Transom.metainfo.xml
 %{_datadir}/mime/packages/io.github.jm2.Transom.xml

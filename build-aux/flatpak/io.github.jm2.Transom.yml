@@ -128,8 +128,10 @@ modules:
         CARGO_HOME: /run/build/transom/cargo
         CARGO_NET_OFFLINE: "true"
     build-commands:
-      - cargo --offline build --release --locked -p transom
+      - cargo --offline build --release --locked -p transom -p transom-engine
       - install -Dm755 target/release/transom /app/bin/transom
+      # The engine in a helper process (TRANSOM_ENGINE=helper, ADR 0009), found next to transom.
+      - install -Dm755 target/release/transom-engine /app/bin/transom-engine
       - install -Dm644 data/io.github.jm2.Transom.desktop /app/share/applications/io.github.jm2.Transom.desktop
       - install -Dm644 data/io.github.jm2.Transom.metainfo.xml /app/share/metainfo/io.github.jm2.Transom.metainfo.xml
       - install -Dm644 data/io.github.jm2.Transom.mime.xml /app/share/mime/packages/io.github.jm2.Transom.xml
