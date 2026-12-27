@@ -17,8 +17,9 @@ use secrecy::ExposeSecret;
 use transom_view_core::config::{CertPolicy, SecurityMode, SessionConfig};
 use transom_view_core::engine::{
     AuthKind, AuthRequest, CertDecision, CertPrompt, ConnectStage, Credentials, DisconnectReason,
-    EngineCommand, EngineError, EngineEvent, EngineHandle, EventSink, Finished, InputEvent,
-    MouseButton, PointerEvent, PointerImage, RdpEngine, Rect, SharedFrame, Waker,
+    EngineCommand, EngineError, EngineEvent, EngineHandle, EventSink, Finished, GatewayMessage,
+    GatewayMessageKind, InputEvent, MouseButton, PointerEvent, PointerImage, RdpEngine, Rect,
+    SharedFrame, Waker,
 };
 use transom_view_core::geometry::{ScaleFactors, Size};
 use transom_view_core::monitors::{self, RemoteMonitor};
@@ -210,6 +211,8 @@ pub(crate) struct State {
     kerberos_tried: [AtomicBool; 2],
     cert_rejected: AtomicBool,
     auth_cancelled: AtomicBool,
+    /// The user declined the RD Gateway's consent message.
+    gateway_declined: AtomicBool,
     /// The credentials for the remote computer this session already has (the saved
     /// or supplied password, or what the user entered for a gateway that shares
     /// them). Handed to FreeRDP only when it asks for them, which tells us how they
@@ -353,6 +356,7 @@ fn run(
         kerberos_tried: [AtomicBool::new(false), AtomicBool::new(false)],
         cert_rejected: AtomicBool::new(false),
         auth_cancelled: AtomicBool::new(false),
+        gateway_declined: AtomicBool::new(false),
         credentials: Mutex::new(credentials),
         clip: Default::default(),
         disp_seen: AtomicBool::new(false),
@@ -583,6 +587,7 @@ unsafe fn rcg_refused(ctx: *mut ffi::rdpContext, state: &State) -> bool {
     rcg && !state.aborted()
         && !state.cert_rejected.load(Ordering::SeqCst)
         && !state.auth_cancelled.load(Ordering::SeqCst)
+        && !state.gateway_declined.load(Ordering::SeqCst)
         && ["TRANSPORT", "NEGO", "SECURITY"]
             .iter()
             .any(|k| name.contains(k))
@@ -607,7 +612,8 @@ unsafe fn classify_error(ctx: *mut ffi::rdpContext, state: &State) -> Disconnect
     if state.cert_rejected.load(Ordering::SeqCst) {
         return DisconnectReason::CertificateRejected;
     }
-    if state.auth_cancelled.load(Ordering::SeqCst) {
+    if state.auth_cancelled.load(Ordering::SeqCst) || state.gateway_declined.load(Ordering::SeqCst)
+    {
         return DisconnectReason::Local;
     }
     if let Some(why) = state
@@ -953,6 +959,9 @@ unsafe extern "C" fn client_new(
         (*instance).AuthenticateEx = Some(authenticate_ex);
         (*instance).VerifyCertificateEx = Some(verify_certificate_ex);
         (*instance).VerifyChangedCertificateEx = Some(verify_changed_certificate_ex);
+        // Not FreeRDP's default, which prints the message to stdout and reads the
+        // answer from stdin.
+        (*instance).PresentGatewayMessage = Some(present_gateway_message);
         (*instance).Redirect = Some(redirect);
     }
     TRUE
@@ -1690,6 +1699,105 @@ unsafe extern "C" fn verify_changed_certificate_ex(
     }
 }
 
+/// The most of an RD Gateway message read, in bytes: MS-TSGU's limit
+/// (`TSG_MESSAGING_MAX_MESSAGE_LENGTH`), which FreeRDP enforces over RPC; the HTTP
+/// transport's 16-bit length can't go past it either. Only a guard, then.
+const MAX_GATEWAY_MESSAGE_BYTES: usize = 65536;
+/// The most characters of one shown: as many as that many bytes hold, so a message
+/// within the limit is shown whole.
+const MAX_GATEWAY_MESSAGE_CHARS: usize = MAX_GATEWAY_MESSAGE_BYTES / 2;
+
+/// An RD Gateway message, UTF-16LE as the gateway sent it, as text to show: up to the
+/// first NUL (if any) and at most [`MAX_GATEWAY_MESSAGE_BYTES`], invalid UTF-16
+/// replaced, then without control and invisible characters
+/// (`text::message_for_display`).
+fn gateway_text(utf16le: &[u8]) -> String {
+    let units = utf16le[..utf16le.len().min(MAX_GATEWAY_MESSAGE_BYTES)]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&b| u16::from_le_bytes(b))
+        .take_while(|&u| u != 0);
+    let raw: String = char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    transom_view_core::text::message_for_display(&raw, MAX_GATEWAY_MESSAGE_CHARS)
+}
+
+/// FreeRDP's `PresentGatewayMessage`: an RD Gateway's consent or service message
+/// (MS-TSGU; over HTTP, in the tunnel response or a service message packet). FreeRDP
+/// calls it on the thread reading from the gateway: for a consent message while
+/// connecting, for a service message at any time. TRUE goes on; FALSE ends the
+/// connection.
+///
+/// A message that needs consent waits for the user's answer, like a certificate prompt
+/// (an abort or disconnect ends the wait, and declines). Any other is shown without
+/// waiting: the session goes on whatever the user does with it.
+unsafe extern "C" fn present_gateway_message(
+    instance: *mut ffi::freerdp,
+    kind: u32,
+    display_mandatory: ffi::BOOL,
+    consent_mandatory: ffi::BOOL,
+    length: usize,
+    message: *const ffi::WCHAR,
+) -> ffi::BOOL {
+    // SAFETY: FreeRDP passes a valid instance with our context. `message` is null for
+    // an empty message, or points at the `length` bytes of the string inside the
+    // gateway's packet, which FreeRDP checked are there; at most that many are read,
+    // as bytes, since the string needn't be 2-byte aligned in the packet.
+    unsafe {
+        let ctx = (*instance).context;
+        let Some(state) = state(ctx) else {
+            return FALSE;
+        };
+        let bytes: &[u8] = if message.is_null() {
+            &[]
+        } else {
+            std::slice::from_raw_parts(message.cast(), length.min(MAX_GATEWAY_MESSAGE_BYTES))
+        };
+        let gateway = cstr_lossy(ffi::freerdp_settings_get_string(
+            (*ctx).settings,
+            ffi::FreeRDP_GatewayHostname,
+        ));
+        let (tx, rx) = mpsc::sync_channel(1);
+        let msg = GatewayMessage {
+            kind: if kind == ffi::GATEWAY_MESSAGE_CONSENT {
+                GatewayMessageKind::Consent
+            } else {
+                GatewayMessageKind::Service
+            },
+            gateway,
+            text: gateway_text(bytes),
+            display_required: display_mandatory != 0,
+            consent_required: consent_mandatory != 0,
+            reply: tx,
+        };
+        tracing::info!(
+            kind = ?msg.kind,
+            consent_required = msg.consent_required,
+            display_required = msg.display_required,
+            chars = msg.text.chars().count(),
+            "message from the RD Gateway"
+        );
+        if !msg.consent_required {
+            // Nothing to wait for; an empty notice isn't worth showing.
+            if !msg.text.is_empty() {
+                state.emit(EngineEvent::GatewayMessage(msg));
+            }
+            return TRUE;
+        }
+        state.emit(EngineEvent::GatewayMessage(msg));
+        if state.wait_reply(&rx) == Some(true) {
+            tracing::info!("the user accepted the RD Gateway's terms");
+            TRUE
+        } else {
+            tracing::info!("the RD Gateway's terms were declined; not connecting");
+            state.gateway_declined.store(true, Ordering::SeqCst);
+            FALSE
+        }
+    }
+}
+
 // ---- painting ----------------------------------------------------------------------
 
 /// The primary surface's window, which holds its invalid region; null if GDI has no
@@ -2132,5 +2240,35 @@ mod tests {
             "{}",
             FreeRdpEngine::freerdp_version()
         );
+    }
+
+    fn utf16le(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn a_gateway_message_is_decoded_and_cleaned() {
+        let mut m = utf16le("Terms of use\r\n\r\nOnly \u{202E}authorised use.\u{200B}\r\n");
+        assert_eq!(gateway_text(&m), "Terms of use\n\nOnly authorised use.");
+        // Up to a NUL terminator, as FreeRDP's own clients read it; an odd last byte
+        // and invalid UTF-16 (a lone surrogate) don't get through as themselves.
+        m.extend_from_slice(&[0, 0]);
+        m.extend(utf16le("hidden"));
+        assert_eq!(gateway_text(&m), "Terms of use\n\nOnly authorised use.");
+        let mut odd = utf16le("ok\u{1F600}");
+        odd.push(b'x');
+        assert_eq!(gateway_text(&odd), "ok\u{1F600}");
+        assert_eq!(gateway_text(&[0x41, 0, 0x00, 0xD8, 0x42, 0]), "A\u{FFFD}B");
+        assert_eq!(gateway_text(&[]), "");
+    }
+
+    #[test]
+    fn a_gateway_message_is_bounded() {
+        // As much as MS-TSGU allows is shown whole; no more than that is read.
+        let full = utf16le(&"a".repeat(MAX_GATEWAY_MESSAGE_CHARS));
+        assert_eq!(full.len(), MAX_GATEWAY_MESSAGE_BYTES);
+        assert_eq!(gateway_text(&full).len(), MAX_GATEWAY_MESSAGE_CHARS);
+        let over = utf16le(&"b".repeat(MAX_GATEWAY_MESSAGE_CHARS * 3));
+        assert_eq!(gateway_text(&over).len(), MAX_GATEWAY_MESSAGE_CHARS);
     }
 }
