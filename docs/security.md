@@ -337,6 +337,15 @@ administrator should create `C:\ProgramData\FreeRDP` and `C:\clang64` and let on
 administrators write to them. Making the packages do this, or building FreeRDP without
 these paths, is still to do.
 
+The Windows installer puts an install for all users in Program Files by default, which only
+administrators can change. Installing for all users anywhere else, it makes the install
+folder belong to Administrators and lets only them and SYSTEM change it, before any
+file goes in: a folder an administrator makes elsewhere, such as `C:\Transom`, lets every
+account change what is in it, and Transom loads the DLLs and modules installed there.
+Files already in the folder with permissions of their own keep them. Setup stops if the
+folder can't be locked (on a drive without permissions, such as FAT) or is a link. An
+install for the current user only is left as it is.
+
 ## The engine's `unsafe` code
 
 Transom's Rust code denies `unsafe` everywhere except where it calls C: the FreeRDP

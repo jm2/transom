@@ -5,7 +5,8 @@
 ; so GLib and GTK find their data from their own DLL location (no environment).
 ; Registers the rdp: URL scheme and .rdp files (Microsoft's connection files).
 ; Installing for all users, locks down FreeRDP's machine-wide configuration folder
-; ([Code], LockFolder).
+; ([Code], LockFolder), and the install folder if it isn't in Program Files ([Code],
+; PrepareToInstall).
 ;
 ; Preprocessor defines (iscc /D…):
 ;   AppVersion        Cargo package version, e.g. "0.1.0"
@@ -182,6 +183,20 @@ begin
     Log(Format('icacls "%s" %s failed (%d)', [Dir, Params, Code]));
 end;
 
+// Dir (a folder) belongs to Administrators, inherits nothing, and gives full control
+// to Administrators and SYSTEM and read access to Users; what is in it inherits that,
+// unless it has permissions of its own.
+function LockPermissions(const Dir: String): Boolean;
+begin
+  // Owner first, so that a previous owner loses its implicit right to change the
+  // permissions; /reset drops entries added to the folder itself.
+  Result := Icacls(Dir, '/setowner *S-1-5-32-544') and Icacls(Dir, '/reset') and
+    Icacls(Dir, '/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F ' +
+      '*S-1-5-32-545:(OI)(CI)RX');
+  if Result then
+    Log('Locked ' + Dir);
+end;
+
 function LockFolder(const Dir: String): Boolean;
 var
   Attrs: Cardinal;
@@ -210,13 +225,48 @@ begin
     Log('Could not create ' + Dir);
     Exit;
   end;
-  // Owner first, so that a previous owner loses its implicit right to change the
-  // permissions; /reset drops entries added to the folder itself.
-  Result := Icacls(Dir, '/setowner *S-1-5-32-544') and Icacls(Dir, '/reset') and
-    Icacls(Dir, '/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F ' +
-      '*S-1-5-32-545:(OI)(CI)RX');
-  if Result then
-    Log('Locked ' + Dir);
+  Result := LockPermissions(Dir);
+end;
+
+// The install folder, installing for all users anywhere but Program Files
+// (docs/security.md). A folder an administrator makes elsewhere, such as C:\Transom,
+// inherits permissions that let every account change what is in it, and transom.exe
+// loads the DLLs and modules installed there: another account could run its code as
+// whoever starts Transom. So lock {app} as LockFolder locks the configuration folders,
+// before any file is installed: every file in it inherits that, and so do the files of
+// an earlier install there, unless they have permissions of their own. A link in the
+// folder's place isn't removed (it may be where the administrator chose to install):
+// setup stops instead, as it does when the folder can't be locked (on a drive without
+// permissions, such as FAT). Installs for the current user only (by default in their
+// AppData\Local\Programs) are left as they are.
+function InProgramFiles(const Dir: String): Boolean;
+var
+  Path: String;
+begin
+  Path := Lowercase(AddBackslash(ExpandFileName(Dir)));
+  Result := (Pos(Lowercase(AddBackslash(ExpandConstant('{commonpf32}'))), Path) = 1) or
+    (IsWin64 and (Pos(Lowercase(AddBackslash(ExpandConstant('{commonpf64}'))), Path) = 1));
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  App: String;
+  Attrs: Cardinal;
+begin
+  Result := '';
+  App := ExpandConstant('{app}');
+  if not IsAdminInstallMode or InProgramFiles(App) then
+    Exit;
+  Attrs := GetFileAttributesW(App);
+  if (Attrs <> $FFFFFFFF) and ((Attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0) then
+    Log(App + ' is a link')
+  else if not ForceDirectories(App) then
+    Log('Could not create ' + App)
+  else if LockPermissions(App) then
+    Exit;
+  Result := 'Setup couldn''t make ' + App + ' changeable only by administrators (the ' +
+    'setup log says why), so other accounts could change the programs in it. Install ' +
+    'Transom in Program Files, or in a folder on an NTFS drive that isn''t a link.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

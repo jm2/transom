@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Windows: Transom turns off Windows Error Reporting for its own crashes, so no crash
   dump holds the session's password. Set `TRANSOM_CORE_DUMPS=1` to keep them when
   debugging a crash.
+- Windows installer: an install for all users in a folder outside Program Files is
+  made changeable only by administrators. Before, a folder such as `C:\Transom` let
+  every account replace the DLLs Transom loads.
 
 ## [0.2.1] — 2026-12-24
 
