@@ -103,6 +103,17 @@ What Transom protects, from whom, and where it falls short. Report problems as
   but xdg-desktop-portal then refuses the app's requests outside Flatpak.) On Windows,
   Windows Error Reporting isn't affected. On Android, a crash report (tombstone) holds
   the crashing thread's stack and registers, not the whole memory.
+- FreeRDP keeps the passwords it is given in its settings, and in a copy it starts each
+  server redirection from. Transom clears both (FreeRDP zeroes them as it frees them)
+  once FreeRDP is done with them: the RD Gateway's once the tunnel is open, and the
+  server's once the server has signed you in (the client has confirmed its
+  capabilities; NLA and, without NLA, the logon information that carries the password
+  are done). When FreeRDP needs one again, for a redirection, a reconnection, or RPC
+  over HTTP signing in to the gateway again on a new channel, it asks Transom, which
+  gives it the session's own copy (kept as a `secrecy` secret, zeroed when the session
+  ends) or asks you. FreeRDP's NLA state still holds a copy of the server credentials
+  until the session ends or FreeRDP connects again, and Transom can't reach it. An
+  empty password (Kerberos single sign-on: use the ticket) stays.
 - FreeRDP's packet traces (`WLOG_LEVEL=TRACE`) include the password: don't enable them
   for a connection you care about.
 - The remote computer can read your clipboard only while the session has focus (in

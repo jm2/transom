@@ -3,7 +3,8 @@
  * scripts/redirect-check.sh: TLS security only, any user and password accepted, and
  * once a client is active it gets a Server Redirection PDU whose target address is
  * TARGET. A client that follows them all never stops connecting. One line on stdout
- * per connection and per redirection sent.
+ * per connection, sign-in (whether the client sent a password, never what it is) and
+ * redirection sent.
  *
  *   redirector PORT CERT.pem KEY.pem TARGET
  *
@@ -27,10 +28,14 @@ static const char* key_file;
 static const char* target;
 static int connections;
 
-/* FreeRDP ends the connection without one. */
+/* Says whether the client sent a password (TLS security: in its Client Info PDU), so
+ * the check sees that it still signs in after each redirection. FreeRDP ends the
+ * connection without a PostConnect. */
 static BOOL on_post_connect(freerdp_peer* client)
 {
-	(void)client;
+	const char* pw = freerdp_settings_get_string(client->context->settings, FreeRDP_Password);
+	printf("signed in %s a password\n", pw && *pw ? "with" : "without");
+	fflush(stdout);
 	return TRUE;
 }
 

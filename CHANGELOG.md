@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that computer and the connection it came from, so you can tell which computer you
   are typing into. Before, only a password prompt named it. The view has a new
   `redirected` signal for this.
+- FreeRDP no longer holds the session's passwords once it is done with them: the RD
+  Gateway's from when the tunnel is open, and the server's from when the server has
+  signed you in. Before, both stayed in FreeRDP's settings, and in the copy it starts a
+  redirection from, until the session ended. When FreeRDP needs one again (a
+  redirection, a reconnection, RPC over HTTP signing in to the gateway again), Transom
+  gives it the session's own copy or asks, as for the first sign-in.
+  `scripts/redirect-check.sh` checks the server's against a fake server, which also
+  sees each redirected connection sign in with it; the gateway's is untested here.
 
 ## [0.2.1] — 2026-12-24
 
