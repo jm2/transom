@@ -56,7 +56,11 @@ What Transom protects, from whom, and where it falls short. Report problems as
   certificate takes a click, not Enter. A remembered certificate that changes is
   refused unless you explicitly accept it, and accepting is styled as the dangerous
   choice. A server that redirects the connection to another computer can't vouch for
-  that computer's certificate; it's checked like any other.
+  that computer's certificate; it's checked like any other. A connection follows at
+  most five redirections and ends at the sixth, so two servers (or one redirecting to
+  itself) can't keep Transom connecting forever. The session's tab names the computer
+  it was redirected to, and the connection it came from (the name only if it is a host
+  name or address, like any name from a file or link).
 - Remembered certificates are kept in `known-hosts.toml` in Transom's configuration
   folder, which Transom windows and processes share without dropping each other's
   entries (each change re-reads the file). If it can't be used at startup, Transom says
@@ -91,7 +95,12 @@ What Transom protects, from whom, and where it falls short. Report problems as
   Android, Transom's own storage, encrypted with a key that Android's Keystore holds)
   only when you ask: Remember Password is off by default, and logging in with it off
   forgets a saved one, as does Forget Saved Password in the connection editor. They are
-  never passed on a command line or in the environment.
+  never passed on a command line or in the environment. On Linux, Transom reads a saved
+  password from libsecret as bytes, which libsecret keeps in memory it locks into RAM
+  and zeroes when freed (where it can lock memory at all), and copies it once, into a
+  `secrecy` secret, zeroed when dropped. Saving one still leaves one copy that isn't
+  zeroed, made on the way into libsecret; GLib's conversion of the string can't be
+  avoided without unsafe code in the app.
 - On Linux and macOS, Transom turns off core dumps, which would hold the session's
   password (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). It does so with the
   core size limit, which systemd-coredump honours; a crash collector that ignores the
@@ -99,6 +108,17 @@ What Transom protects, from whom, and where it falls short. Report problems as
   but xdg-desktop-portal then refuses the app's requests outside Flatpak.) On Windows,
   Windows Error Reporting isn't affected. On Android, a crash report (tombstone) holds
   the crashing thread's stack and registers, not the whole memory.
+- FreeRDP keeps the passwords it is given in its settings, and in a copy it starts each
+  server redirection from. Transom clears both (FreeRDP zeroes them as it frees them)
+  once FreeRDP is done with them: the RD Gateway's once the tunnel is open, and the
+  server's once the server has signed you in (the client has confirmed its
+  capabilities; NLA and, without NLA, the logon information that carries the password
+  are done). When FreeRDP needs one again, for a redirection, a reconnection, or RPC
+  over HTTP signing in to the gateway again on a new channel, it asks Transom, which
+  gives it the session's own copy (kept as a `secrecy` secret, zeroed when the session
+  ends) or asks you. FreeRDP's NLA state still holds a copy of the server credentials
+  until the session ends or FreeRDP connects again, and Transom can't reach it. An
+  empty password (Kerberos single sign-on: use the ticket) stays.
 - FreeRDP's packet traces (`WLOG_LEVEL=TRACE`) include the password: don't enable them
   for a connection you care about.
 - The remote computer can read your clipboard only while the session has focus (in
@@ -224,7 +244,10 @@ its parsers: a PNG a server puts on the clipboard is passed undecoded to the
 application you paste it into (bitmaps are converted by Transom's own Rust code), and
 reaches GDK's PNG loader (libpng) only when another session's server asks for it, after
 its size is checked. A memory-safety bug a server can trigger in any of them runs with
-Transom's privileges, next to your saved passwords and certificate trust.
+Transom's privileges, next to your saved passwords and certificate trust. The first
+time hardware H.264 decoding fails (VA-API can't decode what the server sent, or a
+decoder can't be created), the rest of the session decodes in software, so a server
+can't run the driver's error paths again with each surface it creates.
 
 | Package | What contains an exploited engine |
 |---|---|

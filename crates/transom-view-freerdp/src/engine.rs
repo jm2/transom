@@ -8,13 +8,13 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use secrecy::ExposeSecret;
-use transom_view_core::config::{CertPolicy, SecurityMode, SessionConfig};
+use transom_view_core::config::{CertPolicy, GatewayConfig, SecurityMode, SessionConfig};
 use transom_view_core::engine::{
     AuthKind, AuthRequest, CertDecision, CertPrompt, ConnectStage, Credentials, DisconnectReason,
     EngineCommand, EngineError, EngineEvent, EngineHandle, EventSink, Finished, InputEvent,
@@ -39,6 +39,11 @@ const FALSE: ffi::BOOL = 0;
 const LAYOUT_MIN_INTERVAL: Duration = Duration::from_millis(200);
 /// How often blocked prompts re-check for an abort.
 const PROMPT_POLL: Duration = Duration::from_millis(100);
+/// Server redirections followed per connection, as the IronRDP engine does: two
+/// servers can't bounce the client between them forever. FreeRDP follows a
+/// redirection that arrives while connecting from inside that connection attempt, so
+/// this also bounds how deep that recursion goes.
+const MAX_REDIRECTIONS: u32 = 5;
 
 /// FreeRDP 3 backend.
 #[derive(Debug, Clone)]
@@ -215,12 +220,19 @@ pub(crate) struct State {
     /// them). Handed to FreeRDP only when it asks for them, which tells us how they
     /// will be used: see `authenticate_ex`.
     credentials: Mutex<Option<Credentials>>,
+    /// What the user entered for an RD Gateway that doesn't share the session's
+    /// credentials, for when FreeRDP asks for them again ([`known_gateway_credentials`]).
+    gateway_credentials: Mutex<Option<Credentials>>,
     pub(crate) clip: crate::cliprdr::ClipState,
     /// Set when the first Display Control channel connects; another one later
     /// means FreeRDP followed a redirection.
     disp_seen: AtomicBool,
     /// The last [`ConnectStage`] reported (as `u8`; `u8::MAX`: none yet).
     stage: AtomicU8,
+    /// Server redirections FreeRDP has followed (`redirect`). Each connection the
+    /// UI starts has its own `State`, so the count starts again there, and not on
+    /// FreeRDP's own hops.
+    redirections: AtomicU32,
 }
 
 impl State {
@@ -354,9 +366,11 @@ fn run(
         cert_rejected: AtomicBool::new(false),
         auth_cancelled: AtomicBool::new(false),
         credentials: Mutex::new(credentials),
+        gateway_credentials: Mutex::new(None),
         clip: Default::default(),
         disp_seen: AtomicBool::new(false),
         stage: AtomicU8::new(u8::MAX),
+        redirections: AtomicU32::new(0),
     });
     // SAFETY: `session` upholds FreeRDP's lifecycle; `state` outlives the context.
     let reason = unsafe { session(&state, &rx, &waker, &config_dir) };
@@ -556,6 +570,14 @@ unsafe fn event_loop(
             }
             if ffi::freerdp_shall_disconnect_context(ctx) != 0 {
                 return classify_error(ctx, state);
+            }
+            // The RD Gateway can make FreeRDP sign in to it again mid-session (RPC
+            // over HTTP replaces its OUT channel now and then), asking
+            // `authenticate_ex` and keeping the answer. Done with it again by now.
+            if state.config.gateway.is_some() && !forget_logged(ctx, &[Password::Gateway]) {
+                return DisconnectReason::Protocol(
+                    "couldn't clear the RD Gateway password from FreeRDP's settings".into(),
+                );
             }
         }
     }
@@ -958,6 +980,18 @@ unsafe extern "C" fn client_new(
     TRUE
 }
 
+/// Count one more server redirection in `count`: `Err` with why it's refused once
+/// there have been more than [`MAX_REDIRECTIONS`].
+fn count_redirection(count: &AtomicU32) -> Result<(), String> {
+    let n = count.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+    if n > MAX_REDIRECTIONS {
+        return Err(format!(
+            "the server redirected the connection more than {MAX_REDIRECTIONS} times"
+        ));
+    }
+    Ok(())
+}
+
 /// FreeRDP is following a Server Redirection PDU: it has applied the new target and
 /// is about to connect to it (or, for a one-time RDSTLS token, back to the broker).
 unsafe extern "C" fn redirect(instance: *mut ffi::freerdp) -> ffi::BOOL {
@@ -967,6 +1001,10 @@ unsafe extern "C" fn redirect(instance: *mut ffi::freerdp) -> ffi::BOOL {
         let Some(state) = state(ctx) else {
             return FALSE;
         };
+        if let Err(why) = count_redirection(&state.redirections) {
+            refuse(ctx, state, why);
+            return FALSE;
+        }
         // The new connection reads FreeRDP's system configuration again.
         if let Err(why) = crate::sysconfig::check() {
             refuse(ctx, state, why);
@@ -1089,32 +1127,129 @@ fn report_stage(state: &State, stage: ConnectStage) {
     }
 }
 
-/// Clears the server password FreeRDP holds from an earlier connection attempt (a
-/// saved one `authenticate_ex` gave it for NLA, or one the user typed). FreeRDP keeps
-/// it, and on the next attempt (its own retry after a connection lost while
-/// connecting, or a server redirection) skips asking `authenticate_ex` for TLS or
-/// legacy RDP security when it has one: it would send it straight to whoever answers,
-/// which can decline NLA, with no prompt. Cleared, FreeRDP asks again, and
-/// `authenticate_ex` decides for that attempt. A redirection's own password (the
-/// broker's cookie for the target) is a separate setting and stays. So does an empty
-/// one, Kerberos single sign-on's "use the ticket cache": it has nothing to give away,
-/// and without it a retry would ask for a password the ticket covers.
+/// A password FreeRDP keeps in its settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Password {
+    /// The remote computer's: for NLA, or the Client Info PDU without it.
+    Server,
+    /// The RD Gateway's: for its HTTP or RPC sign-in (NTLM or Kerberos).
+    Gateway,
+}
+
+impl Password {
+    fn key(self) -> ffi::FreeRDP_Settings_Keys_String {
+        match self {
+            Self::Server => ffi::FreeRDP_Password,
+            Self::Gateway => ffi::FreeRDP_GatewayPassword,
+        }
+    }
+}
+
+/// The passwords FreeRDP has no more use for once a connection attempt enters
+/// `state`. It opens the RD Gateway tunnel during negotiation (NEGO), before anything
+/// goes to the server, so past NEGO the tunnel is up. The server's goes once the
+/// client has confirmed the server's capabilities (FINALIZATION_SYNC, the first of the
+/// states FreeRDP counts as active, where `freerdp_connect` returns and `post_connect`
+/// runs): NLA, the Client Info PDU and licensing are done by then, and the rest of
+/// the connection sequence (finalization, ending at ACTIVE, which a server can hold
+/// back) doesn't use it. Whatever needs a password later asks `authenticate_ex` for
+/// it, which hands over the credentials the session has, or asks the user: a server
+/// redirection or FreeRDP's own reconnection (each a new attempt, starting at NEGO,
+/// with the gateway asked again), and the gateway's sign-in on a replacement RPC OUT
+/// channel (see `event_loop`).
+fn done_with(state: ffi::CONNECTION_STATE) -> &'static [Password] {
+    match state {
+        ffi::CONNECTION_STATE_INITIAL | ffi::CONNECTION_STATE_NEGO => &[],
+        ffi::CONNECTION_STATE_FINALIZATION_SYNC..=ffi::CONNECTION_STATE_ACTIVE => {
+            &[Password::Server, Password::Gateway]
+        }
+        _ => &[Password::Gateway],
+    }
+}
+
+/// Clears the passwords `which` from FreeRDP's settings, and with `backup` from the
+/// copy of the settings FreeRDP starts each server redirection from. It makes that
+/// copy before connecting, so it has the gateway password `apply_settings` set, and
+/// puts each password `authenticate_ex` gives it there too. The copy is cleared with
+/// `freerdp_persist_credentials`, which copies the user names, domains and passwords
+/// of both from the settings into it (after `authenticate_ex`, FreeRDP copies the
+/// user name and domain there itself). Setting a string to null frees it with
+/// `winpr_zfree`, which zeroes it first; so does replacing one in the copy.
+///
+/// An empty password stays: Kerberos single sign-on's "use the ticket cache" has
+/// nothing to give away, and without it FreeRDP's own retry would ask for a password
+/// the ticket covers. It stays out of the copy, as FreeRDP keeps it out, so a
+/// redirection asks `authenticate_ex` as it did. A redirection's own password (the
+/// broker's cookie for the target) is a separate setting and stays too.
+///
+/// `Ok`: the ones there were to clear. `Err`: FreeRDP couldn't.
 ///
 /// # Safety
 /// `ctx` is a live FreeRDP context, used on the thread that's connecting it.
-unsafe fn forget_server_password(ctx: *mut ffi::rdpContext) -> bool {
+unsafe fn forget(
+    ctx: *mut ffi::rdpContext,
+    which: &[Password],
+    backup: bool,
+) -> Result<Vec<Password>, ()> {
     // SAFETY: per the contract, `ctx` and its settings are valid, and a string setting
-    // is null or NUL-terminated. Setting one to null frees it with `winpr_zfree`, which
-    // zeroes it first.
+    // is null or NUL-terminated (the settings outlive both calls: nothing here
+    // replaces them).
     unsafe {
         let s = (*ctx).settings;
         if s.is_null() {
-            return false;
+            return Err(());
         }
-        let current = ffi::freerdp_settings_get_string(s, ffi::FreeRDP_Password);
-        current.is_null()
-            || *current == 0
-            || ffi::freerdp_settings_set_string(s, ffi::FreeRDP_Password, ptr::null()) != 0
+        let held = |p: Password| {
+            let v = ffi::freerdp_settings_get_string(s, p.key());
+            !v.is_null() && *v != 0
+        };
+        let mut cleared = Vec::new();
+        for &p in which {
+            if held(p) {
+                if ffi::freerdp_settings_set_string(s, p.key(), ptr::null()) == 0 {
+                    return Err(());
+                }
+                cleared.push(p);
+            }
+        }
+        if backup && !cleared.is_empty() {
+            let v = ffi::freerdp_settings_get_string(s, ffi::FreeRDP_Password);
+            let kerberos = !v.is_null() && *v == 0;
+            let set =
+                |v: *const c_char| ffi::freerdp_settings_set_string(s, ffi::FreeRDP_Password, v);
+            if kerberos && set(ptr::null()) == 0 {
+                return Err(());
+            }
+            let ok = ffi::freerdp_persist_credentials(ctx) != 0;
+            if kerberos && set(c"".as_ptr()) == 0 {
+                return Err(());
+            }
+            if !ok {
+                return Err(());
+            }
+        }
+        Ok(cleared)
+    }
+}
+
+/// [`forget`] with the copy, logging what it cleared (never the password). `false`:
+/// FreeRDP couldn't clear one.
+///
+/// # Safety
+/// As for [`forget`].
+unsafe fn forget_logged(ctx: *mut ffi::rdpContext, which: &[Password]) -> bool {
+    // SAFETY: forwarded contract.
+    match unsafe { forget(ctx, which, true) } {
+        Ok(cleared) => {
+            if !cleared.is_empty() {
+                tracing::debug!(?cleared, "passwords cleared from FreeRDP's settings");
+            }
+            true
+        }
+        Err(()) => {
+            tracing::error!(?which, "couldn't clear passwords from FreeRDP's settings");
+            false
+        }
     }
 }
 
@@ -1127,9 +1262,29 @@ unsafe extern "C" fn on_state_change(ctx: *mut c_void, e: *const StateChangedArg
             return;
         }
         // Every connection attempt starts here: the first, FreeRDP's own retry after
-        // a connection lost while connecting, and each server redirection.
-        if (*e).new_state == ffi::CONNECTION_STATE_NEGO && !forget_server_password(ctx.cast()) {
-            tracing::error!("couldn't clear the password of an earlier attempt; stopping");
+        // a connection lost while connecting, and each server redirection. The server
+        // password of an earlier attempt (a saved one `authenticate_ex` gave it for
+        // NLA, or one the user typed) may still be there: when the attempt ended
+        // before signing in (`done_with`), or from FreeRDP's copy, which a
+        // redirection starts from.
+        // With one, FreeRDP skips asking `authenticate_ex` for TLS or legacy RDP
+        // security: it would send it straight to whoever answers, which can decline
+        // NLA, with no prompt. Cleared, FreeRDP asks again, and `authenticate_ex`
+        // decides for this attempt.
+        if (*e).new_state == ffi::CONNECTION_STATE_NEGO {
+            match forget(ctx.cast(), &[Password::Server], false) {
+                Ok(cleared) if !cleared.is_empty() => {
+                    tracing::debug!("cleared the server password of an earlier attempt");
+                }
+                Ok(_) => {}
+                Err(()) => {
+                    tracing::error!("couldn't clear the password of an earlier attempt; stopping");
+                    ffi::freerdp_abort_connect_context(ctx.cast());
+                    return;
+                }
+            }
+        }
+        if !forget_logged(ctx.cast(), done_with((*e).new_state)) {
             ffi::freerdp_abort_connect_context(ctx.cast());
             return;
         }
@@ -1448,6 +1603,30 @@ fn rdpear_available() -> bool {
     })
 }
 
+/// The RD Gateway credentials the session has: the session's own when the gateway
+/// shares them (`session`: the saved or supplied password, or what the user entered),
+/// otherwise what the user `entered` for the gateway, or the gateway's configured
+/// ones. `None` without a user name and a password, which FreeRDP needs both of.
+fn known_gateway_credentials(
+    gw: &GatewayConfig,
+    session: Option<Credentials>,
+    entered: Option<Credentials>,
+) -> Option<Credentials> {
+    let configured = || {
+        Some(Credentials {
+            username: gw.username.clone()?,
+            domain: gw.domain.clone(),
+            password: gw.password.clone()?,
+        })
+    };
+    let c = if gw.same_credentials {
+        session
+    } else {
+        entered.or_else(configured)
+    };
+    c.filter(|c| !c.username.is_empty())
+}
+
 unsafe extern "C" fn authenticate_ex(
     instance: *mut ffi::freerdp,
     username: *mut *mut c_char,
@@ -1466,6 +1645,32 @@ unsafe extern "C" fn authenticate_ex(
             _ => AuthKind::Server,
         };
         let gateway = kind == AuthKind::Gateway;
+        // The gateway credentials the session has, which FreeRDP no longer does
+        // (`done_with`): a redirection or reconnection opens a new tunnel, and RPC
+        // over HTTP signs in again on a replacement OUT channel. The gateway gets
+        // NTLM or Kerberos, never the password itself.
+        if gateway
+            && let Some(gw) = &state.config.gateway
+            && let Some(c) = known_gateway_credentials(
+                gw,
+                state
+                    .credentials
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+                state
+                    .gateway_credentials
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            )
+        {
+            tracing::debug!(?reason, "giving the RD Gateway the credentials it had");
+            let ok = replace_cstring(username, &c.username)
+                && replace_cstring(domain, c.domain.as_deref().unwrap_or(""))
+                && replace_cstring(password, c.password.expose_secret());
+            return if ok { TRUE } else { FALSE };
+        }
         // Kerberos single sign-on: answer the first request of each kind (server, and
         // the RD Gateway when there is one) with empty credentials so NLA uses the ticket
         // cache (FreeRDP: "empty credentials = proceed without"). A second request of
@@ -1563,6 +1768,11 @@ unsafe extern "C" fn authenticate_ex(
                     .is_some_and(|g| g.same_credentials);
                 if !gateway || shared {
                     *state.credentials.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+                } else {
+                    *state
+                        .gateway_credentials
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(c);
                 }
                 if ok { TRUE } else { FALSE }
             }
@@ -2116,6 +2326,235 @@ unsafe fn send_ctrl_alt_del(input: *mut ffi::rdpInput) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirections_past_the_limit_are_refused() {
+        let count = AtomicU32::new(0);
+        for _ in 0..MAX_REDIRECTIONS {
+            assert_eq!(count_redirection(&count), Ok(()));
+        }
+        let refused = Err("the server redirected the connection more than 5 times".into());
+        assert_eq!(count_redirection(&count), refused);
+        // However long the server keeps trying (FreeRDP stops at the first refusal).
+        assert_eq!(count_redirection(&count), refused);
+        // A new connection has a new count.
+        assert_eq!(count_redirection(&AtomicU32::new(0)), Ok(()));
+    }
+
+    #[test]
+    fn passwords_go_once_freerdp_is_done_with_them() {
+        use Password::{Gateway, Server};
+        assert_eq!(done_with(ffi::CONNECTION_STATE_INITIAL), []);
+        // About to open the gateway tunnel; the earlier attempt's server password is
+        // cleared separately.
+        assert_eq!(done_with(ffi::CONNECTION_STATE_NEGO), []);
+        // Past negotiation: the tunnel is up, the server not signed in to yet (the
+        // Client Info PDU carries the password without NLA).
+        for state in [
+            ffi::CONNECTION_STATE_NLA,
+            ffi::CONNECTION_STATE_AAD,
+            ffi::CONNECTION_STATE_MCS_CREATE_REQUEST,
+            ffi::CONNECTION_STATE_SECURE_SETTINGS_EXCHANGE,
+            ffi::CONNECTION_STATE_LICENSING,
+            ffi::CONNECTION_STATE_CAPABILITIES_EXCHANGE_DEMAND_ACTIVE,
+            ffi::CONNECTION_STATE_CAPABILITIES_EXCHANGE_CONFIRM_ACTIVE,
+        ] {
+            assert_eq!(done_with(state), [Gateway], "{state}");
+        }
+        // Capabilities confirmed: signed in, whether or not the server lets the
+        // finalization reach ACTIVE.
+        for state in [
+            ffi::CONNECTION_STATE_FINALIZATION_SYNC,
+            ffi::CONNECTION_STATE_FINALIZATION_FONT_LIST,
+            ffi::CONNECTION_STATE_FINALIZATION_CLIENT_FONT_MAP,
+            ffi::CONNECTION_STATE_ACTIVE,
+        ] {
+            assert_eq!(done_with(state), [Server, Gateway], "{state}");
+        }
+    }
+
+    /// A FreeRDP context of our own, never connected, freed on drop.
+    struct Context(*mut ffi::freerdp);
+
+    impl Context {
+        fn new() -> Self {
+            // SAFETY: plain constructors; the instance is checked before its context
+            // is made, and owned by the returned value from here on.
+            unsafe {
+                let instance = ffi::freerdp_new();
+                assert!(!instance.is_null());
+                let c = Context(instance);
+                assert_ne!(ffi::freerdp_context_new(instance), 0);
+                c
+            }
+        }
+
+        fn ctx(&self) -> *mut ffi::rdpContext {
+            // SAFETY: `new` made the context.
+            unsafe { (*self.0).context }
+        }
+
+        /// `None`: null (not empty).
+        fn get(&self, key: ffi::FreeRDP_Settings_Keys_String) -> Option<String> {
+            // SAFETY: the context's live settings; a string setting is null or
+            // NUL-terminated, and copied here before anything changes it.
+            unsafe {
+                let v = ffi::freerdp_settings_get_string((*self.ctx()).settings, key);
+                (!v.is_null()).then(|| CStr::from_ptr(v).to_string_lossy().into_owned())
+            }
+        }
+
+        fn set(&self, key: ffi::FreeRDP_Settings_Keys_String, v: &CStr) {
+            // SAFETY: as for `get`; FreeRDP copies `v`.
+            let ok = unsafe {
+                ffi::freerdp_settings_set_string((*self.ctx()).settings, key, v.as_ptr())
+            };
+            assert_ne!(ok, 0);
+        }
+
+        /// Copy the settings' credentials into FreeRDP's copy, as it does once
+        /// `authenticate_ex` gives them.
+        fn persist(&self) {
+            // SAFETY: the live context.
+            assert_ne!(unsafe { ffi::freerdp_persist_credentials(self.ctx()) }, 0);
+        }
+
+        /// Start the settings again from FreeRDP's copy, as a redirection does.
+        fn reset(&self) {
+            // SAFETY: the live instance; FreeRDP replaces the context's settings.
+            assert_ne!(unsafe { ffi::freerdp_context_reset(self.0) }, 0);
+        }
+
+        fn forget(&self, which: &[Password], backup: bool) -> Vec<Password> {
+            // SAFETY: the live context, on this thread.
+            unsafe { forget(self.ctx(), which, backup) }.expect("FreeRDP cleared them")
+        }
+    }
+
+    impl Drop for Context {
+        fn drop(&mut self) {
+            // SAFETY: made by `new`, and nothing uses it after this.
+            unsafe {
+                ffi::freerdp_context_free(self.0);
+                ffi::freerdp_free(self.0);
+            }
+        }
+    }
+
+    #[test]
+    fn passwords_are_cleared_from_freerdps_settings_and_its_copy() {
+        use Password::{Gateway, Server};
+        let c = Context::new();
+        c.set(ffi::FreeRDP_Username, c"alice");
+        c.set(ffi::FreeRDP_Password, c"server secret");
+        c.set(ffi::FreeRDP_GatewayUsername, c"alice");
+        c.set(ffi::FreeRDP_GatewayPassword, c"gateway secret");
+        c.persist();
+
+        // The settings alone: the copy brings the password back.
+        assert_eq!(c.forget(&[Server], false), [Server]);
+        assert_eq!(c.get(ffi::FreeRDP_Password), None);
+        c.reset();
+        assert_eq!(
+            c.get(ffi::FreeRDP_Password).as_deref(),
+            Some("server secret")
+        );
+
+        // Both, with the copy: gone after a reset too; the user names stay.
+        assert_eq!(c.forget(&[Server, Gateway], true), [Server, Gateway]);
+        assert_eq!(c.get(ffi::FreeRDP_Password), None);
+        assert_eq!(c.get(ffi::FreeRDP_GatewayPassword), None);
+        c.reset();
+        assert_eq!(c.get(ffi::FreeRDP_Password), None);
+        assert_eq!(c.get(ffi::FreeRDP_GatewayPassword), None);
+        assert_eq!(c.get(ffi::FreeRDP_Username).as_deref(), Some("alice"));
+        assert_eq!(
+            c.get(ffi::FreeRDP_GatewayUsername).as_deref(),
+            Some("alice")
+        );
+        assert_eq!(c.forget(&[Server, Gateway], true), []);
+    }
+
+    #[test]
+    fn the_kerberos_empty_password_stays() {
+        use Password::{Gateway, Server};
+        let c = Context::new();
+        c.set(ffi::FreeRDP_Username, c"alice");
+        c.set(ffi::FreeRDP_Password, c"");
+        c.set(ffi::FreeRDP_GatewayUsername, c"alice");
+        c.set(ffi::FreeRDP_GatewayPassword, c"gateway secret");
+        // Nothing to give away: kept for FreeRDP's own retry.
+        assert_eq!(c.forget(&[Server, Gateway], true), [Gateway]);
+        assert_eq!(c.get(ffi::FreeRDP_Password).as_deref(), Some(""));
+        assert_eq!(c.get(ffi::FreeRDP_GatewayPassword), None);
+        // But not put in the copy, which never had it: a redirection asks
+        // `authenticate_ex`, as before.
+        c.reset();
+        assert_eq!(c.get(ffi::FreeRDP_Password), None);
+        assert_eq!(c.get(ffi::FreeRDP_GatewayPassword), None);
+    }
+
+    #[test]
+    fn the_gateway_gets_the_credentials_the_session_has() {
+        use transom_view_core::secrecy::SecretString;
+        let creds = |u: &str, p: &str| Credentials {
+            username: u.into(),
+            domain: Some("CORP".into()),
+            password: SecretString::from(p.to_string()),
+        };
+        let user = |c: Option<Credentials>| {
+            c.map(|c| (c.username, c.password.expose_secret().to_string()))
+        };
+        let pair = |u: &str, p: &str| Some((u.to_string(), p.to_string()));
+        let mut gw = GatewayConfig {
+            host: "gw.example".into(),
+            port: GatewayConfig::DEFAULT_PORT,
+            username: Some("gwuser".into()),
+            domain: None,
+            password: Some(SecretString::from("configured".to_string())),
+            same_credentials: false,
+        };
+        let session = || Some(creds("alice", "server"));
+        // Its own: what the user entered for it, else the configured ones.
+        assert_eq!(
+            user(known_gateway_credentials(&gw, session(), None)),
+            pair("gwuser", "configured")
+        );
+        assert_eq!(
+            user(known_gateway_credentials(
+                &gw,
+                session(),
+                Some(creds("bob", "typed"))
+            )),
+            pair("bob", "typed")
+        );
+        gw.password = None;
+        assert_eq!(user(known_gateway_credentials(&gw, session(), None)), None);
+        // Shared: the session's, never the gateway's own.
+        gw.same_credentials = true;
+        gw.password = Some(SecretString::from("configured".to_string()));
+        assert_eq!(
+            user(known_gateway_credentials(&gw, session(), None)),
+            pair("alice", "server")
+        );
+        assert_eq!(
+            user(known_gateway_credentials(
+                &gw,
+                None,
+                Some(creds("bob", "x"))
+            )),
+            None
+        );
+        // FreeRDP needs a user name: without one, it asks (Kerberos, or the user).
+        assert_eq!(
+            user(known_gateway_credentials(
+                &gw,
+                Some(creds("", "server")),
+                None
+            )),
+            None
+        );
+    }
 
     #[test]
     fn freerdp_older_than_3_33_1_is_refused() {

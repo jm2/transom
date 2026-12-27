@@ -10,6 +10,7 @@ use transom_view::core::secrecy::SecretString;
 mod imp {
     use std::collections::HashMap;
 
+    use transom_view::core::secrecy::zeroize::Zeroize;
     use transom_view::core::secrecy::{ExposeSecret, SecretString};
 
     fn schema() -> libsecret::Schema {
@@ -26,9 +27,30 @@ mod imp {
         HashMap::from([("profile", profile_id)])
     }
 
+    /// The password libsecret found, as bytes (`secret`), zeroed here once copied into
+    /// the [`SecretString`]: one copy, of exactly its size, so nothing is left behind
+    /// in memory that isn't zeroed. `None` if it isn't UTF-8 (a password Transom
+    /// stored always is).
+    fn password_from(secret: &mut Vec<u8>) -> Option<SecretString> {
+        let password = std::str::from_utf8(secret).ok().map(SecretString::from);
+        secret.zeroize();
+        password
+    }
+
+    // The binary lookup and store: libsecret keeps the password in its own memory,
+    // which it locks into RAM and zeroes when freed (unless it can't lock any: then
+    // it uses ordinary memory, and doesn't), and hands it over as bytes. The plain
+    // ones copy it into a string that is freed without zeroing (and the store into
+    // two more on the way in).
     pub async fn lookup(profile_id: &str) -> Option<SecretString> {
-        match libsecret::password_lookup_future(Some(&schema()), attrs(profile_id)).await {
-            Ok(p) => p.map(|p| SecretString::from(p.to_string())),
+        match libsecret::password_lookup_binary_future(Some(&schema()), attrs(profile_id)).await {
+            Ok(v) => v.and_then(|v| {
+                let password = password_from(&mut v.get());
+                if password.is_none() {
+                    tracing::warn!("the stored password isn't text; ignoring it");
+                }
+                password
+            }),
             Err(e) => {
                 tracing::warn!("secret lookup failed: {e}");
                 None
@@ -41,12 +63,15 @@ mod imp {
         label: &str,
         password: &SecretString,
     ) -> Result<(), String> {
-        libsecret::password_store_future(
+        // What `password_store_future` stores, without its own copy of the password.
+        // Making the value still copies it once on the way to C, unzeroed.
+        let value = libsecret::Value::new(password.expose_secret(), "text/plain");
+        libsecret::password_store_binary_future(
             Some(&schema()),
             attrs(profile_id),
             Some(libsecret::COLLECTION_DEFAULT),
             label,
-            password.expose_secret(),
+            &value,
         )
         .await
         .map_err(|e| e.to_string())
@@ -60,6 +85,24 @@ mod imp {
     }
 
     pub const AVAILABLE: bool = true;
+
+    #[cfg(test)]
+    mod tests {
+        use super::password_from;
+        use transom_view::core::secrecy::ExposeSecret;
+
+        #[test]
+        fn the_password_is_taken_and_its_bytes_zeroed() {
+            let mut secret = "pässwörd".as_bytes().to_vec();
+            let p = password_from(&mut secret).expect("UTF-8");
+            assert_eq!(p.expose_secret(), "pässwörd");
+            assert!(secret.is_empty(), "zeroize clears what it zeroed");
+
+            let mut binary = vec![b'p', 0xff, b'w'];
+            assert!(password_from(&mut binary).is_none());
+            assert!(binary.is_empty());
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
