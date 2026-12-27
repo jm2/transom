@@ -50,25 +50,179 @@ const FILES: bool = !cfg!(target_os = "android");
 /// How long a read of the local clipboard (or the walk of the files on it) may take
 /// before the remote's request is answered with a failure.
 const LOCAL_READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// The clipboard type KDE's password managers and KeePassXC put on secrets. macOS's
+/// The clipboard types password managers put on secrets: KDE's password managers'
+/// and KeePassXC's, and Windows' `ExcludeClipboardContentFromMonitorProcessing` (GDK
+/// names a registered Windows format `application/x.windows.` and its name). macOS's
 /// markers aren't visible through GDK: see [`PlatformClipboard`].
-const CONCEALED_TYPES: &[&str] = &["x-kde-passwordManagerHint"];
+const CONCEALED_TYPES: &[&str] = &[
+    "x-kde-passwordManagerHint",
+    "application/x.windows.ExcludeClipboardContentFromMonitorProcessing",
+];
+/// The Windows formats that say whether the content may go into the clipboard history
+/// and the cloud clipboard, by name and as GDK names them. Their data is a DWORD, 0 for
+/// no: password managers put that on secrets, and such content isn't offered or sent to
+/// the remote either. Other values don't conceal anything.
+const OPT_OUT_TYPES: &[(&str, &str)] = &[
+    (
+        "CanIncludeInClipboardHistory",
+        "application/x.windows.CanIncludeInClipboardHistory",
+    ),
+    (
+        "CanUploadToCloudClipboard",
+        "application/x.windows.CanUploadToCloudClipboard",
+    ),
+];
 
 /// What the system clipboard reports that GDK doesn't, from the function given to
-/// [`TransomView::set_platform_clipboard`].
+/// [`TransomView::set_platform_clipboard`]. On Windows the view asks the system itself
+/// unless the application gives such a function.
 ///
 /// On macOS GDK sees neither the markers password managers put on secrets
 /// (`org.nspasteboard.ConcealedType`, which it maps to `application/octet-stream`)
-/// nor pasteboard changes made while the application stays active.
+/// nor pasteboard changes made while the application stays active. On Windows GDK
+/// reports every change, but only once its main loop gets to it, and reads the
+/// clipboard on a thread of its own: the clipboard's sequence number shows a change
+/// GDK hasn't reported yet, or one made during a read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PlatformClipboard {
     /// The content is marked concealed or transient (a password manager's secret):
     /// it is neither offered nor sent to the remote.
     pub concealed: bool,
     /// A counter that changes whenever the clipboard's content does (macOS:
-    /// `NSPasteboard.changeCount`). A change GDK didn't report is treated as a new
-    /// copy: announced, and not served under the previous announcement.
+    /// `NSPasteboard.changeCount`; Windows: the clipboard's sequence number). A change
+    /// GDK didn't report is treated as a new copy: not served under the previous
+    /// announcement, and on macOS announced. A read during which it changes isn't
+    /// served.
     pub change_count: Option<i64>,
+}
+
+/// Without a function from the application: on Windows, what the system clipboard
+/// holds now (its sequence number, and the marker for content clipboard monitors must
+/// ignore, checked without opening the clipboard); elsewhere nothing.
+fn system_clipboard() -> PlatformClipboard {
+    #[cfg(windows)]
+    {
+        use transom_view_win32::clipboard::{has_format, sequence_number};
+        PlatformClipboard {
+            concealed: has_format("ExcludeClipboardContentFromMonitorProcessing"),
+            // 0: this process can't see the clipboard (another window station).
+            change_count: Some(sequence_number()).filter(|&n| n != 0).map(i64::from),
+        }
+    }
+    #[cfg(not(windows))]
+    PlatformClipboard::default()
+}
+
+/// Whether the system clipboard holds the registered Windows format `name` now (not
+/// what GDK last saw). Always false elsewhere.
+fn system_has_format(name: &str) -> bool {
+    #[cfg(windows)]
+    return transom_view_win32::clipboard::has_format(name);
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        false
+    }
+}
+
+/// How GDK reports changes to the system clipboard, which decides what a change count
+/// GDK hasn't seen means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reports {
+    /// Every change, late (Windows). GDK's clipboard thread is told of each change and
+    /// GDK's main loop reports it when it gets to it; meanwhile the count is ahead, and
+    /// the clipboard holds something that wasn't announced: reads are refused until
+    /// GDK's report, which announces it.
+    ///
+    /// While GDK holds a copy made in this process, the count is ignored: reads come
+    /// from that copy, not the system clipboard, and another program's change is
+    /// reported (ending the hold, and the reads started under it) before a read could
+    /// return it. GDK writes such a copy to the system clipboard on its own thread,
+    /// when it can open it (a second or more later if another program has it open),
+    /// and moves the count by one for emptying it, one per format and more when Windows
+    /// adds formats of its own; nothing reports when that's done. So the exact count
+    /// macOS's own writes produce ([`Reports::Partial`]) can't be expected here.
+    Late,
+    /// Not every change (macOS): GDK checks the pasteboard only when the application
+    /// becomes active. A change it didn't report is a copy made elsewhere: it's
+    /// announced. GDK writes a copy made in this process once, after reporting it (one
+    /// more), which is accepted.
+    Partial,
+}
+
+impl Default for Reports {
+    fn default() -> Self {
+        if cfg!(windows) {
+            Self::Late
+        } else {
+            Self::Partial
+        }
+    }
+}
+
+/// The platform's change count, as GDK's reports leave it.
+#[derive(Debug, Default)]
+struct Counts {
+    reports: Reports,
+    /// The count when GDK last reported a change.
+    seen: Option<i64>,
+}
+
+impl Counts {
+    /// GDK reported a change; the count is `now`.
+    fn sync(&mut self, now: Option<i64>) {
+        self.seen = now;
+    }
+
+    /// Whether the clipboard changed without GDK reporting it, the count being `now`.
+    /// `local`: GDK holds a copy made in this process.
+    fn unseen(&self, now: Option<i64>, local: bool) -> bool {
+        if local && self.reports == Reports::Late {
+            return false;
+        }
+        now.is_some() && now != self.seen
+    }
+
+    /// After a copy made in this process, reported at count `before`: accept `now` if
+    /// it is GDK's own write of it (macOS: one more) and no other change.
+    fn accept_own_write(&mut self, before: Option<i64>, now: Option<i64>) {
+        let expected = before.and_then(|c| c.checked_add(1));
+        if self.reports == Reports::Partial && expected.is_some() && now == expected {
+            self.seen = expected;
+        }
+    }
+
+    /// Whether a change GDK didn't report is announced (macOS: GDK may never report
+    /// it) rather than left to GDK's report (Windows).
+    fn announce_unseen(&self) -> bool {
+        self.reports == Reports::Partial
+    }
+}
+
+/// The clipboard when the remote asked for it, to tell whether what a read returns is
+/// still what was asked for.
+#[derive(Debug, Clone, Copy)]
+struct AtRequest {
+    count: Option<i64>,
+    /// GDK held a copy made in this process: reads come from it.
+    local: bool,
+}
+
+impl AtRequest {
+    /// Whether nothing changed since, the count being `now`. A read of a copy made in
+    /// this process comes from that copy whatever the count does (GDK writing it out
+    /// moves it), and a change by another program ends the hold, which the read's
+    /// epoch catches.
+    fn unchanged(&self, now: Option<i64>) -> bool {
+        self.local || self.count == now
+    }
+}
+
+/// Whether a Windows history or cloud clipboard marker (see [`OPT_OUT_TYPES`]) with
+/// this data says no: a DWORD 0. Data that can't be read (or too short) says no too.
+fn opts_out(data: Option<&[u8]>) -> bool {
+    data.and_then(|d| d.first_chunk::<4>())
+        .is_none_or(|v| u32::from_le_bytes(*v) == 0)
 }
 
 type Probe = Rc<dyn Fn() -> PlatformClipboard>;
@@ -213,10 +367,13 @@ struct State {
     /// download in a directory of its own, numbered.
     staging: Option<PathBuf>,
     next_download: u32,
-    /// The application's view of the system clipboard, and its change count when
-    /// GDK last reported a change.
+    /// The application's view of the system clipboard, and its change count as GDK's
+    /// reports leave it.
     probe: Option<Probe>,
-    platform_count: Option<i64>,
+    counts: Counts,
+    /// What the Windows history and cloud clipboard markers on the local clipboard
+    /// say, once read for its current content: whether they keep it from the remote.
+    opt_out: Option<bool>,
 }
 
 impl State {
@@ -278,6 +435,7 @@ impl ClipboardBridge {
         s.reading.clear();
         s.reading_files.clear();
         s.file_waiters.clear(); // wakes pending downloads with an error
+        s.opt_out = None;
         if let Some(dir) = s.staging.take() {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -289,13 +447,13 @@ impl ClipboardBridge {
 
     fn platform(&self) -> PlatformClipboard {
         let probe = self.0.borrow().probe.clone();
-        probe.map(|p| p()).unwrap_or_default()
+        probe.map_or_else(system_clipboard, |p| p())
     }
 
     /// GDK reported a change: note the platform's change count. Returns it.
     fn sync_platform(&self) -> Option<i64> {
         let count = self.platform().change_count;
-        self.0.borrow_mut().platform_count = count;
+        self.0.borrow_mut().counts.sync(count);
         count
     }
 
@@ -305,23 +463,56 @@ impl ClipboardBridge {
     /// `clearContents` (one change). Reads of a copy made in this process come from
     /// GDK's own provider, not the pasteboard. Any other count means another
     /// application wrote as well: it stays unseen, so the next request is refused
-    /// and the clipboard announced again.
+    /// and the clipboard announced again. (Windows needs none of this: see
+    /// [`Reports::Late`].)
     fn accept_own_write(&self, before: Option<i64>) {
-        let expected = before.and_then(|c| c.checked_add(1));
-        if expected.is_some() && self.platform().change_count == expected {
-            self.0.borrow_mut().platform_count = expected;
-        }
+        let now = self.platform().change_count;
+        self.0.borrow_mut().counts.accept_own_write(before, now);
     }
 
-    /// The platform clipboard changed without GDK reporting it (macOS).
-    fn changed_unseen(&self) -> bool {
-        let count = self.platform().change_count;
-        count.is_some() && count != self.0.borrow().platform_count
+    /// The platform clipboard changed without GDK reporting it (yet).
+    fn changed_unseen(&self, cb: &gdk::Clipboard) -> bool {
+        let now = self.platform().change_count;
+        self.0.borrow().counts.unseen(now, cb.is_local())
+    }
+
+    /// The clipboard as a read started now would find it.
+    fn at_request(&self, cb: &gdk::Clipboard) -> AtRequest {
+        AtRequest {
+            count: self.platform().change_count,
+            local: cb.is_local(),
+        }
     }
 
     fn concealed(&self, cb: &gdk::Clipboard) -> bool {
         let f = cb.formats();
-        CONCEALED_TYPES.iter().any(|t| f.contain_mime_type(t)) || self.platform().concealed
+        if CONCEALED_TYPES.iter().any(|t| f.contain_mime_type(t)) {
+            return true;
+        }
+        // On Windows also what the system clipboard holds now, which GDK may not have
+        // seen yet; but not while GDK holds a copy made in this process: reads come from
+        // that, and the system clipboard holds what was there before until GDK has
+        // written it.
+        let system = !(cb.is_local() && self.0.borrow().counts.reports == Reports::Late);
+        if system && self.platform().concealed {
+            return true;
+        }
+        // A history or cloud clipboard marker, unless it was read for this content and
+        // doesn't say no.
+        let marked = OPT_OUT_TYPES
+            .iter()
+            .any(|(name, mime)| f.contain_mime_type(mime) || (system && system_has_format(name)));
+        marked && self.0.borrow().opt_out != Some(false)
+    }
+
+    /// Whether the clipboard has history or cloud clipboard markers GDK can read that
+    /// haven't been read for its current content.
+    fn opt_out_unread(&self, cb: &gdk::Clipboard) -> bool {
+        let f = cb.formats();
+        self.0.borrow().opt_out.is_none()
+            && OPT_OUT_TYPES
+                .iter()
+                .any(|(_, mime)| f.contain_mime_type(mime))
     }
 
     /// The clipboard holds what we published from the remote.
@@ -365,7 +556,9 @@ impl ClipboardBridge {
 
     fn local_changed(&self, view: &TransomView, cb: &gdk::Clipboard) {
         let before = self.sync_platform();
-        if cb.is_local() && before.is_some() {
+        self.0.borrow_mut().opt_out = None;
+        let own_write = self.0.borrow().counts.reports == Reports::Partial;
+        if own_write && cb.is_local() && before.is_some() {
             // GDK writes a copy made in this process to the system clipboard right
             // after reporting it: accept the count that write produces once it has.
             let bridge = self.clone();
@@ -397,6 +590,10 @@ impl ClipboardBridge {
     }
 
     fn announce(&self, view: &TransomView, cb: &gdk::Clipboard) {
+        if self.opt_out_unread(cb) {
+            self.announce_after_markers(view, cb);
+            return;
+        }
         let formats = self.local_formats(cb);
         {
             let mut s = self.0.borrow_mut();
@@ -405,6 +602,36 @@ impl ClipboardBridge {
         }
         tracing::debug!(?formats, "announcing local clipboard");
         view.send_command(EngineCommand::ClipboardLocalFormats(formats));
+    }
+
+    /// [`announce`](Self::announce) once the clipboard's history and cloud clipboard
+    /// markers are read (GDK reads on its own thread; reading them here could block the
+    /// main loop on the program that copied). Until then nothing is offered and the
+    /// remote's requests are refused; if the clipboard or the focus changes meanwhile,
+    /// that change's own announcement is made instead.
+    fn announce_after_markers(&self, view: &TransomView, cb: &gdk::Clipboard) {
+        let (session, epoch) = {
+            let mut s = self.0.borrow_mut();
+            s.local_files.clear();
+            (s.session, s.gate.epoch)
+        };
+        let (bridge, view, cb) = (self.clone(), view.clone(), cb.clone());
+        glib::spawn_future_local(async move {
+            let opt_out = glib::future_with_timeout(LOCAL_READ_TIMEOUT, read_opt_out(&cb))
+                .await
+                .unwrap_or(true);
+            {
+                let mut s = bridge.0.borrow_mut();
+                if s.session != session || s.gate.epoch != epoch {
+                    return;
+                }
+                s.opt_out = Some(opt_out);
+            }
+            if opt_out {
+                tracing::debug!("the local clipboard is kept from the history or cloud clipboard");
+            }
+            bridge.announce(&view, &cb);
+        });
     }
 
     /// The keyboard focus of the session's view or of one of its followers changed.
@@ -417,8 +644,10 @@ impl ClipboardBridge {
         let (Some(mode), Some(cb)) = (mode, cb) else {
             return;
         };
-        // macOS: a pasteboard change GDK didn't report is a copy made elsewhere.
-        if focused && mode.to_remote() && self.changed_unseen() {
+        // macOS: a pasteboard change GDK didn't report is a copy made elsewhere. (On
+        // Windows GDK reports it, late: that report announces it.)
+        let announce_unseen = self.0.borrow().counts.announce_unseen();
+        if focused && mode.to_remote() && announce_unseen && self.changed_unseen(&cb) {
             self.local_changed(view, &cb);
         }
         let change = self.0.borrow_mut().gate.set_focus(focused);
@@ -458,7 +687,7 @@ impl ClipboardBridge {
                 None => s.gate.may_serve(),
             }
         };
-        let ok = gate && !self.changed_unseen() && !self.holds_ours(cb) && !self.concealed(cb);
+        let ok = gate && !self.changed_unseen(cb) && !self.holds_ours(cb) && !self.concealed(cb);
         if !ok {
             tracing::debug!(
                 "not answering the remote's clipboard request (no focus, changed, concealed or its own)"
@@ -482,10 +711,13 @@ impl ClipboardBridge {
             refuse();
             return;
         }
-        if self.changed_unseen() {
-            // macOS: what the clipboard holds now was never announced: announce it
-            // (if the session has focus) instead of answering for the old content.
-            self.local_changed(view, &cb);
+        if self.changed_unseen(&cb) {
+            // What the clipboard holds now was never announced. macOS: announce it (if
+            // the session has focus) instead of answering for the old content. Windows:
+            // GDK hasn't reported it yet; its report announces it.
+            if self.0.borrow().counts.announce_unseen() {
+                self.local_changed(view, &cb);
+            }
             refuse();
             return;
         }
@@ -493,6 +725,7 @@ impl ClipboardBridge {
             refuse();
             return;
         }
+        let at_request = self.at_request(&cb);
         let (epoch, session) = {
             let mut s = self.0.borrow_mut();
             if !s.reading.insert(format) {
@@ -527,7 +760,7 @@ impl ClipboardBridge {
                 if !bridge.finish_read(session, format) {
                     return;
                 }
-                if !bridge.may_serve(&cb, Some(epoch)) {
+                if !bridge.still_current(&cb, epoch, at_request) {
                     files.clear();
                 }
                 let descriptors: Vec<FileDescriptor> =
@@ -556,15 +789,27 @@ impl ClipboardBridge {
             }
             // Reads are asynchronous: what they return may already be a newer copy (a
             // password the user copied meanwhile, or focus may have gone), which must
-            // not reach the remote. (On Windows GDK reads on another thread, and a
-            // change made during the read can go unseen here: #21.)
+            // not reach the remote.
             if data.is_none() {
                 tracing::debug!(?format, "could not read local clipboard");
-            } else if !bridge.may_serve(&cb, Some(epoch)) {
+            } else if !bridge.still_current(&cb, epoch, at_request) {
                 data = None;
             }
             view.send_command(EngineCommand::ClipboardReply { format, data });
         });
+    }
+
+    /// Whether what a read started at `epoch` returned may be sent: it still
+    /// [may be served](Self::may_serve), and the platform's change count hasn't moved
+    /// since the request. GDK on Windows reads on a thread of its own, and a copy made meanwhile
+    /// is what it reads, though its main loop reports it only later: the count shows
+    /// that copy (every change moves it; rendering data on request doesn't).
+    fn still_current(&self, cb: &gdk::Clipboard, epoch: u64, at_request: AtRequest) -> bool {
+        let unchanged = at_request.unchanged(self.platform().change_count);
+        if !unchanged {
+            tracing::debug!("the local clipboard changed during the remote's read");
+        }
+        self.may_serve(cb, Some(epoch)) && unchanged
     }
 
     /// A read for `session` finished: whether that session is still the current one
@@ -1520,6 +1765,40 @@ async fn read_stream(stream: gio::InputStream) -> Option<Vec<u8>> {
     }
 }
 
+/// Up to the first `n` bytes of `stream`.
+async fn read_head(stream: gio::InputStream, n: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    while out.len() < n {
+        let chunk = stream
+            .read_bytes_future(n - out.len(), glib::Priority::DEFAULT)
+            .await
+            .ok()?;
+        if chunk.is_empty() {
+            break;
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Some(out)
+}
+
+/// Whether the history and cloud clipboard markers GDK lists on the clipboard keep its
+/// content from the remote (see [`opts_out`]).
+async fn read_opt_out(cb: &gdk::Clipboard) -> bool {
+    for (_, mime) in OPT_OUT_TYPES {
+        if !cb.formats().contain_mime_type(mime) {
+            continue;
+        }
+        let data = match cb.read_future(&[mime], glib::Priority::DEFAULT).await {
+            Ok((stream, _)) => read_head(stream, 4).await,
+            Err(_) => None,
+        };
+        if opts_out(data.as_deref()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// `data`, if it's within [`MAX_CLIP_BYTES`].
 fn within_limit(data: Vec<u8>) -> Option<Vec<u8>> {
     (data.len() <= MAX_CLIP_BYTES).then_some(data)
@@ -2157,6 +2436,105 @@ mod tests {
         assert_eq!(within_limit(clipboard::encode_text(&text)), None);
         let text = "a".repeat(MAX_CLIP_BYTES / 2 - 1);
         assert!(within_limit(clipboard::encode_text(&text)).is_some());
+    }
+
+    fn counts(reports: Reports, seen: i64) -> Counts {
+        let mut c = Counts {
+            reports,
+            seen: None,
+        };
+        c.sync(Some(seen));
+        c
+    }
+
+    #[test]
+    fn windows_changes_are_unseen_until_gdk_reports_them() {
+        let mut c = counts(Reports::Late, 10);
+        assert!(!c.unseen(Some(10), false));
+        // Another program copied; GDK hasn't reported it yet: reads are refused, and
+        // GDK's report announces it (not this).
+        assert!(c.unseen(Some(13), false));
+        assert!(!c.announce_unseen());
+        c.sync(Some(13));
+        assert!(!c.unseen(Some(13), false));
+        // No count (no probe, or no access to the clipboard): nothing is unseen.
+        assert!(!c.unseen(None, false));
+    }
+
+    #[test]
+    fn windows_ignores_the_count_while_gdk_holds_our_copy() {
+        // A copy made in this process, reported at 10. GDK writes it out later, moving
+        // the count by however many formats it has: none of that is a foreign change.
+        let mut c = counts(Reports::Late, 10);
+        for now in [10, 11, 14, 40] {
+            assert!(!c.unseen(Some(now), true), "own write at {now}");
+        }
+        // And nothing is accepted for it: once GDK no longer holds the copy (another
+        // program's change, which GDK reports), the count is synced at that report.
+        c.accept_own_write(Some(10), Some(11));
+        assert!(c.unseen(Some(11), false));
+    }
+
+    #[test]
+    fn macos_accepts_exactly_its_own_write() {
+        let mut c = counts(Reports::Partial, 10);
+        assert!(c.announce_unseen());
+        // Our own copy is written once: one more is accepted...
+        c.accept_own_write(Some(10), Some(11));
+        assert!(!c.unseen(Some(11), true));
+        // ...but more means another program wrote too, even while GDK holds our copy.
+        let mut c = counts(Reports::Partial, 10);
+        c.accept_own_write(Some(10), Some(12));
+        assert!(c.unseen(Some(12), true));
+        c.accept_own_write(None, Some(11));
+        assert!(c.unseen(Some(11), false));
+    }
+
+    #[test]
+    fn a_read_is_served_only_if_the_count_held_still() {
+        let foreign = AtRequest {
+            count: Some(10),
+            local: false,
+        };
+        assert!(foreign.unchanged(Some(10)));
+        // A copy made while GDK's thread read: what it read may be that copy.
+        assert!(!foreign.unchanged(Some(11)));
+        assert!(!foreign.unchanged(None));
+        // A read of our own copy comes from it, whatever GDK's write of it does to the
+        // count (another program's copy ends the hold and changes the epoch).
+        let own = AtRequest {
+            count: Some(10),
+            local: true,
+        };
+        assert!(own.unchanged(Some(17)));
+        // No count at all: nothing to compare.
+        let none = AtRequest {
+            count: None,
+            local: false,
+        };
+        assert!(none.unchanged(None));
+    }
+
+    #[test]
+    fn history_and_cloud_markers_conceal_only_when_zero() {
+        assert!(opts_out(Some(&[0, 0, 0, 0])));
+        assert!(!opts_out(Some(&[1, 0, 0, 0])));
+        assert!(!opts_out(Some(&[0, 0, 0, 1])));
+        // GDK reads a registered format's whole allocation, which can be longer.
+        assert!(opts_out(Some(&[0, 0, 0, 0, 1, 1])));
+        assert!(!opts_out(Some(&[1, 0, 0, 0, 0, 0, 0, 0])));
+        // Unreadable or too short: kept from the remote.
+        assert!(opts_out(None));
+        assert!(opts_out(Some(&[])));
+        assert!(opts_out(Some(&[1, 0, 0])));
+        // GDK's names for them, and for the marker that conceals by being there.
+        for (name, mime) in OPT_OUT_TYPES {
+            assert_eq!(*mime, format!("application/x.windows.{name}"));
+        }
+        assert!(
+            CONCEALED_TYPES
+                .contains(&"application/x.windows.ExcludeClipboardContentFromMonitorProcessing")
+        );
     }
 
     /// A scratch directory under the system temp dir, removed on drop.

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Clipboard on Windows: a copy made while the remote computer is reading the clipboard
+  is no longer sent to it, and entries that password managers mark as hidden from
+  clipboard monitors, or as kept out of the clipboard history or the cloud clipboard,
+  are recognised: they're neither offered nor sent to the remote computer
+  ([#21](https://github.com/jm2/transom/issues/21)).
+
 ## [0.2.1] — 2026-12-24
 
 Adds Android as a first-class platform, touchscreen input and narrow layouts on every

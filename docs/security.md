@@ -111,10 +111,16 @@ What Transom protects, from whom, and where it falls short. Report problems as
 - Entries a password manager marks as concealed are neither offered nor sent to the
   remote computer, including one copied while the remote is reading the clipboard.
   Transom recognises KDE's marker on Linux, and on macOS the concealed and transient
-  markers, which it reads from the pasteboard itself.
-- On Windows and Android, password managers' markers aren't recognised yet, and a copy made while
-  the remote is reading the clipboard can slip through to it
-  ([#21](https://github.com/jm2/transom/issues/21)).
+  markers, which it reads from the pasteboard itself. On Windows it recognises
+  `ExcludeClipboardContentFromMonitorProcessing`, and `CanIncludeInClipboardHistory` or
+  `CanUploadToCloudClipboard` set to 0 (kept out of the clipboard history or the cloud
+  clipboard); a marker whose value can't be read counts as 0. GDK reports a change on
+  Windows only once its main loop gets to it, so Transom also asks Windows: the
+  clipboard's sequence number shows a copy GDK hasn't reported yet (until it does, the
+  remote's requests are refused) or one made during a read (which isn't sent), and the
+  markers are looked for on the clipboard itself too.
+- On Android, password managers' markers aren't recognised yet, and a copy made while
+  the remote is reading the clipboard can slip through to it.
 - Clipboard content is limited to 64 MiB each way, and images are checked by the size
   their header gives before anything decodes them: a small file can declare a huge
   image; so images from other applications are read only as PNG, JPEG, TIFF or BMP,

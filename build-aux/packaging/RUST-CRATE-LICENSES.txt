@@ -14,7 +14,7 @@ macOS packages bundle are covered by THIRD-PARTY-NOTICES.txt instead.
 Overview
 --------
 MIT License (113)
-Apache License 2.0 (3)
+Apache License 2.0 (4)
 GNU General Public License v3.0 or later (3)
 Unicode License v3 (1)
 
@@ -25,6 +25,7 @@ Used by:
   transom-view 0.2.1 <https://github.com/jm2/transom>
   transom-view-core 0.2.1 <https://github.com/jm2/transom>
   transom-view-freerdp 0.2.1 <https://github.com/jm2/transom>
+  transom-view-win32 0.2.1 <https://github.com/jm2/transom>
 
                                  Apache License
                            Version 2.0, January 2004
