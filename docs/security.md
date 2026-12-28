@@ -278,17 +278,18 @@ you don't control or don't trust, use the Flatpak, in a Wayland session, or Andr
 
 **In progress: the engine in a helper process.** On Linux, with `TRANSOM_ENGINE=helper`
 in its environment, Transom runs each connection's engine in its own process,
-`transom-engine`, installed next to `transom` in every Linux package
-([ADR 0009](decisions/0009-engine-helper.md)). It isn't the default yet. Before it
-connects, the helper applies the sandbox described [below](#the-helpers-sandbox), with
-what that connection needs: an exploit in it can't read your home folder or
-`$XDG_RUNTIME_DIR`, reach the session bus, the display or your keyring through them, run
-programs, or trace, read or signal your other processes. It keeps the network, what the
-connection shares, and the sockets of the devices it uses and of a Kerberos ticket
-cache kept by KCM; with such a socket, on a kernel before landlock ABI 9, every socket
-you can connect to stays reachable, the session bus among them. On a kernel without landlock (before Linux 5.13) the rules for
-files don't apply, and the helper logs a warning; if the sandbox can't be applied at all,
-the connection fails. The helper also means that a crash in the engine ends that
+`transom-engine`, installed next to `transom` in every Linux package ([ADR
+0009](decisions/0009-engine-helper.md)). It isn't the default yet. Before it connects,
+the helper applies the sandbox described [below](#the-helpers-sandbox), with what that
+connection needs: an exploit in it can't read your home folder or `$XDG_RUNTIME_DIR`,
+reach the session bus, the display or your keyring through them, run programs, or trace,
+read or signal your other processes. It keeps the network, what the connection shares,
+and the sockets of the devices it uses and of a Kerberos ticket cache kept by KCM; with
+such a socket, on a kernel before landlock ABI 9, every socket with a path that you can
+connect to stays reachable, the session bus among them (abstract sockets outside the
+sandbox don't, from ABI 6). On a kernel without landlock (before Linux 5.13) the rules
+for files don't apply, and the helper logs a warning; if the sandbox can't be applied at
+all, the connection fails. The helper also means that a crash in the engine ends that
 connection with an error instead of closing Transom, and that everything the helper
 sends is size-checked before Transom acts on it. In this mode H.264 is decoded in
 software where FreeRDP was built with FFmpeg's decoder (not in the Flatpak or the
@@ -377,8 +378,8 @@ What an exploited engine still has:
 - **Everything of its session:** the password or Kerberos ticket, the server's screen
   and clipboard, the shared folders (read and write), the devices the connection uses,
   and its connection to Transom (what arrives on it from the helper is untrusted).
-- **Every UNIX socket, when a device or the ticket cache needs one, before landlock ABI
-  9** (kernels after 6.18). A connection that uses a smart card (pcscd), a printer
+- **Every UNIX socket with a path, when a device or the ticket cache needs one, before
+  landlock ABI 9** (kernels after 6.18). A connection that uses a smart card (pcscd), a printer
   (CUPS), sound (PulseAudio) or a Kerberos ticket cache kept by KCM (sssd-kcm's socket,
   as Fedora and RHEL set up) must be allowed to create UNIX sockets, and before ABI 9
   landlock can't limit which socket with a path it connects to (abstract sockets
