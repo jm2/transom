@@ -61,6 +61,12 @@ PROFILES=(
     "kerberos|--kerberos"
 )
 want=("$@")
+# A name that isn't a profile would match nothing and pass.
+for w in "${want[@]}"; do
+    known=0
+    for p in "${PROFILES[@]}"; do [[ ${p%%|*} == "$w" ]] && known=1; done
+    (( known )) || { echo "no profile named $w (profiles: ${PROFILES[*]%%|*})" >&2; exit 2; }
+done
 D=$STATE/channels
 rm -rf "$D"; mkdir -p "$D/share" "$D/volume"
 : > "$STATE/channels.txt"

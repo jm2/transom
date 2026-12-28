@@ -44,6 +44,8 @@ pub struct Env {
     pub pcsclite_csock_name: Option<PathBuf>,
     pub cups_server: Option<String>,
     pub krb5ccname: Option<String>,
+    /// Without `KRB5CCNAME`: the cache krb5.conf names, if it names one this can read.
+    pub default_ccache: Option<String>,
     /// For the default ticket cache's name.
     pub uid: u32,
 }
@@ -56,13 +58,26 @@ impl Env {
                 .map(PathBuf::from)
         };
         let text = |k| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let krb5ccname = text("KRB5CCNAME");
+        let uid = rustix::process::getuid().as_raw();
+        // What the Kerberos library in this process would read (the UI passes on
+        // KRB5_CONFIG and TMPDIR).
+        let default_ccache = match krb5ccname {
+            Some(_) => None,
+            None => crate::krb5_conf::default_ccache_name(
+                text("KRB5_CONFIG").as_deref(),
+                uid,
+                path("TMPDIR").as_deref(),
+            ),
+        };
         Self {
             xdg_runtime_dir: path("XDG_RUNTIME_DIR"),
             pulse_server: text("PULSE_SERVER"),
             pcsclite_csock_name: path("PCSCLITE_CSOCK_NAME"),
             cups_server: text("CUPS_SERVER"),
-            krb5ccname: text("KRB5CCNAME"),
-            uid: rustix::process::getuid().as_raw(),
+            krb5ccname,
+            default_ccache,
+            uid,
         }
     }
 }
@@ -107,7 +122,7 @@ impl SandboxPolicy {
             }
         }
         if audio || config.microphone {
-            p.unix_sockets.extend(pulse_socket(env));
+            p.unix_sockets.extend(pulse_sockets(env));
         }
         if config.kerberos {
             p.ticket_cache(env);
@@ -115,10 +130,11 @@ impl SandboxPolicy {
         p
     }
 
-    /// Where the Kerberos tickets are: `KRB5CCNAME`, or, without it, krb5.conf's
-    /// default, which is one of the usual three that exist.
+    /// Where the Kerberos tickets are: `KRB5CCNAME`, or, without it, the default that
+    /// krb5.conf names, or, if it names none this can read, those of the usual three
+    /// that exist.
     fn ticket_cache(&mut self, env: &Env) {
-        match env.krb5ccname.as_deref() {
+        match env.krb5ccname.as_deref().or(env.default_ccache.as_deref()) {
             Some(name) => match ccache(name) {
                 Ccache::Disk(path) => self.read_write.push(path),
                 Ccache::Keyring => self.kernel_keyring = true,
@@ -139,15 +155,24 @@ impl SandboxPolicy {
     }
 }
 
-/// The PulseAudio (or PipeWire-Pulse) socket: `PULSE_SERVER` if it names a local
-/// socket, else `$XDG_RUNTIME_DIR/pulse/native`.
-fn pulse_socket(env: &Env) -> Option<PathBuf> {
+/// The PulseAudio (or PipeWire-Pulse) sockets: each local one `PULSE_SERVER` names (it
+/// can list several, separated by spaces), else `$XDG_RUNTIME_DIR/pulse/native`.
+fn pulse_sockets(env: &Env) -> Vec<PathBuf> {
     if let Some(s) = &env.pulse_server {
-        // "unix:/path", or a bare path; other forms (tcp:) aren't sockets on disk.
-        let path = s.strip_prefix("unix:").unwrap_or(s);
-        return Path::new(path).is_absolute().then(|| path.into());
+        // "unix:/path", or a bare path; other forms (tcp:, {machine-id}…) aren't
+        // sockets on disk.
+        return s
+            .split_whitespace()
+            .filter_map(|address| {
+                let path = address.strip_prefix("unix:").unwrap_or(address);
+                Path::new(path).is_absolute().then(|| path.into())
+            })
+            .collect();
     }
-    Some(env.xdg_runtime_dir.as_ref()?.join("pulse").join("native"))
+    env.xdg_runtime_dir
+        .iter()
+        .map(|dir| dir.join("pulse").join("native"))
+        .collect()
 }
 
 /// Where a ticket cache is kept.
@@ -270,6 +295,7 @@ mod tests {
             pcsclite_csock_name: None,
             cups_server: None,
             krb5ccname: Some("FILE:/tmp/krb5cc_1000".into()),
+            default_ccache: None,
             uid: 1000,
         };
         let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
@@ -301,19 +327,25 @@ mod tests {
             pulse_server: Some(pulse.into()),
             ..Default::default()
         };
+        let none: [PathBuf; 0] = [];
         assert_eq!(
-            pulse_socket(&env("unix:/tmp/pulse.sock")),
-            Some("/tmp/pulse.sock".into())
+            pulse_sockets(&env("unix:/tmp/pulse.sock")),
+            [PathBuf::from("/tmp/pulse.sock")]
         );
-        assert_eq!(pulse_socket(&env("tcp:localhost")), None);
+        assert_eq!(pulse_sockets(&env("tcp:localhost")), none);
+        // A list: each local socket in it.
         assert_eq!(
-            pulse_socket(&Env {
+            pulse_sockets(&env("tcp:h unix:/a/native  /b/native {id}unix:/c")),
+            [PathBuf::from("/a/native"), PathBuf::from("/b/native")]
+        );
+        assert_eq!(
+            pulse_sockets(&Env {
                 xdg_runtime_dir: Some("/run/user/1".into()),
                 ..Default::default()
             }),
-            Some("/run/user/1/pulse/native".into())
+            [PathBuf::from("/run/user/1/pulse/native")]
         );
-        assert_eq!(pulse_socket(&Env::default()), None);
+        assert_eq!(pulse_sockets(&Env::default()), none);
     }
 
     #[test]
@@ -352,6 +384,30 @@ mod tests {
         assert_eq!(ccache("KCM:1000"), Ccache::Kcm);
         assert_eq!(ccache("MEMORY:x"), Ccache::Other);
         assert_eq!(ccache("FILE:relative"), Ccache::Other);
+    }
+
+    #[test]
+    fn without_krb5ccname_the_cache_krb5_conf_names() {
+        let mut c = config(Redirections::default());
+        c.kerberos = true;
+        let env = Env {
+            default_ccache: Some("DIR:/run/user/1000/krb5cc".into()),
+            ..Default::default()
+        };
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
+        assert_eq!(
+            p.read_write,
+            [PathBuf::from("/cfg"), "/run/user/1000/krb5cc".into()]
+        );
+        assert!(!p.kernel_keyring && p.unix_sockets.is_empty());
+        // KRB5CCNAME wins.
+        let env = Env {
+            krb5ccname: Some("KCM:".into()),
+            ..env
+        };
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
+        assert_eq!(p.unix_sockets, [PathBuf::from(KCM)]);
+        assert_eq!(p.read_write, [PathBuf::from("/cfg")]);
     }
 
     #[test]

@@ -319,17 +319,17 @@ mod linux {
                     ),
                 );
                 say("rw_mkdir", answer(fs::create_dir(rw.join("sub"))));
-                say(
-                    "rw_rename",
-                    answer(fs::rename(rw.join("a"), rw.join("sub/b"))),
-                );
+                let renamed = fs::rename(rw.join("a"), rw.join("sub/b"));
+                // Landlock ABI 1 refuses a rename between folders: the file stays rw/a.
+                let file = rw.join(if renamed.is_ok() { "sub/b" } else { "a" });
+                say("rw_rename", answer(renamed));
                 say("rw_list", answer(fs::read_dir(&rw)));
                 say(
                     "rw_symlink",
                     answer(std::os::unix::fs::symlink("/etc/passwd", rw.join("link"))),
                 );
                 let _ = fs::remove_file(rw.join("link"));
-                say("rw_remove", answer(fs::remove_file(rw.join("sub/b"))));
+                say("rw_remove", answer(fs::remove_file(file)));
                 say("rw_rmdir", answer(fs::remove_dir(rw.join("sub"))));
                 for (name, path) in [
                     ("sys_lib", "/usr/lib"),

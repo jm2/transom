@@ -43,7 +43,9 @@ impl<R: Read> FrameReader<R> {
 
     /// The next whole frame (header included), or `None` at the end of the stream
     /// between frames. The body's length is checked against its type's cap before the
-    /// body is read, so a frame never takes more memory than its type allows.
+    /// body is read, so a frame never takes more memory than its type allows. If the
+    /// body can't be read whole, the buffer is wiped: what arrived of it may be part of
+    /// a password.
     pub fn read_frame(&mut self) -> Result<Option<&[u8]>, ReadError> {
         let mut header = [0u8; HEADER];
         if !read_full(&mut self.inner, &mut header)? {
@@ -53,8 +55,15 @@ impl<R: Read> FrameReader<R> {
         self.buf.clear();
         self.buf.extend_from_slice(&header);
         self.buf.resize(HEADER + len, 0);
-        if len > 0 && !read_full(&mut self.inner, &mut self.buf[HEADER..])? {
-            return Err(ReadError::Truncated);
+        let body = match read_full(&mut self.inner, &mut self.buf[HEADER..]) {
+            Ok(true) => Ok(()),
+            Ok(false) if len == 0 => Ok(()),
+            Ok(false) => Err(ReadError::Truncated),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = body {
+            self.wipe();
+            return Err(e);
         }
         Ok(Some(&self.buf))
     }
@@ -160,6 +169,27 @@ mod tests {
                 "cut at {cut}"
             );
         }
+    }
+
+    #[test]
+    fn a_secret_cut_short_is_wiped() {
+        use secrecy::SecretString;
+        use transom_view_core::engine::Credentials;
+        let mut out = Vec::new();
+        ToHelper::AuthReply {
+            id: 1,
+            credentials: Some(Credentials {
+                username: "ana".into(),
+                domain: None,
+                password: SecretString::from("hunter2".to_string()),
+            }),
+        }
+        .encode(&mut out)
+        .unwrap();
+        // The stream ends just before the password's last byte.
+        let mut r = FrameReader::new(&out[..out.len() - 1], Direction::ToHelper);
+        assert!(matches!(r.read_frame(), Err(ReadError::Truncated)));
+        assert!(r.buf.is_empty());
     }
 
     #[test]

@@ -167,7 +167,8 @@ impl Connection {
                 }
             };
             let msg = wire::decode_to_helper(frame);
-            if msg.as_ref().is_ok_and(ToHelper::is_secret) {
+            // A message that doesn't decode may still hold a password: wipe it too.
+            if msg.as_ref().map_or(true, ToHelper::is_secret) {
                 self.reader.wipe();
             }
             match msg {

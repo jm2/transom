@@ -562,9 +562,9 @@ fn encode_from(m: FromHelper<'_>) -> Vec<u8> {
     out
 }
 
-#[test]
-fn the_config_crosses_with_its_passwords() {
-    let config = SessionConfig {
+/// A session with every kind of field, passwords and a shared folder included.
+fn example_config() -> SessionConfig {
+    SessionConfig {
         host: "rdp.example.com".into(),
         port: 3390,
         username: Some("ana".into()),
@@ -602,7 +602,12 @@ fn the_config_crosses_with_its_passwords() {
             }],
             ..Default::default()
         },
-    };
+    }
+}
+
+#[test]
+fn the_config_crosses_with_its_passwords() {
+    let config = example_config();
     let mut frame = Vec::new();
     ToHelper::Start(Box::new(Start {
         protocol: PROTOCOL,
@@ -629,6 +634,56 @@ fn the_config_crosses_with_its_passwords() {
         s.config_dir,
         PathBuf::from("/home/ana/.cache/transom/freerdp")
     );
+}
+
+#[test]
+fn a_start_over_its_cap_is_not_encoded_and_leaves_nothing() {
+    // Every field within its limit, but the shared folders alone are over 4 MiB.
+    let mut config = example_config();
+    config.redirections.drives = (0..MAX_DEVICES)
+        .map(|i| DriveShare {
+            name: format!("d{i}"),
+            path: PathBuf::from(format!("/{}", "p".repeat(MAX_PATH - 1))),
+        })
+        .collect();
+    let mut out = b"before".to_vec();
+    let err = ToHelper::Start(Box::new(Start {
+        protocol: PROTOCOL,
+        build: BUILD.into(),
+        config_dir: "/c".into(),
+        config,
+    }))
+    .encode(&mut out)
+    .unwrap_err();
+    assert_eq!(err.what, "the message");
+    assert_eq!(err.max, body_cap(Direction::ToHelper, to::START).unwrap());
+    assert!(err.len > err.max);
+    assert_eq!(out, b"before");
+}
+
+#[test]
+fn pixels_are_capped_at_their_own_limit() {
+    let frame = Size::new(1 << 21, 1);
+    // Exactly the limit: one row of 2²⁰ pixels.
+    let data = vec![1u8; MAX_PIXEL_BYTES];
+    let rect = Rect::new(0, 0, (MAX_PIXEL_BYTES / 4) as u32, 1);
+    let ok = encode_from(FromHelper::Pixels {
+        frame,
+        rect,
+        data: &data,
+    });
+    assert!(decode_from_helper(&ok).is_ok());
+    let mut h = [0u8; HEADER];
+    h.copy_from_slice(&ok[..HEADER]);
+    assert!(parse_header(Direction::FromHelper, h).is_ok());
+    // One pixel more is over it: the header alone is refused.
+    let rect = Rect::new(0, 0, (MAX_PIXEL_BYTES / 4) as u32 + 1, 1);
+    let header = pixels_header(frame, rect, MAX_PIXEL_BYTES + 4);
+    h.copy_from_slice(&header[..HEADER]);
+    assert!(matches!(
+        parse_header(Direction::FromHelper, h),
+        Err(DecodeError::TooLarge { .. })
+    ));
 }
 
 #[test]

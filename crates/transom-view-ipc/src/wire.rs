@@ -30,6 +30,7 @@ use transom_view_core::geometry::{DesktopRequest, FitMode, ScaleFactors, ScaleMo
 use transom_view_core::monitors::RemoteMonitor;
 use transom_view_core::trust::CertInfo;
 use transom_view_core::video::VideoDecode;
+use zeroize::Zeroize;
 
 /// Bumped whenever the encoding changes. The UI and the helper are built from the same
 /// source; a helper that answers with another version (or build) is refused.
@@ -137,7 +138,8 @@ pub fn body_cap(dir: Direction, tag: u8) -> Option<usize> {
             from::POINTER_HIDDEN | from::POINTER_DEFAULT | from::POINTER_POSITION => SMALL,
             from::RESIZE_AVAILABLE | from::CLIPBOARD_DATA_REQUEST => SMALL,
             from::CLIPBOARD_FILE_REQUEST => SMALL,
-            from::PIXELS => 16 + 16 + MAX_PIXEL_BYTES,
+            // The frame's size and the rectangle (24 bytes), then its rows.
+            from::PIXELS => 8 + 16 + MAX_PIXEL_BYTES,
             from::FRAME_UPDATE => 4 + MAX_DAMAGE_RECTS * 16,
             from::POINTER_IMAGE => 16 + 4 + (MAX_POINTER_SIDE * MAX_POINTER_SIDE * 4) as usize,
             from::AUTH_REQUIRED => SMALL + 3 * STR,
@@ -690,11 +692,15 @@ fn clip_format_code(f: ClipFormat) -> u8 {
 }
 
 impl ToHelper {
-    /// Append this message's frame to `out`.
+    /// Append this message's frame to `out`. On an error `out` is as it was, and the
+    /// bytes of the partly written frame (which may hold a password) are zeroed first.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         let start = out.len();
-        let r = self.encode_inner(out);
+        let r = self
+            .encode_inner(out)
+            .and_then(|()| check_body(Direction::ToHelper, out, start));
         if r.is_err() {
+            out[start..].zeroize();
             out.truncate(start);
         }
         r
@@ -782,10 +788,12 @@ impl ToHelper {
 }
 
 impl FromHelper<'_> {
-    /// Append this message's frame to `out`.
+    /// Append this message's frame to `out`. On an error `out` is as it was.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         let start = out.len();
-        let r = self.encode_inner(out);
+        let r = self
+            .encode_inner(out)
+            .and_then(|()| check_body(Direction::FromHelper, out, start));
         if r.is_err() {
             out.truncate(start);
         }
@@ -952,6 +960,23 @@ impl FromHelper<'_> {
         w.finish();
         Ok(())
     }
+}
+
+/// Whether the frame written at `out[start..]` is within its type's cap: each field
+/// is within its own limit, but together they can be over it (a thousand shared folders
+/// with long paths), and the reader would refuse the frame.
+fn check_body(dir: Direction, out: &[u8], start: usize) -> Result<(), EncodeError> {
+    let len = out.len() - start - HEADER;
+    // Every type the encoders write has a cap.
+    let max = body_cap(dir, out[start + 4]).unwrap_or(0);
+    if len > max {
+        return Err(EncodeError {
+            what: "the message",
+            len,
+            max,
+        });
+    }
+    Ok(())
 }
 
 /// The header of a [`FromHelper::Pixels`] frame whose `data` is `len` bytes, for

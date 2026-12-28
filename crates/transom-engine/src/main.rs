@@ -7,6 +7,8 @@
 //! the socket closes. It isn't meant to be run by hand.
 
 #[cfg(unix)]
+mod krb5_conf;
+#[cfg(unix)]
 mod policy;
 #[cfg(target_os = "linux")]
 mod sandbox;

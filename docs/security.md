@@ -284,9 +284,9 @@ connects, the helper applies the sandbox described [below](#the-helpers-sandbox)
 what that connection needs: an exploit in it can't read your home folder or
 `$XDG_RUNTIME_DIR`, reach the session bus, the display or your keyring through them, run
 programs, or trace, read or signal your other processes. It keeps the network, what the
-connection shares, and the sockets of the devices it uses; with such a socket, on a
-kernel before landlock ABI 9, every socket you can connect to stays reachable, the
-session bus among them. On a kernel without landlock (before Linux 5.13) the rules for
+connection shares, and the sockets of the devices it uses and of a Kerberos ticket
+cache kept by KCM; with such a socket, on a kernel before landlock ABI 9, every socket
+you can connect to stays reachable, the session bus among them. On a kernel without landlock (before Linux 5.13) the rules for
 files don't apply, and the helper logs a warning; if the sandbox can't be applied at all,
 the connection fails. The helper also means that a crash in the engine ends that
 connection with an error instead of closing Transom, and that everything the helper
@@ -343,7 +343,8 @@ nothing can undo it. An exploited engine in the helper then:
   `$XDG_RUNTIME_DIR`, `/tmp` or other processes' `/proc` entries, and it can't run a
   program.
 - **Can't reach the session bus or the display.** A connection that uses no device
-  socket can't create a UNIX socket that could reach another (seccomp refuses them all
+  socket and no KCM ticket cache (below) can't create a UNIX socket that could reach
+  another (seccomp refuses them all
   but connected pairs of stream sockets, which reach only each other): the session bus,
   journald and syslog, the systemd user instance, the keyring and SSH agents, Wayland
   and X11 are out of reach. Landlock
@@ -354,7 +355,8 @@ nothing can undo it. An exploited engine in the helper then:
   isn't dumpable, so your other processes can't read its memory either. From Linux 6.12
   it can't signal processes outside its sandbox.
 - **Has fewer ways into the kernel.** Seccomp refuses namespaces and mounts, `bpf`,
-  `perf_event_open`, `userfaultfd`, io_uring, the kernel keyring, kernel modules and
+  `perf_event_open`, `userfaultfd`, io_uring, the kernel keyring (unless a Kerberos
+  ticket may be kept there, below), kernel modules and
   kexec, System V IPC and POSIX message queues, typing into a terminal (`TIOCSTI`) and
   turning off address randomisation. A system call from another architecture's table
   (x32, 32-bit x86 or Arm) kills it. It can't accept connections: `listen` is refused,
@@ -373,15 +375,22 @@ What an exploited engine still has:
 - **Everything of its session:** the password or Kerberos ticket, the server's screen
   and clipboard, the shared folders (read and write), the devices the connection uses,
   and its connection to Transom (what arrives on it from the helper is untrusted).
-- **Every UNIX socket, when a device needs one, before landlock ABI 9** (kernels after
-  6.18). A connection that uses a smart card (pcscd), a printer (CUPS) or sound
-  (PulseAudio) must be allowed to create UNIX sockets, and before ABI 9 landlock can't
+- **Every UNIX socket, when a device or the ticket cache needs one, before landlock ABI
+  9** (kernels after 6.18). A connection that uses a smart card (pcscd), a printer
+  (CUPS), sound (PulseAudio) or a Kerberos ticket cache kept by KCM (sssd-kcm's socket,
+  as Fedora and RHEL set up) must be allowed to create UNIX sockets, and before ABI 9
+  landlock can't
   limit which one it connects to: the session bus and the systemd user instance can
   then be reached, and through them programs can be started outside the sandbox. From
   ABI 9 only the connection's own device sockets connect.
 - **The microphone,** with sound: the sound server is shared whole, as in the Flatpak.
-- **The kernel keyring,** when the Kerberos ticket is kept there (`KEYRING:`): every key
-  in the session keyring.
+- **The kernel keyring,** when the Kerberos ticket may be kept there: every key in the
+  session keyring. A Kerberos connection gets the ticket cache `KRB5CCNAME` names, or
+  without it the default krb5.conf names (`default_ccache_name`, includes followed); the
+  keyring when that is a `KEYRING:` cache. When neither names one the helper can read
+  (krb5.conf sets none, or uses `%{username}`), it gets each of the usual three that
+  exist: `/tmp/krb5cc_UID`, KCM's socket (above), and the keyring, whether or not the
+  ticket is in it.
 - **Reading the system:** world-readable files under `/usr` and the configuration files
   above, `/etc/passwd` among them.
 - **The rest of the kernel.** The seccomp filter is a deny list: a kernel bug in a system

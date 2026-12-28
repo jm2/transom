@@ -14,6 +14,9 @@ port=${XRDP_PORT:-13390}
 pw=${XRDP_PW:-$STATE/xrdp.pw}
 [[ -f $pw ]] || { echo "run scripts/test-servers.sh up first" >&2; exit 2; }
 fp=${XRDP_FP:-$(podman logs transom-xrdp 2>&1 | sed -n 's/^TLS fingerprint: //p' | tail -1)}
-cargo build -q --release -p transom-engine --bin transom-engine --example compare
-RUST_LOG=${RUST_LOG:-warn} WLOG_LEVEL=${WLOG_LEVEL:-FATAL} target/release/examples/compare \
+# compare finds the helper next to its own folder, so build it first; cargo run then
+# starts compare from wherever the target folder is (CARGO_TARGET_DIR, build.target-dir).
+cargo build -q --release -p transom-engine --bin transom-engine
+RUST_LOG=${RUST_LOG:-warn} WLOG_LEVEL=${WLOG_LEVEL:-FATAL} \
+    cargo run -q --release -p transom-engine --example compare -- \
     "localhost:$port" rdp --password-file "$pw" --trust "$fp" --security tls "$@"

@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without landlock (before Linux 5.13) the rules for files don't apply, and it logs a
   warning (docs/security.md, "The helper's sandbox"). H.264 is decoded in software in
   this mode, and connections that share USB devices keep their engine in Transom.
-  Every Linux package installs the helper, `transom-engine`, next to `transom`.
+  With Kerberos, the helper gets the ticket cache `KRB5CCNAME` names, or else the one
+  krb5.conf names. Every Linux package installs the helper, `transom-engine`, next to
+  `transom`.
 - RD Gateway messages: terms a gateway asks you to accept before connecting are shown
   in a dialog, to accept or decline (declining ends the connection), and the notices
   it sends during a session in another. FreeRDP printed them to a terminal and read

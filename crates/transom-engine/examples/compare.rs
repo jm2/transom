@@ -107,7 +107,12 @@ mod linux {
                 }
                 "--idle-s" => a.idle = secs(val()?)?,
                 "--move-s" => a.moving = secs(val()?)?,
-                "--keys" => a.keys = val()?.parse().map_err(|_| "bad --keys")?,
+                "--keys" => {
+                    a.keys = val()?.parse().map_err(|_| "bad --keys")?;
+                    if a.keys == 0 {
+                        return Err("--keys must be at least 1".into());
+                    }
+                }
                 "--grab" => {
                     let v = val()?;
                     let (x, y) = v.split_once(',').ok_or("--grab X,Y")?;
@@ -276,8 +281,11 @@ mod linux {
             self.pump(Duration::from_millis(5))?; // drain
             let t0 = Instant::now();
             self.key(scancode);
+            // One deadline: other events (the pointer's position) don't extend it.
+            let deadline = t0 + Duration::from_secs(2);
             loop {
-                match self.rx.recv_timeout(Duration::from_secs(2)) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.rx.recv_timeout(left) {
                     Ok(ev) => {
                         if self.event(ev)? > 0 {
                             return Ok(t0.elapsed());
