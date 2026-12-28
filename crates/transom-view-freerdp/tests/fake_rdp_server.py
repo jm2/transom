@@ -11,10 +11,12 @@ single-tls there's no retry: one connection, which is offered TLS only, and the 
   requested: 0xN  the protocols the client asked for (RDP_NEG_REQ), or "none"
   single: closed  the client stopped before TLS
   single: tls     the client went on to TLS
+  single: timeout the client neither went on nor stopped
 Prints "port N" once listening, then one line per connection:
   first: nla      the client sent its first CredSSP message (it had the password for NLA)
   second: closed  on the retry, the client stopped before TLS (it asked, and was told no)
   second: tls     on the retry, the client went on to TLS without asking
+  second: timeout on the retry, the client neither went on to TLS nor stopped
   second: nla     on the retry (offering NLA), the client sent its first CredSSP message
   second: none    there was no retry
 """
@@ -62,11 +64,14 @@ def requested_protocols(tpkt):
 
 def offer_tls(conn):
     """Answer the Connection Request with TLS. Whether the client went on to TLS: the
-    first byte of a ClientHello is 0x16."""
+    first byte of a ClientHello is 0x16. A client that sends nothing and doesn't close
+    either is "timeout", not "closed": it didn't refuse."""
     conn.sendall(connection_confirm(PROTOCOL_SSL))
     try:
         data = conn.recv(1)
-    except (TimeoutError, ConnectionResetError):
+    except TimeoutError:
+        return "timeout"
+    except ConnectionResetError:
         data = b""
     return "tls" if data == b"\x16" else "closed"
 
