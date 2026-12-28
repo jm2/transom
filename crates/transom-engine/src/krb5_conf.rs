@@ -4,6 +4,8 @@
 //! `KRB5CCNAME`: the sandbox grants that cache, which the Kerberos library in the helper
 //! then uses. Read as MIT Kerberos (FreeRDP's on Linux) reads it.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// How deep `include` and `includedir` may nest (a file that includes itself stops here).
@@ -47,10 +49,8 @@ pub fn default_ccache_name(
             tree.read(entry, 0);
         }
         if let Some(name) = tree.value {
-            // Bytes that aren't UTF-8 in the name itself: a path this can't name.
-            if name.contains(char::REPLACEMENT_CHARACTER) {
-                return None;
-            }
+            // A name whose bytes aren't UTF-8 is one this can't grant.
+            let name = String::from_utf8(name).ok()?;
             return Some(DefaultCcache {
                 name: expand(&name, uid, tmpdir)?,
                 skipped_from_1_22: tree.skipped_from_1_22,
@@ -68,8 +68,9 @@ pub fn default_ccache_name(
 /// reads them as one tree, in the order they appear.
 #[derive(Debug, Default)]
 struct Tree {
-    /// The first `default_ccache_name` at the top of `[libdefaults]`, as written.
-    value: Option<String>,
+    /// The first `default_ccache_name` at the top of `[libdefaults]`, its bytes as
+    /// written.
+    value: Option<Vec<u8>>,
     /// A `[libdefaults]*` header was seen.
     libdefaults_final: bool,
     /// `value` came from a `[libdefaults]` after a `[libdefaults]*`.
@@ -81,14 +82,15 @@ impl Tree {
         if depth > MAX_DEPTH || self.value.is_some() {
             return;
         }
-        // As bytes: the library reads any, and what this needs is ASCII.
         if let Ok(bytes) = std::fs::read(file) {
-            self.parse(&String::from_utf8_lossy(&bytes), depth);
+            self.parse(&bytes, depth);
         }
     }
 
-    /// As MIT's profile parser (prof_parse.c) reads a file, for what this needs.
-    fn parse(&mut self, text: &str, depth: u32) {
+    /// As MIT's profile parser (prof_parse.c) reads a file, for what this needs: as
+    /// bytes, as the library does, so text that isn't UTF-8 (a Latin-1 comment) changes
+    /// nothing.
+    fn parse(&mut self, text: &[u8], depth: u32) {
         // An included file starts outside any section; the including file's goes on
         // after it.
         let mut libdefaults = false;
@@ -98,63 +100,64 @@ impl Tree {
         let mut nested = 0usize;
         // `NAME =` alone opens a subsection whose `{` is on the next line.
         let mut brace_next = false;
-        for raw in text.lines() {
+        for raw in text.split(|&b| b == b'\n') {
             if self.value.is_some() {
                 return;
             }
             // Directives count only at the start of a line.
-            if let Some(dir) = directive(raw, "includedir") {
-                for file in included_files(Path::new(dir)) {
+            if let Some(dir) = directive(raw, b"includedir") {
+                for file in included_files(path(dir)) {
                     self.read(&file, depth + 1);
                 }
                 continue;
             }
-            if let Some(file) = directive(raw, "include") {
-                self.read(Path::new(file), depth + 1);
+            if let Some(file) = directive(raw, b"include") {
+                self.read(path(file), depth + 1);
                 continue;
             }
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with(['#', ';']) {
+            let line = raw.trim_ascii();
+            if line.is_empty() || is_comment(line) {
                 continue;
             }
-            if std::mem::take(&mut brace_next) && line.starts_with('{') {
+            if std::mem::take(&mut brace_next) && line.starts_with(b"{") {
                 nested += 1;
                 continue;
             }
-            if let Some(header) = line.strip_prefix('[') {
-                let (name, rest) = header.split_once(']').unwrap_or((header, ""));
-                libdefaults = name == "libdefaults";
+            if let Some(header) = line.strip_prefix(b"[") {
+                let (name, rest) = split_once(header, b']').unwrap_or((header, b""));
+                libdefaults = name == b"libdefaults";
                 if libdefaults {
                     after_final = self.libdefaults_final;
-                    if rest.starts_with('*') {
+                    if rest.starts_with(b"*") {
                         self.libdefaults_final = true;
                     }
                 }
                 nested = 0;
                 continue;
             }
-            if line.starts_with('}') {
+            if line.starts_with(b"}") {
                 nested = nested.saturating_sub(1);
                 continue;
             }
-            let Some((key, value)) = line.split_once('=') else {
+            let Some((key, value)) = split_once(line, b'=') else {
                 continue;
             };
-            let value = value.trim_start();
-            if value.is_empty() || value.starts_with(['#', ';']) {
+            let value = value.trim_ascii_start();
+            if value.is_empty() || is_comment(value) {
                 brace_next = true;
                 continue;
             }
-            if let Some(after) = value.strip_prefix('{') {
-                let after = after.trim_start();
-                if after.is_empty() || after.starts_with(['#', ';']) {
+            if let Some(after) = value.strip_prefix(b"{") {
+                let after = after.trim_ascii_start();
+                if after.is_empty() || is_comment(after) {
                     nested += 1;
                     continue;
                 }
             }
             // A `*` after the name marks the value final; it's still the value.
-            let key = key.trim().split('*').next().unwrap_or("");
-            if nested == 0 && libdefaults && key == "default_ccache_name" {
+            let key = key.trim_ascii();
+            let key = split_once(key, b'*').map_or(key, |(k, _)| k);
+            if nested == 0 && libdefaults && key == b"default_ccache_name" {
                 self.value = Some(parse_value(value));
                 self.skipped_from_1_22 = after_final;
                 return;
@@ -164,9 +167,23 @@ impl Tree {
 }
 
 /// The argument of `include FILE` or `includedir DIR`.
-fn directive<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+fn directive<'a>(line: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     let rest = line.strip_prefix(name)?;
-    rest.starts_with([' ', '\t']).then(|| rest.trim())
+    matches!(rest.first(), Some(b' ' | b'\t')).then(|| rest.trim_ascii())
+}
+
+/// A path, its bytes as written.
+fn path(bytes: &[u8]) -> &Path {
+    Path::new(OsStr::from_bytes(bytes))
+}
+
+fn is_comment(line: &[u8]) -> bool {
+    matches!(line.first(), Some(b'#' | b';'))
+}
+
+fn split_once(s: &[u8], at: u8) -> Option<(&[u8], &[u8])> {
+    let i = s.iter().position(|&b| b == at)?;
+    Some((&s[..i], &s[i + 1..]))
 }
 
 /// The files of an `includedir` the library reads, in its order (sorted): names of only
@@ -191,23 +208,23 @@ fn included_files(dir: &Path) -> Vec<PathBuf> {
 /// A relation's value: a quoted one ends at its closing quote (with `\n`, `\t`, `\b`,
 /// and a backslash before any other character for that character), an unquoted one at
 /// the end of the line, as the library reads them.
-fn parse_value(value: &str) -> String {
-    let Some(quoted) = value.strip_prefix('"') else {
-        return value.trim_end().to_owned();
+fn parse_value(value: &[u8]) -> Vec<u8> {
+    let Some(quoted) = value.strip_prefix(b"\"") else {
+        return value.trim_ascii_end().to_owned();
     };
-    let mut out = String::new();
-    let mut chars = quoted.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => break,
-            '\\' => match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('b') => out.push('\u{8}'),
-                Some(c) => out.push(c),
+    let mut out = Vec::new();
+    let mut bytes = quoted.iter().copied();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'"' => break,
+            b'\\' => match bytes.next() {
+                Some(b'n') => out.push(b'\n'),
+                Some(b't') => out.push(b'\t'),
+                Some(b'b') => out.push(0x08),
+                Some(b) => out.push(b),
                 None => break,
             },
-            c => out.push(c),
+            b => out.push(b),
         }
     }
     out
@@ -241,12 +258,12 @@ mod tests {
     use super::*;
 
     fn value(conf: &str) -> Option<String> {
-        tree(conf).value
+        tree(conf).value.map(|v| String::from_utf8(v).unwrap())
     }
 
     fn tree(conf: &str) -> Tree {
         let mut tree = Tree::default();
-        tree.parse(conf, 0);
+        tree.parse(conf.as_bytes(), 0);
         tree
     }
 
@@ -376,6 +393,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(name(latin1.display().to_string()), None);
+        // A U+FFFD that is in the name, as UTF-8, is kept, whatever else is in the file.
+        let mut text = b"# Ren\xe9's\n".to_vec();
+        text.extend(libdefaults("FILE:/\u{FFFD}").as_bytes());
+        std::fs::write(&latin1, &text).unwrap();
+        assert_eq!(
+            name(latin1.display().to_string()).as_deref(),
+            Some("FILE:/\u{FFFD}")
+        );
         // A folder in KRB5_CONFIG is read as an includedir is.
         assert_eq!(name(confd.display().to_string()).as_deref(), Some("KCM:"));
         // An indented directive isn't one.
@@ -417,10 +442,10 @@ mod tests {
         let late = tree(
             "[libdefaults]*\ndefault_realm = A\n[libdefaults]\ndefault_ccache_name = FILE:/late\n",
         );
-        assert_eq!(late.value.as_deref(), Some("FILE:/late"));
+        assert_eq!(late.value.as_deref(), Some(&b"FILE:/late"[..]));
         assert!(late.skipped_from_1_22);
         let own = tree("[libdefaults]*\ndefault_ccache_name = FILE:/own\n[libdefaults]\n");
-        assert_eq!(own.value.as_deref(), Some("FILE:/own"));
+        assert_eq!(own.value.as_deref(), Some(&b"FILE:/own"[..]));
         assert!(!own.skipped_from_1_22);
         let plain = tree(
             "[libdefaults]\ndefault_realm = A\n[libdefaults]\ndefault_ccache_name = FILE:/x\n",
