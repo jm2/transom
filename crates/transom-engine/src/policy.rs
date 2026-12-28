@@ -45,7 +45,7 @@ pub struct Env {
     pub cups_server: Option<String>,
     pub krb5ccname: Option<String>,
     /// Without `KRB5CCNAME`: the cache krb5.conf names, if it names one this can read.
-    pub default_ccache: Option<String>,
+    pub default_ccache: Option<crate::krb5_conf::DefaultCcache>,
     /// For the default ticket cache's name.
     pub uid: u32,
 }
@@ -132,25 +132,30 @@ impl SandboxPolicy {
 
     /// Where the Kerberos tickets are: `KRB5CCNAME`, or, without it, the default that
     /// krb5.conf names, or, if it names none this can read, those of the usual three
-    /// that exist.
+    /// that exist. A default that only Kerberos before 1.22 reads gets both.
     fn ticket_cache(&mut self, env: &Env) {
-        match env.krb5ccname.as_deref().or(env.default_ccache.as_deref()) {
-            Some(name) => match ccache(name) {
+        let (name, usual) = match (&env.krb5ccname, &env.default_ccache) {
+            (Some(name), _) => (Some(name.as_str()), false),
+            (None, Some(d)) => (Some(d.name.as_str()), d.skipped_from_1_22),
+            (None, None) => (None, true),
+        };
+        if let Some(name) = name {
+            match ccache(name) {
                 Ccache::Disk(path) => self.read_write.push(path),
                 Ccache::Keyring => self.kernel_keyring = true,
                 Ccache::Kcm => self.unix_sockets.push(KCM.into()),
                 Ccache::Other => {}
-            },
-            None => {
-                let file = PathBuf::from(format!("/tmp/krb5cc_{}", env.uid));
-                if file.exists() {
-                    self.read_write.push(file);
-                }
-                if Path::new(KCM).exists() {
-                    self.unix_sockets.push(KCM.into());
-                }
-                self.kernel_keyring = true;
             }
+        }
+        if usual {
+            let file = PathBuf::from(format!("/tmp/krb5cc_{}", env.uid));
+            if file.exists() && !self.read_write.contains(&file) {
+                self.read_write.push(file);
+            }
+            if Path::new(KCM).exists() && !self.unix_sockets.iter().any(|s| s == Path::new(KCM)) {
+                self.unix_sockets.push(KCM.into());
+            }
+            self.kernel_keyring = true;
         }
     }
 }
@@ -390,8 +395,12 @@ mod tests {
     fn without_krb5ccname_the_cache_krb5_conf_names() {
         let mut c = config(Redirections::default());
         c.kerberos = true;
+        let default = |skipped_from_1_22| crate::krb5_conf::DefaultCcache {
+            name: "DIR:/run/user/1000/krb5cc".into(),
+            skipped_from_1_22,
+        };
         let env = Env {
-            default_ccache: Some("DIR:/run/user/1000/krb5cc".into()),
+            default_ccache: Some(default(false)),
             ..Default::default()
         };
         let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
@@ -400,6 +409,17 @@ mod tests {
             [PathBuf::from("/cfg"), "/run/user/1000/krb5cc".into()]
         );
         assert!(!p.kernel_keyring && p.unix_sockets.is_empty());
+        // One that Kerberos 1.22 and later skip: that cache, and the usual ones too.
+        let both = Env {
+            default_ccache: Some(default(true)),
+            ..env.clone()
+        };
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &both);
+        assert_eq!(
+            p.read_write[..2],
+            [PathBuf::from("/cfg"), "/run/user/1000/krb5cc".into()]
+        );
+        assert!(p.kernel_keyring);
         // KRB5CCNAME wins.
         let env = Env {
             krb5ccname: Some("KCM:".into()),

@@ -9,15 +9,26 @@ use std::path::{Path, PathBuf};
 /// How deep `include` and `includedir` may nest (a file that includes itself stops here).
 const MAX_DEPTH: u32 = 8;
 
-/// The default cache's name, its `%{…}` tokens expanded, from `KRB5_CONFIG`'s entries
-/// (separated by colons: files, or folders of them; the first that sets it wins) or
-/// else `/etc/krb5.conf`. `None` if none sets it, or it uses a token this can't expand:
-/// the caller then grants the usual caches.
+/// The default cache krb5.conf names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultCcache {
+    /// Its name, its `%{…}` tokens expanded.
+    pub name: String,
+    /// It's set in a `[libdefaults]` that follows a final `[libdefaults]*` in the same
+    /// file or its includes. Kerberos before 1.22 uses it; 1.22 and later skip it and
+    /// use their built-in default, so the caller grants the usual caches too.
+    pub skipped_from_1_22: bool,
+}
+
+/// The default cache, from `KRB5_CONFIG`'s entries (separated by colons: files, or
+/// folders of them; the first that sets it wins) or else `/etc/krb5.conf`. `None` if
+/// none sets it, or it uses a token this can't expand: the caller then grants the usual
+/// caches.
 pub fn default_ccache_name(
     krb5_config: Option<&str>,
     uid: u32,
     tmpdir: Option<&Path>,
-) -> Option<String> {
+) -> Option<DefaultCcache> {
     let entries: Vec<PathBuf> = match krb5_config {
         Some(list) => list
             .split(':')
@@ -36,7 +47,10 @@ pub fn default_ccache_name(
             tree.read(entry, 0);
         }
         if let Some(name) = tree.value {
-            return expand(&name, uid, tmpdir);
+            return Some(DefaultCcache {
+                name: expand(&name, uid, tmpdir)?,
+                skipped_from_1_22: tree.skipped_from_1_22,
+            });
         }
         // `[libdefaults]*`: the library reads no later entry's libdefaults.
         if tree.libdefaults_final {
@@ -54,6 +68,8 @@ struct Tree {
     value: Option<String>,
     /// A `[libdefaults]*` header was seen.
     libdefaults_final: bool,
+    /// `value` came from a `[libdefaults]` after a `[libdefaults]*`.
+    skipped_from_1_22: bool,
 }
 
 impl Tree {
@@ -71,6 +87,8 @@ impl Tree {
         // An included file starts outside any section; the including file's goes on
         // after it.
         let mut libdefaults = false;
+        // That section is a copy after a final one, which Kerberos 1.22 and later skip.
+        let mut after_final = false;
         // Inside a subsection (`EXAMPLE.COM = { … }`): its relations aren't libdefaults'.
         let mut nested = 0usize;
         // `NAME =` alone opens a subsection whose `{` is on the next line.
@@ -101,8 +119,11 @@ impl Tree {
             if let Some(header) = line.strip_prefix('[') {
                 let (name, rest) = header.split_once(']').unwrap_or((header, ""));
                 libdefaults = name == "libdefaults";
-                if libdefaults && rest.starts_with('*') {
-                    self.libdefaults_final = true;
+                if libdefaults {
+                    after_final = self.libdefaults_final;
+                    if rest.starts_with('*') {
+                        self.libdefaults_final = true;
+                    }
                 }
                 nested = 0;
                 continue;
@@ -130,6 +151,7 @@ impl Tree {
             let key = key.trim().split('*').next().unwrap_or("");
             if nested == 0 && libdefaults && key == "default_ccache_name" {
                 self.value = Some(parse_value(value));
+                self.skipped_from_1_22 = after_final;
                 return;
             }
         }
@@ -214,9 +236,13 @@ mod tests {
     use super::*;
 
     fn value(conf: &str) -> Option<String> {
+        tree(conf).value
+    }
+
+    fn tree(conf: &str) -> Tree {
         let mut tree = Tree::default();
         tree.parse(conf, 0);
-        tree.value
+        tree
     }
 
     /// A folder for one test's files, emptied first.
@@ -313,7 +339,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let name = |list: String| default_ccache_name(Some(&list), 1, None);
+        let name = |list: String| default_ccache_name(Some(&list), 1, None).map(|d| d.name);
         assert_eq!(name(main.display().to_string()).as_deref(), Some("KCM:"));
         // KRB5_CONFIG: a missing file is skipped, and the first that sets it wins.
         let other = d.join("other.conf");
@@ -358,12 +384,44 @@ mod tests {
                 1,
                 None,
             )
+            .map(|d| d.name)
         };
         std::fs::write(&first, "[libdefaults]*\ndefault_realm = EXAMPLE.COM\n").unwrap();
         assert_eq!(name(), None);
         // Without the `*`, the second file's value counts.
         std::fs::write(&first, "[libdefaults]\ndefault_realm = EXAMPLE.COM\n").unwrap();
         assert_eq!(name().as_deref(), Some("FILE:/second"));
+        // In the same file, or in a file it includes, Kerberos 1.22 and later skip a copy
+        // after a final section, and earlier releases read it: the value is marked.
+        let late = tree(
+            "[libdefaults]*\ndefault_realm = A\n[libdefaults]\ndefault_ccache_name = FILE:/late\n",
+        );
+        assert_eq!(late.value.as_deref(), Some("FILE:/late"));
+        assert!(late.skipped_from_1_22);
+        let own = tree("[libdefaults]*\ndefault_ccache_name = FILE:/own\n[libdefaults]\n");
+        assert_eq!(own.value.as_deref(), Some("FILE:/own"));
+        assert!(!own.skipped_from_1_22);
+        let plain = tree(
+            "[libdefaults]\ndefault_realm = A\n[libdefaults]\ndefault_ccache_name = FILE:/x\n",
+        );
+        assert!(!plain.skipped_from_1_22);
+        std::fs::write(
+            &second,
+            "[libdefaults]\ndefault_ccache_name = FILE:/%{uid}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &first,
+            format!("[libdefaults]*\ninclude {}\n", second.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            default_ccache_name(Some(&first.display().to_string()), 7, None),
+            Some(DefaultCcache {
+                name: "FILE:/7".into(),
+                skipped_from_1_22: true
+            })
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

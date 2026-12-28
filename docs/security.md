@@ -381,9 +381,10 @@ What an exploited engine still has:
   9** (kernels after 6.18). A connection that uses a smart card (pcscd), a printer
   (CUPS), sound (PulseAudio) or a Kerberos ticket cache kept by KCM (sssd-kcm's socket,
   as Fedora and RHEL set up) must be allowed to create UNIX sockets, and before ABI 9
-  landlock can't limit which one it connects to: the session bus and the systemd user
-  instance can then be reached, and through them programs can be started outside the
-  sandbox. From ABI 9 only the connection's own device sockets connect.
+  landlock can't limit which socket with a path it connects to (abstract sockets
+  outside the sandbox stay out of reach from ABI 6): the session bus and the systemd
+  user instance can then be reached, and through them programs can be started outside
+  the sandbox. From ABI 9 only the connection's own device sockets connect.
 - **The microphone,** with sound: the sound server is shared whole, as in the Flatpak.
 - **The kernel keyring,** when the Kerberos ticket may be kept there: `keyctl`,
   `add_key` and `request_key` are then allowed for any keyring, so the helper reaches
@@ -391,7 +392,9 @@ What an exploited engine still has:
   permissions let it, other credentials than the ticket included. A Kerberos connection
   gets the ticket cache `KRB5CCNAME` names, or without it the default krb5.conf names
   (`default_ccache_name`, includes followed); the keyring when that is a `KEYRING:`
-  cache. When neither names one the helper can read (krb5.conf sets none, or uses
+  cache. If that name follows a final `[libdefaults]*` in the same file, which Kerberos
+  1.22 and later skip and earlier releases read, it gets that cache and the usual three
+  below. When neither names one the helper can read (krb5.conf sets none, or uses
   `%{username}`), it gets each of the usual three that exist: `/tmp/krb5cc_UID`, KCM's
   socket (above), and the keyring, whether or not the ticket is in it.
 - **Reading the system:** world-readable files under `/usr` and the configuration files
