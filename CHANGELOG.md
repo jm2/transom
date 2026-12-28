@@ -48,6 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (HYBRID_EX), and a server that has it, as Windows does, signed in with NLA: a
   computer whose NLA doesn't work for you couldn't be reached that way, and Windows's
   own sign-in screen didn't appear.
+- Nothing waits on a terminal for an answer from FreeRDP. Microsoft Entra ID sign-in,
+  Azure Virtual Desktop's ARM transport and smartcard sign-in, which Transom has no
+  way to ask about and FreeRDP's own answers read from a terminal, stay off even when
+  FreeRDP's machine defaults turn them on; a request to choose a smartcard is
+  declined, one to retry is refused, and Windows's sign-in notices go to Transom's log.
 
 ### Security
 
