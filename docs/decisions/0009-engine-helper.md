@@ -205,9 +205,10 @@ files beyond the shared folders, or the display. Two of those depend on the kern
 [docs/security.md](../security.md#the-helpers-sandbox) describes: without landlock
 (before Linux 5.13, or a kernel without it enabled) the helper logs a warning and its
 files aren't restricted; and a connection that needs a UNIX socket (a smart card, a
-printer, sound, a KCM ticket cache) can, before landlock ABI 9, connect to any socket
-with a path that the user can, the session bus among them, and through it reach the
-display (abstract sockets outside the sandbox stay out of reach from ABI 6).
+printer, sound, a KCM ticket cache), or any connection on an architecture without its
+seccomp filter (other than x86_64 and aarch64), can, before landlock ABI 9, connect to
+any socket with a path that the user can, the session bus among them, and through it
+reach the display (abstract sockets outside the sandbox stay out of reach from ABI 6).
 
 ## Verification
 

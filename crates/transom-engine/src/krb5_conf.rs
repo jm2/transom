@@ -47,6 +47,10 @@ pub fn default_ccache_name(
             tree.read(entry, 0);
         }
         if let Some(name) = tree.value {
+            // Bytes that aren't UTF-8 in the name itself: a path this can't name.
+            if name.contains(char::REPLACEMENT_CHARACTER) {
+                return None;
+            }
             return Some(DefaultCcache {
                 name: expand(&name, uid, tmpdir)?,
                 skipped_from_1_22: tree.skipped_from_1_22,
@@ -77,8 +81,9 @@ impl Tree {
         if depth > MAX_DEPTH || self.value.is_some() {
             return;
         }
-        if let Ok(text) = std::fs::read_to_string(file) {
-            self.parse(&text, depth);
+        // As bytes: the library reads any, and what this needs is ASCII.
+        if let Ok(bytes) = std::fs::read(file) {
+            self.parse(&String::from_utf8_lossy(&bytes), depth);
         }
     }
 
@@ -355,6 +360,22 @@ mod tests {
             .as_deref(),
             Some("FILE:/o")
         );
+        // Bytes that aren't UTF-8 (a Latin-1 comment) don't hide the file; in the name
+        // itself they make it one this can't grant.
+        let latin1 = d.join("latin1.conf");
+        let mut text = b"# Ren\xe9's\n".to_vec();
+        text.extend(libdefaults("FILE:/l").as_bytes());
+        std::fs::write(&latin1, &text).unwrap();
+        assert_eq!(
+            name(latin1.display().to_string()).as_deref(),
+            Some("FILE:/l")
+        );
+        std::fs::write(
+            &latin1,
+            b"[libdefaults]\ndefault_ccache_name = FILE:/\xe9\n",
+        )
+        .unwrap();
+        assert_eq!(name(latin1.display().to_string()), None);
         // A folder in KRB5_CONFIG is read as an includedir is.
         assert_eq!(name(confd.display().to_string()).as_deref(), Some("KCM:"));
         // An indented directive isn't one.

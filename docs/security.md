@@ -285,7 +285,8 @@ connection needs: an exploit in it can't read your home folder or `$XDG_RUNTIME_
 reach the session bus, the display or your keyring through them, run programs, or trace,
 read or signal your other processes. It keeps the network, what the connection shares,
 and the sockets of the devices it uses and of a Kerberos ticket cache kept by KCM; with
-such a socket, on a kernel before landlock ABI 9, every socket with a path that you can
+such a socket, or on an architecture other than x86_64 and aarch64 (where it has no
+seccomp filter), on a kernel before landlock ABI 9 every socket with a path that you can
 connect to stays reachable, the session bus among them (abstract sockets outside the
 sandbox don't, from ABI 6). On a kernel without landlock (before Linux 5.13) the rules
 for files don't apply, and the helper logs a warning; if the sandbox can't be applied at
@@ -393,19 +394,22 @@ What an exploited engine still has:
   permissions let it, other credentials than the ticket included. A Kerberos connection
   gets the ticket cache `KRB5CCNAME` names, or without it the default krb5.conf names
   (`default_ccache_name`, includes followed); the keyring when that is a `KEYRING:`
-  cache. If that name follows a final `[libdefaults]*` in the same file, which Kerberos
-  1.22 and later skip and earlier releases read, it gets that cache and the usual three
-  below. When neither names one the helper can read (krb5.conf sets none, or uses
-  `%{username}`), it gets each of the usual three that exist: `/tmp/krb5cc_UID`, KCM's
-  socket (above), and the keyring, whether or not the ticket is in it.
+  cache. If that name follows a final `[libdefaults]*` in the same file or in a file
+  included with it, which Kerberos 1.22 and later skip and earlier releases read, it
+  gets that cache and the usual three below, the keyring among them. When neither names
+  one the helper can read (krb5.conf sets none, or uses `%{username}`), it gets each of
+  the usual three that exist: `/tmp/krb5cc_UID`, KCM's socket (above), and the keyring,
+  whether or not the ticket is in it.
 - **Reading the system:** world-readable files under `/usr` and the configuration files
   above, `/etc/passwd` among them.
 - **The rest of the kernel.** The seccomp filter is a deny list: a kernel bug in a system
   call a session makes (networking, files, memory) can still be reached.
-- **Less on older kernels and other architectures.** Without landlock (Linux before 5.13,
-  or a kernel that doesn't enable it) files aren't restricted, and the self-test fails.
-  Landlock's first version (Linux 5.13 to 5.18) refuses moving a file to another folder,
-  even within a shared folder. Seccomp is applied on x86_64 and aarch64 only.
+- **Less on older kernels and other architectures.** Without landlock (Linux before
+  5.13, or a kernel that doesn't enable it) files aren't restricted, and the self-test
+  fails. Landlock's first version (Linux 5.13 to 5.18) refuses moving a file to another
+  folder, even within a shared folder. Seccomp is applied on x86_64 and aarch64 only:
+  elsewhere none of the system calls it refuses are refused, and before landlock ABI 9
+  every UNIX socket with a path is reachable even when no device needs one.
 - **A resolver file replaced during a session.** The sandbox allows the file
   `/etc/resolv.conf` is, not its name: when a program replaces it by renaming a new file
   over it, the session's later lookups fail (a redirection, a gateway). When it is a link
