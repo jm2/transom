@@ -142,9 +142,9 @@ reads, and those are walked and opened through this crate. Check:
 
 ## Tools
 
-- **Nothing in CI yet.** No sanitizer or fuzzing runs on this code today.
+- **Nothing in CI yet.** No sanitizer or fuzzer runs in CI; the fuzz targets below are run by hand.
 - **AddressSanitizer:** build with `RUSTFLAGS=-Zsanitizer=address cargo +nightly build --target x86_64-unknown-linux-gnu -p transom-view-freerdp --example spike`. Run the spike against the test servers (`scripts/test-servers.sh up`, `scripts/winvm.sh`) with the clipboard, drives and H.264 in use. For coverage inside FreeRDP too, build FreeRDP with its `WITH_SANITIZE_ADDRESS` option.
-- **Fuzzing:** the pure Rust code next to the `unsafe` sites suits `cargo fuzz` (rectangle clipping, the region arithmetic in `transom-view-core::video`, clipboard format parsing in `transom-view-core::clipboard`). FreeRDP itself is fuzzed by OSS-Fuzz.
+- **Fuzzing:** `fuzz/` has a libFuzzer target for each piece of pure Rust code that server data reaches next to the `unsafe` sites: `clipboard` (text, HTML, DIBs, BMP files, image headers), `file_list` (copied file lists and their names), `regions` (`transom-view-core::video`'s region arithmetic, checked against a bitmap, and the tiles a damage rectangle touches) and `pointer` (the cursor's size and hotspot). `decode` covers the engine helper's protocol. Run one with `cargo +nightly fuzz run regions`, from the repository's root. FreeRDP's own parsers, the pointer image's among them, are fuzzed by OSS-Fuzz.
 - **Miri** can't run the FFI.
 
 ## Recording the review

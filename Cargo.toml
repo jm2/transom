@@ -14,7 +14,7 @@ members = [
     "crates/transom",
 ]
 default-members = ["crates/transom-view-core"]
-# cargo-fuzz targets (their own workspace; cargo +nightly fuzz run decode).
+# cargo-fuzz targets (their own workspace; fuzz/Cargo.toml lists them).
 exclude = ["fuzz"]
 
 [workspace.package]

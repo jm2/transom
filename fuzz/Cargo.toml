@@ -1,8 +1,13 @@
-# The decoder of the engine helper's protocol under libFuzzer (ADR 0009):
-#   cargo +nightly fuzz run decode
+# libFuzzer targets for the Rust code that reads what the server (or, for `decode`,
+# the engine helper) sends, one per file in fuzz_targets/:
+#   cargo +nightly fuzz run decode     # the engine helper's protocol (ADR 0009)
+#   cargo +nightly fuzz run clipboard  # text, HTML, DIBs, BMP and image headers
+#   cargo +nightly fuzz run file_list  # copied file lists and their names
+#   cargo +nightly fuzz run regions    # GFX surface regions and damaged tiles
+#   cargo +nightly fuzz run pointer    # the cursor's size and hotspot
 # Its own workspace, outside the main one: libfuzzer-sys is only needed here.
 [package]
-name = "transom-view-ipc-fuzz"
+name = "transom-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -14,11 +19,40 @@ cargo-fuzz = true
 [dependencies]
 # libfuzzer-sys: the cargo-fuzz harness.
 libfuzzer-sys = "0.4"
+transom-view-core = { path = "../crates/transom-view-core" }
 transom-view-ipc = { path = "../crates/transom-view-ipc" }
 
 [[bin]]
 name = "decode"
 path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clipboard"
+path = "fuzz_targets/clipboard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_list"
+path = "fuzz_targets/file_list.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "regions"
+path = "fuzz_targets/regions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pointer"
+path = "fuzz_targets/pointer.rs"
 test = false
 doc = false
 bench = false

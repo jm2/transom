@@ -418,7 +418,7 @@ with `TARGET=grd|win11|server`.
 | `scripts/` | Build, packaging and test scripts |
 | `tests/servers/` | Test server containers and Windows VM setup |
 | `docs/` | Decisions (ADRs), packaging, USB, known issues |
-| `fuzz/` | cargo-fuzz target for the helper protocol's decoder |
+| `fuzz/` | cargo-fuzz targets for the code that reads server data (clipboard, file lists, GFX regions, the cursor) and the helper protocol's decoder |
 
 ---
 
