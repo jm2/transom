@@ -8,6 +8,9 @@
 //! order. The list Transom would send for the same files decodes to them again.
 #![no_main]
 
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
 use libfuzzer_sys::fuzz_target;
 use transom_view_core::clipboard::{
     MAX_FILES, decode_file_group, decode_file_group_indexed, encode_file_group,
@@ -17,6 +20,23 @@ use transom_view_core::text::BIDI_CONTROLS;
 
 /// UTF-16 units of a name that a `FILEDESCRIPTORW` holds, as Transom writes one.
 const NAME_UNITS: usize = 259;
+
+/// Every name Windows opens as a device, whatever follows its first dot: listed
+/// here, not parsed as `transom-view-core` does, so a mistake in one doesn't hide
+/// the same mistake in the other. COM and LPT take a digit, or the superscripts
+/// that Windows counts as digits there.
+static DEVICES: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    let numbered = ["COM", "LPT"].into_iter().flat_map(|p| {
+        "0123456789\u{B9}\u{B2}\u{B3}"
+            .chars()
+            .map(move |d| format!("{p}{d}"))
+    });
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .into_iter()
+        .map(String::from)
+        .chain(numbered)
+        .collect()
+});
 
 fuzz_target!(|data: &[u8]| {
     if let Some(entries) = decode_file_group_indexed(data) {
@@ -50,6 +70,10 @@ fn safe(path: &str) {
     for part in path.split('/') {
         assert!(!part.is_empty() && part != "." && part != "..", "{path:?}");
         assert!(!part.ends_with(['.', ' ']), "{path:?}");
+        // The name up to its first dot, as Windows compares it: without the spaces
+        // before the dot, in any case.
+        let stem = part.split('.').next().unwrap_or(part).trim_end();
+        assert!(!DEVICES.contains(&stem.to_ascii_uppercase()), "{path:?}");
         assert!(
             !part
                 .chars()
