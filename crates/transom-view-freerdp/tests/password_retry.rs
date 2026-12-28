@@ -4,7 +4,9 @@
 //! NLA, and connects again by itself when a connection is lost while connecting, or
 //! when a server redirects. A server, or a network attacker answering for one, that
 //! drops the first connection once NLA has started and offers only TLS on the retry
-//! must get a prompt, not the password.
+//! must get a prompt, not the password. And each security setting asks the server for
+//! what it allows: TLS Only for TLS alone, NLA Only for NLA, ending the connection when
+//! the server picks TLS.
 //!
 //! Needs `python3` and `openssl` (the fake server and its throwaway certificate), so
 //! Linux only: the engine code it covers is the same everywhere.
@@ -35,6 +37,29 @@ struct Run {
 /// Connects to `tests/fake_rdp_server.py`, which lets the first connection start NLA
 /// and drops it, then offers `retry` ("tls" or "nla") when FreeRDP connects again.
 fn run(name: &str, retry: &str, password: Option<&str>, kerberos: bool) -> Run {
+    let run = connect(name, retry, SecurityMode::Negotiate, password, kerberos);
+    // The scenario happened: FreeRDP started NLA, then connected again.
+    assert!(
+        run.said.iter().any(|l| l == "first: nla"),
+        "fake server: {:?}",
+        run.said
+    );
+    assert!(
+        !run.said.iter().any(|l| l == "second: none"),
+        "FreeRDP didn't retry: {:?}",
+        run.said
+    );
+    run
+}
+
+/// Connects with `security` to the fake server started with `mode` (its last argument).
+fn connect(
+    name: &str,
+    mode: &str,
+    security: SecurityMode,
+    password: Option<&str>,
+    kerberos: bool,
+) -> Run {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -59,7 +84,7 @@ fn run(name: &str, retry: &str, password: Option<&str>, kerberos: bool) -> Run {
         .arg(&script)
         .arg(&cert)
         .arg(&key)
-        .arg(retry)
+        .arg(mode)
         .stdout(Stdio::piped())
         .spawn()
         .expect("this test needs python3");
@@ -76,7 +101,7 @@ fn run(name: &str, retry: &str, password: Option<&str>, kerberos: bool) -> Run {
         username: Some("alice".into()),
         domain: None,
         password: password.map(|p| SecretString::from(p.to_string())),
-        security: SecurityMode::Negotiate,
+        security,
         cert_policy: CertPolicy::Verify,
         scale_mode: ScaleMode::MatchLocal,
         fit_mode: FitMode::Fit,
@@ -119,15 +144,6 @@ fn run(name: &str, retry: &str, password: Option<&str>, kerberos: bool) -> Run {
 
     let said: Vec<String> = lines.map_while(Result::ok).collect();
     let _ = server.wait();
-    // The scenario happened: FreeRDP started NLA, then connected again.
-    assert!(
-        said.iter().any(|l| l == "first: nla"),
-        "fake server: {said:?}"
-    );
-    assert!(
-        !said.iter().any(|l| l == "second: none"),
-        "FreeRDP didn't retry: {said:?}"
-    );
     Run { prompts, said }
 }
 
@@ -152,6 +168,39 @@ fn a_retry_keeps_using_the_kerberos_ticket() {
     assert_eq!(prompts, [], "fake server: {said:?}");
     assert!(
         said.iter().any(|l| l == "second: nla"),
+        "fake server: {said:?}"
+    );
+}
+
+#[test]
+fn tls_only_asks_for_tls_alone() {
+    // Not NLA's extended form as well (FreeRDP's ExtSecurity), which would have the
+    // server sign in with NLA wherever it has it.
+    let Run { prompts, said } = connect("tls-only", "single-tls", SecurityMode::Tls, None, false);
+    assert!(
+        said.iter().any(|l| l == "requested: 0x1"),
+        "fake server: {said:?}"
+    );
+    // With no password, TLS Only asks for one (and was told no).
+    assert_eq!(prompts, [(AuthKind::Server, true)], "fake server: {said:?}");
+}
+
+#[test]
+fn nla_only_ends_when_the_server_picks_tls() {
+    // A server, or someone answering for it, can pick TLS whatever the client asked
+    // for (FreeRDP asks for TLS along with NLA). NLA Only, and so every connection from
+    // a file or link, ends there without asking for the password: FreeRDP takes only
+    // a protocol that's enabled.
+    let Run { prompts, said } = connect(
+        "nla-only",
+        "single-tls",
+        SecurityMode::Nla,
+        Some("saved-password"),
+        false,
+    );
+    assert_eq!(prompts, [], "fake server: {said:?}");
+    assert!(
+        said.iter().any(|l| l == "single: closed"),
         "fake server: {said:?}"
     );
 }

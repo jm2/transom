@@ -44,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loaded without Remote Credential Guard and, with sound off or left on the remote
   computer, asked the server for the sound. Each attempt now loads the channels the
   first one does.
+- **TLS Only** connects with TLS. FreeRDP also asked the server for NLA's extended form
+  (HYBRID_EX), and a server that has it, as Windows does, signed in with NLA: a
+  computer whose NLA doesn't work for you couldn't be reached that way, and Windows's
+  own sign-in screen didn't appear.
 
 ### Security
 

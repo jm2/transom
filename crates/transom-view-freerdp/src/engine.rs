@@ -929,6 +929,12 @@ unsafe fn apply_settings(
     set_bool(ffi::FreeRDP_NlaSecurity, nla)?;
     set_bool(ffi::FreeRDP_TlsSecurity, tls)?;
     set_bool(ffi::FreeRDP_RdpSecurity, rdp)?;
+    // NLA's extended form (HYBRID_EX, with the Early User Authorization Result PDU)
+    // only where NLA is allowed. FreeRDP turns it on by default, and then asks for it
+    // with NLA and TLS whatever the three above say (nego_attempt_ext), and takes it
+    // when the server picks it: "TLS Only" signed in with NLA on any server that has
+    // HYBRID_EX. (A pick that isn't enabled ends the attempt: nego_recv.)
+    set_bool(ffi::FreeRDP_ExtSecurity, nla)?;
 
     match cfg.cert_policy {
         CertPolicy::Ignore => set_bool(ffi::FreeRDP_IgnoreCertificate, true)?,
