@@ -1,0 +1,24 @@
+[package]
+name = "transom-view-ipc"
+description = "The protocol between transom-view and an RDP engine in a helper process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+secrecy.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+transom-view-core.workspace = true
+# zeroize: wipe the buffers that carried a password over the socket (already in the
+# tree through secrecy).
+zeroize = "1"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

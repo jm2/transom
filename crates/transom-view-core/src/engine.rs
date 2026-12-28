@@ -333,6 +333,31 @@ pub struct CertPrompt {
     pub reply: mpsc::SyncSender<CertDecision>,
 }
 
+/// What an RD Gateway's message is (MS-TSGU 2.2.9.2.1.5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayMessageKind {
+    /// Shown before the connection goes on; the user accepts or declines.
+    Consent,
+    /// For information (planned maintenance, a notice).
+    Service,
+}
+
+/// A message from the RD Gateway for the user. Reply exactly once with whether the user
+/// accepted; dropping it declines (for a consent message, the connection ends).
+#[derive(Debug)]
+pub struct GatewayMessage {
+    pub kind: GatewayMessageKind,
+    /// The RD Gateway that sent it.
+    pub gateway: String,
+    /// The message, with control and invisible characters removed.
+    pub text: String,
+    /// The gateway requires the user to see it.
+    pub display_required: bool,
+    /// The gateway requires the user to accept it before connecting.
+    pub consent_required: bool,
+    pub reply: std::sync::mpsc::SyncSender<bool>,
+}
+
 /// How far a connection attempt has got, for progress feedback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectStage {
@@ -393,6 +418,7 @@ pub enum EngineEvent {
     },
     AuthRequired(AuthRequest),
     CertificatePrompt(CertPrompt),
+    GatewayMessage(GatewayMessage),
     /// Something the user should know about the session, in plain text (for example,
     /// that it connected with weaker protection than requested).
     Notice(String),

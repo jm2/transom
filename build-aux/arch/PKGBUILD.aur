@@ -31,7 +31,7 @@ prepare() {
 build() {
   cd "${pkgname}-${pkgver}"
   export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
-  cargo build --frozen --release -p transom
+  cargo build --frozen --release -p transom -p transom-engine
 }
 
 check() {
@@ -43,6 +43,7 @@ check() {
 package() {
   cd "${pkgname}-${pkgver}"
   install -Dm755 target/release/transom "$pkgdir/usr/bin/transom"
+  install -Dm755 target/release/transom-engine "$pkgdir/usr/bin/transom-engine"
   install -Dm644 data/io.github.jm2.Transom.desktop "$pkgdir/usr/share/applications/io.github.jm2.Transom.desktop"
   install -Dm644 data/io.github.jm2.Transom.metainfo.xml "$pkgdir/usr/share/metainfo/io.github.jm2.Transom.metainfo.xml"
   install -Dm644 data/io.github.jm2.Transom.mime.xml "$pkgdir/usr/share/mime/packages/io.github.jm2.Transom.xml"

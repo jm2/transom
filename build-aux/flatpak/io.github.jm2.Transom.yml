@@ -85,6 +85,11 @@ modules:
       - -DWITH_FFMPEG=ON
       - -DWITH_SWSCALE=ON
       - -DWITH_DSP_FFMPEG=OFF
+      # No software H.264 decoder, in the AppImage either (it builds with these
+      # options): the maintainer's decision (#27) until the engine runs in its
+      # sandboxed helper (#18), then on, inside the helper. VA-API decoding already
+      # runs FFmpeg's H.264 parsing in Transom's process; software decoding would add
+      # the macroblock decoding (docs/security.md).
       - -DWITH_VIDEO_FFMPEG=OFF
       - -DWITH_GFX_AV1=OFF
       # Experimental codecs since 3.34 (off by default; kept off explicitly).
@@ -128,8 +133,10 @@ modules:
         CARGO_HOME: /run/build/transom/cargo
         CARGO_NET_OFFLINE: "true"
     build-commands:
-      - cargo --offline build --release --locked -p transom
+      - cargo --offline build --release --locked -p transom -p transom-engine
       - install -Dm755 target/release/transom /app/bin/transom
+      # The engine in a helper process (TRANSOM_ENGINE=helper, ADR 0009), found next to transom.
+      - install -Dm755 target/release/transom-engine /app/bin/transom-engine
       - install -Dm644 data/io.github.jm2.Transom.desktop /app/share/applications/io.github.jm2.Transom.desktop
       - install -Dm644 data/io.github.jm2.Transom.metainfo.xml /app/share/metainfo/io.github.jm2.Transom.metainfo.xml
       - install -Dm644 data/io.github.jm2.Transom.mime.xml /app/share/mime/packages/io.github.jm2.Transom.xml

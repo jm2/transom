@@ -50,7 +50,7 @@ python3 -I scripts/test_bundled_versions.py
 python3 -I scripts/test_workflow_pins.py
 
 step "unsafe sites justified (docs/unsafe-review.md)"
-summary=$(python3 -I scripts/unsafe-inventory.py crates/transom-view-freerdp crates/transom-android | tail -1)
+summary=$(python3 -I scripts/unsafe-inventory.py crates/transom-view-freerdp crates/transom-android crates/transom-view-sandbox crates/transom-view-win32 | tail -1)
 echo "$summary"
 [[ $summary == *"; 0 without"* ]] || {
     echo "every unsafe site needs its own SAFETY note: run scripts/unsafe-inventory.py for the ones marked !" >&2
@@ -58,6 +58,12 @@ echo "$summary"
 }
 
 if [[ "${1:-}" != "--core" ]]; then
+    # The helper applies its sandbox, then tries what it must refuse, against a fake
+    # home folder and session bus. It fails on a kernel without landlock.
+    step "the engine helper's sandbox (scripts/sandbox-check.py)"
+    cargo build -p transom-engine --locked
+    python3 -I scripts/sandbox-check.py target/debug/transom-engine --sandbox-selftest
+
     step "flatpak cargo sources"
     python3 -I build-aux/flatpak/cargo-sources.py Cargo.lock \
         | diff -q build-aux/flatpak/cargo-sources.json - >/dev/null \

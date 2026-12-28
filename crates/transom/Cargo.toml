@@ -24,7 +24,11 @@ rustix = { version = "1.1", default-features = false, features = ["process", "st
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # libsecret: password storage on Linux (Secret Service; works in Flatpak via the portal).
-libsecret = "0.9"
+# v0_19 (libsecret 0.19, 2019): the binary lookup and store, which hand the password
+# over in libsecret's own zeroed memory rather than in a string that isn't (secrets.rs).
+libsecret = { version = "0.9", features = ["v0_19"] }
+# transom-view-ipc: sessions in a transom-engine process with TRANSOM_ENGINE=helper (ADR 0009).
+transom-view-ipc.workspace = true
 
 # keyring-core + native stores: passwords in Keychain (macOS) and Credential Manager
 # (Windows), the same crates Tributary uses.
@@ -40,6 +44,9 @@ transom-android.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = "1.1"
+# transom-view-win32: turn off Windows Error Reporting dumps at startup (the Win32
+# calls stay in that crate); already in the tree through transom-view.
+transom-view-win32.workspace = true
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 # Windows icon and version resource on transom.exe (as Tributary/Balun).
@@ -65,6 +72,7 @@ priority = "optional"
 depends = "$auto, libgtk-4-1 (>= 4.16), libadwaita-1-0 (>= 1.6), libfreerdp3-3 (>= 3.33.1), libfreerdp-client3-3 (>= 3.33.1), libwinpr3-3 (>= 3.33.1)"
 assets = [
   ["target/release/transom", "usr/bin/", "755"],
+  ["target/release/transom-engine", "usr/bin/", "755"],
   ["../../data/io.github.jm2.Transom.desktop", "usr/share/applications/", "644"],
   ["../../data/io.github.jm2.Transom.metainfo.xml", "usr/share/metainfo/", "644"],
   ["../../data/io.github.jm2.Transom.mime.xml", "usr/share/mime/packages/io.github.jm2.Transom.xml", "644"],
@@ -85,6 +93,7 @@ assets = [
 release = "1"
 assets = [
   { source = "target/release/transom", dest = "/usr/bin/transom", mode = "0755" },
+  { source = "target/release/transom-engine", dest = "/usr/bin/transom-engine", mode = "0755" },
   { source = "../../data/io.github.jm2.Transom.desktop", dest = "/usr/share/applications/io.github.jm2.Transom.desktop", mode = "0644" },
   { source = "../../data/io.github.jm2.Transom.metainfo.xml", dest = "/usr/share/metainfo/io.github.jm2.Transom.metainfo.xml", mode = "0644" },
   { source = "../../data/io.github.jm2.Transom.mime.xml", dest = "/usr/share/mime/packages/io.github.jm2.Transom.xml", mode = "0644" },
@@ -106,7 +115,7 @@ gtk4 = ">= 4.16"
 libadwaita = ">= 1.6"
 freerdp-libs = ">= 2:3.33.1"
 libwinpr = ">= 2:3.33.1"
-libsecret = "*"
+libsecret = ">= 0.19"
 
 [lints]
 workspace = true

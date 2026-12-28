@@ -69,6 +69,36 @@ const MAX_INVALID_RECTS: usize = 256;
 /// surfaces decode in software.
 const MAX_HW_DECODERS: usize = 4;
 
+/// Why a surface stops decoding in hardware ([`Hooks::fall_back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fallback {
+    /// [`MAX_HW_DECODERS`] other surfaces have a hardware decoder.
+    Limit,
+    /// Mapped to a scaled output or a RemoteApp window, which aren't shown as layers.
+    Unmappable,
+    /// Hardware decoding failed: a decoder couldn't be created, or one couldn't decode
+    /// what the server sent.
+    Failed,
+}
+
+impl Fallback {
+    /// Whether no surface gets a hardware decoder for the rest of the session. A
+    /// failure does: the server chooses the stream, and could otherwise create, break
+    /// and delete surfaces over and over, getting a new hardware decoder each time, and
+    /// another run through the error paths of FFmpeg and the VA-API driver (FFmpeg
+    /// before 9.1 leaks on a VA-API decode error, CVE-2026-125252). The other reasons
+    /// concern that surface alone.
+    ///
+    /// Surfaces whose hardware decoder already has their stream keep it (until it
+    /// fails too, or the surface goes): a software decoder started mid-stream would
+    /// lack the stream's parameter sets and reference frames, and nothing in the
+    /// graphics channel lets a client ask the server for a new IDR frame. So a session
+    /// still runs through at most [`MAX_HW_DECODERS`] hardware failures.
+    fn session_wide(self) -> bool {
+        self == Self::Failed
+    }
+}
+
 #[derive(Default)]
 struct Surface {
     /// Size from Create Surface (pixels).
@@ -83,6 +113,9 @@ struct Surface {
     /// are shown; anything else falls back to software.
     mapped: bool,
     software: bool,
+    /// `decoder` has been given this surface's stream, so it holds what a software
+    /// decoder started now wouldn't have (see [`Fallback::session_wide`]).
+    streaming: bool,
     new_frame: bool,
     dirty: bool,
     /// The renderer currently has a layer for this surface.
@@ -118,8 +151,8 @@ pub(crate) struct Video {
     /// graphics callback, on the channel thread that owns the surfaces.
     disable: AtomicBool,
     /// Hardware decoding was turned off for this session (the renderer can't import
-    /// the frames, or decoding failed): a later graphics channel (after a reconnect
-    /// or resize) stays in software too.
+    /// the frames, or decoding failed): a later graphics channel (after a reconnect,
+    /// a redirection or a resize) stays in software too.
     off: AtomicBool,
 }
 
@@ -423,15 +456,16 @@ unsafe fn with_hooks<R>(
     let mut g = st.video.hooks.lock().unwrap_or_else(|e| e.into_inner());
     let h = g.as_mut()?;
     if st.video.disable.swap(false, Ordering::SeqCst) {
-        h.all_software = true;
-        let ids: Vec<u16> = h.surfaces.keys().copied().collect();
-        for id in ids {
-            // SAFETY: as above; we're on the channel thread that owns surface memory.
-            unsafe { h.fall_back_to_software(gfx, id) };
-        }
+        // SAFETY: as above; we're on the channel thread that owns surface memory.
+        unsafe { h.all_to_software(gfx) };
         tracing::info!("hardware H.264 off; FreeRDP decodes from now on");
     }
     let r = f(h);
+    if h.all_software {
+        // `f` may have turned hardware decoding off (a failure, `Fallback::Failed`):
+        // a later graphics channel starts in software too.
+        st.video.off.store(true, Ordering::SeqCst);
+    }
     Some((r, h.orig))
 }
 
@@ -565,6 +599,70 @@ impl Hooks {
         }
     }
 
+    /// A new surface (Create Surface replaces one with the same id): in software once
+    /// hardware decoding is off.
+    fn create(&mut self, id: u16, size: (u32, u32)) {
+        let new = Surface {
+            size,
+            software: self.all_software,
+            ..Default::default()
+        };
+        if let Some(old) = self.surfaces.insert(id, new)
+            && old.shown
+        {
+            self.removed.push(id);
+        }
+    }
+
+    /// Delete Surface: its decoder goes with it.
+    fn delete(&mut self, id: u16) {
+        if self.surfaces.remove(&id).is_some_and(|s| s.shown) {
+            self.removed.push(id);
+        }
+    }
+
+    /// Stop hardware decoding for surface `id`, for `why`: for that surface, or for
+    /// the whole session ([`Fallback::session_wide`]).
+    ///
+    /// # Safety
+    /// As for [`Self::fall_back_to_software`].
+    unsafe fn fall_back(&mut self, gfx: *mut ffi::RdpgfxClientContext, id: u16, why: Fallback) {
+        if why.session_wide() {
+            self.all_software = true;
+            // Those not yet decoding in hardware switch now, at the start of their
+            // stream; those that are keep their decoder.
+            let idle: Vec<u16> = self
+                .surfaces
+                .iter()
+                .filter(|&(&other, s)| other != id && !s.software && !s.streaming)
+                .map(|(&other, _)| other)
+                .collect();
+            tracing::warn!(
+                surface = id,
+                "hardware H.264 failed: no new hardware decoder for the rest of the session"
+            );
+            for other in idle {
+                // SAFETY: forwarded contract.
+                unsafe { self.fall_back_to_software(gfx, other) };
+            }
+        }
+        // SAFETY: forwarded contract.
+        unsafe { self.fall_back_to_software(gfx, id) };
+    }
+
+    /// Stop hardware decoding for every surface, and for those created later.
+    ///
+    /// # Safety
+    /// As for [`Self::fall_back_to_software`].
+    unsafe fn all_to_software(&mut self, gfx: *mut ffi::RdpgfxClientContext) {
+        self.all_software = true;
+        let ids: Vec<u16> = self.surfaces.keys().copied().collect();
+        for id in ids {
+            // SAFETY: forwarded contract.
+            unsafe { self.fall_back_to_software(gfx, id) };
+        }
+    }
+
     /// Stop hardware decoding for surface `id` (FreeRDP's software decoder takes over;
     /// the video pixels are copied back first).
     ///
@@ -581,6 +679,7 @@ impl Hooks {
         if let Some(s) = self.surfaces.get_mut(&id) {
             s.software = true;
             s.decoder = None;
+            s.streaming = false;
             s.frame = None;
             s.nv12 = None;
             s.region = Region::new();
@@ -672,10 +771,15 @@ unsafe extern "C" fn surface_command(
                     .collect()
             };
             let decoders = h.surfaces.values().filter(|s| s.decoder.is_some()).count();
+            let all_software = h.all_software;
             let s = h.surfaces.get_mut(&id).expect("checked");
-            if s.decoder.is_none() && decoders >= MAX_HW_DECODERS {
-                tracing::info!(surface = id, "hardware decoder limit reached; software");
-                h.fall_back_to_software(gfx, id);
+            if s.decoder.is_none() && (all_software || decoders >= MAX_HW_DECODERS) {
+                tracing::info!(
+                    surface = id,
+                    all_software,
+                    "no hardware decoder for this surface; software"
+                );
+                h.fall_back(gfx, id, Fallback::Limit);
                 return Next::Software;
             }
             if s.decoder.is_none() {
@@ -685,10 +789,14 @@ unsafe extern "C" fn surface_command(
                 let align = |v: u32| u64::from(v.div_ceil(64) * 64);
                 let max_pixels = (align(sw) * align(sh)).max(64 * 64) as i64;
                 match H264Decoder::new(max_pixels) {
-                    Ok(d) => s.decoder = Some(d),
+                    Ok(d) => {
+                        s.decoder = Some(d);
+                        s.streaming = true;
+                    }
                     Err(e) => {
+                        // The probe found one working: the device is failing now.
                         tracing::warn!("hardware decoder: {e}");
-                        h.fall_back_to_software(gfx, id);
+                        h.fall_back(gfx, id, Fallback::Failed);
                         return Next::Software;
                     }
                 }
@@ -746,7 +854,7 @@ unsafe extern "C" fn surface_command(
                 Ok(None) => Next::Done,
                 Err(e) => {
                     tracing::warn!("hardware H.264 decode failed ({e}); software from now on");
-                    h.fall_back_to_software(gfx, id);
+                    h.fall_back(gfx, id, Fallback::Failed);
                     Next::Software
                 }
             }
@@ -975,18 +1083,7 @@ unsafe extern "C" fn create_surface(
     unsafe {
         let id = (*pdu).surfaceId;
         let size = ((*pdu).width as u32, (*pdu).height as u32);
-        match with_hooks(gfx, |h| {
-            let new = Surface {
-                size,
-                software: h.all_software,
-                ..Default::default()
-            };
-            if let Some(old) = h.surfaces.insert(id, new)
-                && old.shown
-            {
-                h.removed.push(id);
-            }
-        }) {
+        match with_hooks(gfx, |h| h.create(id, size)) {
             Some((_, o)) => call!(o, create_surface, gfx, pdu),
             None => OK,
         }
@@ -1000,11 +1097,7 @@ unsafe extern "C" fn delete_surface(
     // SAFETY: valid context and PDU.
     unsafe {
         let id = (*pdu).surfaceId;
-        match with_hooks(gfx, |h| {
-            if h.surfaces.remove(&id).is_some_and(|s| s.shown) {
-                h.removed.push(id);
-            }
-        }) {
+        match with_hooks(gfx, |h| h.delete(id)) {
             Some((_, o)) => call!(o, delete_surface, gfx, pdu),
             None => OK,
         }
@@ -1066,7 +1159,7 @@ unsafe fn unmappable(gfx: *mut ffi::RdpgfxClientContext, id: u16) -> Option<Orig
     // SAFETY: forwarded contract.
     unsafe {
         with_hooks(gfx, |h| {
-            h.fall_back_to_software(gfx, id);
+            h.fall_back(gfx, id, Fallback::Unmappable);
             if let Some(s) = h.surfaces.get_mut(&id) {
                 s.mapped = false;
             }
@@ -1133,6 +1226,87 @@ unsafe extern "C" fn end_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hooks() -> Hooks {
+        Hooks {
+            orig: Orig {
+                surface_command: None,
+                solid_fill: None,
+                surface_to_surface: None,
+                surface_to_cache: None,
+                cache_to_surface: None,
+                create_surface: None,
+                delete_surface: None,
+                reset_graphics: None,
+                map_output: None,
+                map_scaled_output: None,
+                map_window: None,
+                map_scaled_window: None,
+                end_frame: None,
+            },
+            verify: false,
+            all_software: false,
+            surfaces: HashMap::new(),
+            removed: Vec::new(),
+            stats: Stats::default(),
+        }
+    }
+
+    fn software(h: &Hooks) -> Vec<u16> {
+        let mut ids: Vec<u16> = h
+            .surfaces
+            .iter()
+            .filter(|(_, s)| s.software)
+            .map(|(&id, _)| id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// [`Hooks::fall_back`] where no surface has a video region.
+    fn fall_back(h: &mut Hooks, id: u16, why: Fallback) {
+        assert!(h.surfaces.values().all(|s| s.region.is_empty()));
+        // SAFETY: with no video region, falling back copies no pixels back into
+        // surface memory, so it never uses the graphics context (null here).
+        unsafe { h.fall_back(std::ptr::null_mut(), id, why) }
+    }
+
+    #[test]
+    fn a_hardware_failure_turns_new_hardware_decoders_off_for_the_session() {
+        let mut h = hooks();
+        for id in 1..=3 {
+            h.create(id, (64, 64));
+        }
+        // The decoder limit, a scaled or RemoteApp surface: that surface only.
+        fall_back(&mut h, 1, Fallback::Limit);
+        fall_back(&mut h, 2, Fallback::Unmappable);
+        assert_eq!(software(&h), [1, 2]);
+        assert!(!h.all_software);
+        // A server deleting and creating a surface gets a fresh one, for now.
+        h.delete(1);
+        h.create(1, (64, 64));
+        assert_eq!(software(&h), [2]);
+
+        // Surface 5 is decoding in hardware (its decoder has the stream).
+        h.create(5, (64, 64));
+        h.surfaces.get_mut(&5).unwrap().streaming = true;
+
+        // A decode error (or a decoder that can't be created): every surface not yet
+        // decoding in hardware...
+        fall_back(&mut h, 3, Fallback::Failed);
+        assert_eq!(software(&h), [1, 2, 3]);
+        // ...and every later one, however the server goes about it.
+        h.delete(3);
+        h.create(3, (64, 64));
+        h.create(4, (64, 64));
+        h.create(1, (128, 128));
+        assert_eq!(software(&h), [1, 2, 3, 4]);
+        assert!(h.all_software);
+        // The one mid-stream keeps its decoder, until that fails too.
+        assert!(h.surfaces[&5].streaming);
+        fall_back(&mut h, 5, Fallback::Failed);
+        assert_eq!(software(&h), [1, 2, 3, 4, 5]);
+    }
 
     #[test]
     fn invalidate_keeps_the_region_small() {

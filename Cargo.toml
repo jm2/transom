@@ -3,13 +3,19 @@ resolver = "3"
 members = [
     "crates/transom-view-core",
     "crates/transom-view-freerdp",
+    "crates/transom-view-win32",
+    "crates/transom-view-sandbox",
     "crates/transom-view",
+    "crates/transom-view-ipc",
+    "crates/transom-engine",
     "crates/transom-view-capi",
     "crates/transom-android",
     "crates/transom-macos",
     "crates/transom",
 ]
 default-members = ["crates/transom-view-core"]
+# cargo-fuzz targets (their own workspace; cargo +nightly fuzz run decode).
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.2.1"
@@ -23,7 +29,10 @@ authors = ["Transom Contributors"]
 [workspace.dependencies]
 transom-view-core = { path = "crates/transom-view-core", version = "0.2.1" }
 transom-view-freerdp = { path = "crates/transom-view-freerdp", version = "0.2.1" }
+transom-view-win32 = { path = "crates/transom-view-win32", version = "0.2.1" }
 transom-view = { path = "crates/transom-view", version = "0.2.1" }
+transom-view-ipc = { path = "crates/transom-view-ipc", version = "0.2.1" }
+transom-view-sandbox = { path = "crates/transom-view-sandbox", version = "0.2.1" }
 transom-android = { path = "crates/transom-android", version = "0.2.1" }
 transom-macos = { path = "crates/transom-macos", version = "0.2.1" }
 

@@ -56,7 +56,11 @@ What Transom protects, from whom, and where it falls short. Report problems as
   certificate takes a click, not Enter. A remembered certificate that changes is
   refused unless you explicitly accept it, and accepting is styled as the dangerous
   choice. A server that redirects the connection to another computer can't vouch for
-  that computer's certificate; it's checked like any other.
+  that computer's certificate; it's checked like any other. A connection follows at
+  most five redirections and ends at the sixth, so two servers (or one redirecting to
+  itself) can't keep Transom connecting forever. The session's tab names the computer
+  it was redirected to, and the connection it came from (the name only if it is a host
+  name or address, like any name from a file or link).
 - Remembered certificates are kept in `known-hosts.toml` in Transom's configuration
   folder, which Transom windows and processes share without dropping each other's
   entries (each change re-reads the file). If it can't be used at startup, Transom says
@@ -91,14 +95,35 @@ What Transom protects, from whom, and where it falls short. Report problems as
   Android, Transom's own storage, encrypted with a key that Android's Keystore holds)
   only when you ask: Remember Password is off by default, and logging in with it off
   forgets a saved one, as does Forget Saved Password in the connection editor. They are
-  never passed on a command line or in the environment.
-- On Linux and macOS, Transom turns off core dumps, which would hold the session's
-  password (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). It does so with the
-  core size limit, which systemd-coredump honours; a crash collector that ignores the
-  limit can still keep a dump. (Making the process non-dumpable would stop those too,
-  but xdg-desktop-portal then refuses the app's requests outside Flatpak.) On Windows,
-  Windows Error Reporting isn't affected. On Android, a crash report (tombstone) holds
-  the crashing thread's stack and registers, not the whole memory.
+  never passed on a command line or in the environment. On Linux, Transom reads a saved
+  password from libsecret as bytes, which libsecret keeps in memory it locks into RAM
+  and zeroes when freed (where it can lock memory at all), and copies it once, into a
+  `secrecy` secret, zeroed when dropped. Saving one still leaves one copy that isn't
+  zeroed, made on the way into libsecret; GLib's conversion of the string can't be
+  avoided without unsafe code in the app.
+- Transom turns off core dumps, which would hold the session's password
+  (`TRANSOM_CORE_DUMPS=1` keeps them, for debugging). On Linux and macOS it does so with
+  the core size limit, which systemd-coredump honours; a crash collector that ignores
+  the limit can still keep a dump. (Making the process non-dumpable would stop those
+  too, but xdg-desktop-portal then refuses the app's requests outside Flatpak.) On
+  Windows it sets its error mode so that a crash doesn't start Windows Error Reporting,
+  which would otherwise keep a report, and a dump wherever an administrator's
+  `LocalDumps` setting asks; when Transom stops responding and you close it, Windows
+  reports that from outside the process, and the report leaves out its heap. The
+  setting ends with Transom: nothing is written to the registry. On Android, a crash
+  report (tombstone) holds the crashing thread's stack and registers, not the whole
+  memory.
+- FreeRDP keeps the passwords it is given in its settings, and in a copy it starts each
+  server redirection from. Transom clears both (FreeRDP zeroes them as it frees them)
+  once FreeRDP is done with them: the RD Gateway's once the tunnel is open, and the
+  server's once the server has signed you in (the client has confirmed its
+  capabilities; NLA and, without NLA, the logon information that carries the password
+  are done). When FreeRDP needs one again, for a redirection, a reconnection, or RPC
+  over HTTP signing in to the gateway again on a new channel, it asks Transom, which
+  gives it the session's own copy (kept as a `secrecy` secret, zeroed when the session
+  ends) or asks you. FreeRDP's NLA state still holds a copy of the server credentials
+  until the session ends or FreeRDP connects again, and Transom can't reach it. An
+  empty password (Kerberos single sign-on: use the ticket) stays.
 - FreeRDP's packet traces (`WLOG_LEVEL=TRACE`) include the password: don't enable them
   for a connection you care about.
 - The remote computer can read your clipboard only while the session has focus (in
@@ -111,10 +136,16 @@ What Transom protects, from whom, and where it falls short. Report problems as
 - Entries a password manager marks as concealed are neither offered nor sent to the
   remote computer, including one copied while the remote is reading the clipboard.
   Transom recognises KDE's marker on Linux, and on macOS the concealed and transient
-  markers, which it reads from the pasteboard itself.
-- On Windows and Android, password managers' markers aren't recognised yet, and a copy made while
-  the remote is reading the clipboard can slip through to it
-  ([#21](https://github.com/jm2/transom/issues/21)).
+  markers, which it reads from the pasteboard itself. On Windows it recognises
+  `ExcludeClipboardContentFromMonitorProcessing`, and `CanIncludeInClipboardHistory` or
+  `CanUploadToCloudClipboard` set to 0 (kept out of the clipboard history or the cloud
+  clipboard); a marker whose value can't be read counts as 0. GDK reports a change on
+  Windows only once its main loop gets to it, so Transom also asks Windows: the
+  clipboard's sequence number shows a copy GDK hasn't reported yet (until it does, the
+  remote's requests are refused) or one made during a read (which isn't sent), and the
+  markers are looked for on the clipboard itself too.
+- On Android, password managers' markers aren't recognised yet, and a copy made while
+  the remote is reading the clipboard can slip through to it.
 - Clipboard content is limited to 64 MiB each way, and images are checked by the size
   their header gives before anything decodes them: a small file can declare a huge
   image; so images from other applications are read only as PNG, JPEG, TIFF or BMP,
@@ -132,6 +163,12 @@ What Transom protects, from whom, and where it falls short. Report problems as
   safe on Windows too: no device names (`CON`, `COM1`, `COM¹`, `CONIN$`, …) and no names
   ending in a dot or a space, which Windows ignores. When it reads your files, it gets
   at most four reads at a time, however many it asks for.
+- Folders you copy are walked through folder handles, without following symbolic links
+  (on Windows, junctions and mount points too): a folder swapped for a link during the
+  walk isn't followed, and a file is read only while it is the one offered (device and
+  inode on Linux and macOS; volume and file ID on Windows, where a folder is also held
+  during the walk so that it can't be renamed). On FAT and exFAT drives that ID is a
+  number a new file can be given once the old one is deleted.
 
 ## FreeRDP's machine-wide settings
 
@@ -224,7 +261,11 @@ its parsers: a PNG a server puts on the clipboard is passed undecoded to the
 application you paste it into (bitmaps are converted by Transom's own Rust code), and
 reaches GDK's PNG loader (libpng) only when another session's server asks for it, after
 its size is checked. A memory-safety bug a server can trigger in any of them runs with
-Transom's privileges, next to your saved passwords and certificate trust.
+Transom's privileges, next to your saved passwords and certificate trust. The first
+time hardware H.264 decoding fails (VA-API can't decode what the server sent, or a
+decoder can't be created), no new hardware decoder is created for the rest of the
+session, so a server can't run the driver's error paths again with each surface it
+creates: at most once for each of the four hardware decoders a session can have.
 
 | Package | What contains an exploited engine |
 |---|---|
@@ -235,11 +276,39 @@ Transom's privileges, next to your saved passwords and certificate trust.
 This is how other Linux RDP clients (Remmina, GNOME Connections) work too. For servers
 you don't control or don't trust, use the Flatpak, in a Wayland session, or Android.
 
-**Planned, not yet implemented:** the engine moves into a separate helper process,
-sandboxed on Linux (landlock, seccomp, no session bus, device access passed in only
-when a connection uses it), then on macOS and Windows. An exploited engine would then
-hold one session, not your account. [#18](https://github.com/jm2/transom/issues/18)
-tracks the work.
+**In progress: the engine in a helper process.** On Linux, with `TRANSOM_ENGINE=helper`
+in its environment, Transom runs each connection's engine in its own process,
+`transom-engine`, installed next to `transom` in every Linux package ([ADR
+0009](decisions/0009-engine-helper.md)). It isn't the default yet. Before it connects,
+the helper applies the sandbox described [below](#the-helpers-sandbox), with what that
+connection needs: an exploit in it can't read your home folder or `$XDG_RUNTIME_DIR`,
+reach the session bus, the display or your keyring through them, run programs, or trace,
+read or signal your other processes. It keeps the network, what the connection shares,
+and the sockets of the devices it uses and of a Kerberos ticket cache kept by KCM; with
+such a socket, or on an architecture other than x86_64 and aarch64 (where it has no
+seccomp filter), on a kernel before landlock ABI 9 every socket with a path that you can
+connect to stays reachable, the session bus among them (abstract sockets outside the
+sandbox don't, from ABI 6). On a kernel without landlock (before Linux 5.13) the rules
+for files don't apply, and the helper logs a warning; if the sandbox can't be applied at
+all, the connection fails. The helper also means that a crash in the engine ends that
+connection with an error instead of closing Transom, and that everything the helper
+sends is size-checked before Transom acts on it. In this mode H.264 is decoded in
+software where FreeRDP was built with FFmpeg's decoder (not in the Flatpak or the
+AppImage, which get RemoteFX and progressive in this mode instead), and connections that
+share USB devices keep their engine in Transom's process.
+
+Next: making the helper the default on Linux, then the same on macOS and Windows: an
+exploited engine would hold one session, not your account.
+[#18](https://github.com/jm2/transom/issues/18) tracks the work.
+
+Until then the Flatpak and the AppImage have no software H.264 decoder (FreeRDP's
+`WITH_VIDEO_FFMPEG` is off): they use H.264 only when VA-API decoding works, and the
+server sends other codecs otherwise, in the helper too. Once the helper is the default,
+they will get software decoding there. This keeps out less of FFmpeg than it may seem: VA-API
+decoding still runs FFmpeg's parsing of the H.264 bitstream (the sequence and picture
+parameter sets and the slice headers) in Transom's process, and only the decoding
+itself happens on the GPU. Software decoding would add FFmpeg's macroblock decoding,
+not the whole decoder.
 
 ### What the Flatpak sandbox doesn't contain
 
@@ -264,6 +333,93 @@ them too:
 Dropping the X11 fallback would make the Flatpak Wayland-only, and dropping sound would
 lose remote audio and the microphone; both are kept, and documented here, until the
 engine runs in its own sandboxed process (above), which won't have them.
+
+### The helper's sandbox
+
+On Linux, the engine's helper process applies a sandbox to itself after it has read
+its session's settings and before FreeRDP starts (`crates/transom-view-sandbox`), and
+nothing can undo it. An exploited engine in the helper then:
+
+- **Can't read your files.** Landlock lets it read the system's libraries and the
+  configuration FreeRDP's libraries read (name resolution, OpenSSL and the CA
+  certificates, Kerberos, time zones, its own `/proc` entry), and read and write only
+  FreeRDP's folder and the folders the connection shares. Not your home folder,
+  `$XDG_RUNTIME_DIR`, `/tmp` or other processes' `/proc` entries, and it can't run a
+  program.
+- **Can't reach the session bus or the display.** A connection that uses no device
+  socket and no KCM ticket cache (below) can't create a UNIX socket that could reach
+  another (seccomp refuses them all
+  but connected pairs of stream sockets, which reach only each other): the session bus,
+  journald and syslog, the systemd user instance, the keyring and SSH agents, Wayland
+  and X11 are out of reach. Landlock
+  refuses abstract sockets too (Linux 6.12 and later). Its environment has no
+  `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY` or `WAYLAND_DISPLAY`.
+- **Can't touch your other processes.** Tracing them, reading or writing their memory
+  and taking their descriptors fail (`ptrace`, `process_vm_readv`, `pidfd_getfd`). It
+  isn't dumpable, so your other processes can't read its memory either. From Linux 6.12
+  it can't signal processes outside its sandbox.
+- **Has fewer ways into the kernel.** Seccomp refuses namespaces and mounts, `bpf`,
+  `perf_event_open`, `userfaultfd`, io_uring, the kernel keyring (unless a Kerberos
+  ticket may be kept there, below), kernel modules and
+  kexec, System V IPC and POSIX message queues, typing into a terminal (`TIOCSTI`) and
+  turning off address randomisation. A system call from another architecture's table
+  (x32, 32-bit x86 or Arm) kills it. It can't accept connections: `listen` is refused,
+  and so is binding a TCP port (landlock, Linux 6.7 and later). It runs with
+  `no_new_privs`, no capabilities, and none of the descriptors it inherited except its
+  connection to Transom.
+
+The helper's `--sandbox-selftest` mode applies the same sandbox and tries what it must
+refuse; `scripts/sandbox-check.py` runs it with a fake home folder and session bus.
+
+What an exploited engine still has:
+
+- **The network:** any host and port over TCP and UDP, your local network included. A
+  session needs the server, an RD Gateway, DNS and a Kerberos KDC, and a server may
+  redirect it to another.
+- **Everything of its session:** the password or Kerberos ticket, the server's screen
+  and clipboard, the shared folders (read and write), the devices the connection uses,
+  and its connection to Transom (what arrives on it from the helper is untrusted).
+- **Every UNIX socket with a path, when a device or the ticket cache needs one, before
+  landlock ABI 9** (kernels after 6.18). A connection that uses a smart card (pcscd), a printer
+  (CUPS), sound (PulseAudio) or a Kerberos ticket cache kept by KCM (sssd-kcm's socket,
+  as Fedora and RHEL set up) must be allowed to create UNIX sockets, and before ABI 9
+  landlock can't limit which socket with a path it connects to (abstract sockets
+  outside the sandbox stay out of reach from ABI 6): the session bus and the systemd
+  user instance can then be reached, and through them programs can be started outside
+  the sandbox. From ABI 9 only the connection's own device sockets connect.
+- **The microphone,** with sound: the sound server is shared whole, as in the Flatpak.
+- **The kernel keyring,** when the Kerberos ticket may be kept there: `keyctl`,
+  `add_key` and `request_key` are then allowed for any keyring, so the helper reaches
+  the session keyring, its user's user and persistent keyrings, and any key whose
+  permissions let it, other credentials than the ticket included. A Kerberos connection
+  gets the ticket cache `KRB5CCNAME` names, or without it the default krb5.conf names
+  (`default_ccache_name`, includes followed); the keyring when that is a `KEYRING:`
+  cache. If that name follows a final `[libdefaults]*` in the same file or in a file
+  included with it, which Kerberos 1.22 and later skip and earlier releases read, it
+  gets that cache and the usual three below, the keyring among them. When neither names
+  one the helper can read (krb5.conf sets none, or uses `%{username}`), it gets each of
+  the usual three that exist: `/tmp/krb5cc_UID`, KCM's socket (above), and the keyring,
+  whether or not the ticket is in it.
+- **Reading the system:** world-readable files under `/usr` and the configuration files
+  above, `/etc/passwd` among them.
+- **The rest of the kernel.** The seccomp filter is a deny list: a kernel bug in a system
+  call a session makes (networking, files, memory) can still be reached.
+- **Less on older kernels and other architectures.** Without landlock (Linux before
+  5.13, or a kernel that doesn't enable it) files aren't restricted, and the self-test
+  fails. Landlock's first version (Linux 5.13 to 5.18) refuses moving a file to another
+  folder, even within a shared folder. Seccomp is applied on x86_64 and aarch64 only:
+  elsewhere none of the system calls it refuses are refused, and before landlock ABI 9
+  every UNIX socket with a path is reachable even when no device needs one.
+- **A resolver file replaced during a session.** The sandbox allows the file
+  `/etc/resolv.conf` is, not its name: when a program replaces it by renaming a new file
+  over it, the session's later lookups fail (a redirection, a gateway). When it is a link
+  into systemd-resolved's, NetworkManager's, resolvconf's or the Flatpak's folder, that
+  folder is allowed and this doesn't happen.
+
+In the Flatpak, the helper applies the same sandbox on top of Flatpak's. Flatpak's
+seccomp filter refuses some calls itself (the kernel keyring, `ptrace`, new user
+namespaces) but not seccomp or landlock, bubblewrap has already set `no_new_privs`, and
+Flatpak's `/etc/resolv.conf` is a link into `/run/host/monitor`.
 
 ## Bundled libraries
 
@@ -320,10 +476,26 @@ administrator should create `C:\ProgramData\FreeRDP` and `C:\clang64` and let on
 administrators write to them. Making the packages do this, or building FreeRDP without
 these paths, is still to do.
 
+The Windows installer puts an install for all users in Program Files by default, which only
+administrators can change. Installing for all users anywhere else, it makes the install
+folder belong to Administrators and lets only them and SYSTEM change it, before any
+file goes in: a folder an administrator makes elsewhere, such as `C:\Transom`, lets every
+account change what is in it, and Transom loads the DLLs and modules installed there.
+Files already in the folder with permissions of their own keep them. Setup stops if the
+folder can't be locked (on a drive without permissions, such as FAT), or if it or a
+folder above it is a link: the permissions would go to wherever the link leads. It holds
+the folder open while it changes them, and checks that it opened the folder it asked
+for, so a link swapped in above it meanwhile is found, not followed. An account that
+can rename a folder above the install folder could still put its own files at that path
+later, so for all users, install in Program Files or in a folder only administrators can
+change. An install for the current user only is left as it is.
+
 ## The engine's `unsafe` code
 
 Transom's Rust code denies `unsafe` everywhere except where it calls C: the FreeRDP
-engine (`crates/transom-view-freerdp`), the C API, and the macOS and Android glue. The FreeRDP crate
+engine (`crates/transom-view-freerdp`), the C API, and the macOS and Android glue; the
+helper's sandbox, for the system calls it makes directly; and the Win32 calls
+(`crates/transom-view-win32`). The FreeRDP crate
 has about 200 `unsafe` blocks and functions, written with AI assistance; a line-by-line
 human review is still to come. [unsafe-review.md](unsafe-review.md) is its guide: every
 site, ordered by how directly a server's data reaches it.

@@ -68,7 +68,7 @@ pub struct AppState {
     /// (taken when shown), and what every certificate prompt adds for this run.
     trust_notice: RefCell<Option<TrustLoad>>,
     pub trust_warning: Option<&'static str>,
-    pub engine: FreeRdpEngine,
+    pub engine: crate::engine::Engine,
     /// Engines still shutting down after their tab closed; awaited at exit.
     pub draining: RefCell<Vec<Finished>>,
     sessions: RefCell<Vec<Rc<Session>>>,
@@ -153,7 +153,9 @@ impl AppState {
             trust: RefCell::new(trust),
             trust_notice: RefCell::new(Some(load).filter(|l| *l != TrustLoad::Loaded)),
             trust_warning,
-            engine: FreeRdpEngine::new(glib::user_cache_dir().join("transom").join("freerdp")),
+            engine: crate::engine::Engine::new(
+                glib::user_cache_dir().join("transom").join("freerdp"),
+            ),
             draining: RefCell::new(Vec::new()),
             sessions: RefCell::new(Vec::new()),
             windows: RefCell::new(Vec::new()),

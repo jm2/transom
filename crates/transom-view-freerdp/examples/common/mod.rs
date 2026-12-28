@@ -54,3 +54,21 @@ impl Drop for PrivateDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// The engine in a helper process (`--helper`, ADR 0009): the one `TRANSOM_ENGINE_HELPER`
+/// names, else `transom-engine` in this target directory (`cargo build -p
+/// transom-engine`).
+#[cfg(unix)]
+#[allow(dead_code)] // not every example takes --helper
+pub fn helper_engine(config_dir: &Path) -> transom_view_ipc::HelperEngine {
+    let engine = transom_view_ipc::HelperEngine::new(config_dir);
+    if std::env::var_os(transom_view_ipc::HELPER_ENV).is_some() {
+        return engine;
+    }
+    // target/<profile>/examples/<example> → target/<profile>/transom-engine
+    let exe = std::env::current_exe().ok();
+    match exe.as_deref().and_then(Path::parent).and_then(Path::parent) {
+        Some(dir) => engine.with_helper(dir.join(transom_view_ipc::HELPER_NAME)),
+        None => engine,
+    }
+}

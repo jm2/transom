@@ -4,11 +4,15 @@
 //! ```text
 //! spike HOST[:PORT] USER [--domain D] [--password-file FILE] [--trust SHA256]
 //!       [--gateway HOST[:PORT] [--gateway-trust SHA256]]   (RD Gateway, same credentials)
+//!       [--accept-gateway-terms]   (accept the gateway's consent message; else declined)
 //!       [--size WxH] [--scale S] [--out frame.png] [--settle-ms N]
 //!       [--audio] [--mic] [--stay-ms N]   (audio out / microphone in; stay N ms)
+//!       [--remote-audio] [--no-clipboard]   (sound stays on the remote; no clipboard)
 //!       [--video-decode auto|software|verify]
 //!       [--kerberos]   (no password: use the Kerberos ticket in KRB5CCNAME)
 //!       [--security negotiate|nla|tls|rdp]   (tls for servers without NLA, e.g. xrdp)
+//!       [--helper]   (run the engine in a transom-engine process, ADR 0009: the one
+//!                     in TRANSOM_ENGINE_HELPER, else target/<profile>/transom-engine)
 //! ```
 //!
 //! The password is read from `--password-file` or, if absent, the first line of stdin.
@@ -39,17 +43,21 @@ struct Args {
     trust: Option<String>,
     gateway: Option<(String, u16)>,
     gateway_trust: Option<String>,
+    accept_gateway_terms: bool,
     size: (f64, f64),
     scale: f64,
     out: String,
     settle: Duration,
     audio: bool,
+    remote_audio: bool,
+    no_clipboard: bool,
     mic: bool,
     kerberos: bool,
     video_decode: transom_view_core::video::VideoDecode,
     redirections: transom_view_core::devices::Redirections,
     stay: Option<Duration>,
     security: SecurityMode,
+    helper: bool,
 }
 
 fn parse() -> Result<Args, String> {
@@ -71,15 +79,19 @@ fn parse() -> Result<Args, String> {
         video_decode: Default::default(),
         redirections: Default::default(),
         gateway_trust: None,
+        accept_gateway_terms: false,
         size: (1280.0, 800.0),
         scale: 1.0,
         out: "frame.png".into(),
         settle: Duration::from_millis(1500),
         audio: false,
+        remote_audio: false,
+        no_clipboard: false,
         mic: false,
         kerberos: false,
         stay: None,
         security: SecurityMode::Negotiate,
+        helper: false,
     };
     while let Some(flag) = it.next() {
         let mut val = || it.next().ok_or(format!("{flag} needs a value"));
@@ -97,6 +109,7 @@ fn parse() -> Result<Args, String> {
                 a.gateway_trust =
                     Some(normalize_fingerprint(&val()?).ok_or("bad --gateway-trust fingerprint")?)
             }
+            "--accept-gateway-terms" => a.accept_gateway_terms = true,
             "--trust" => {
                 a.trust = Some(normalize_fingerprint(&val()?).ok_or("bad --trust fingerprint")?)
             }
@@ -114,6 +127,8 @@ fn parse() -> Result<Args, String> {
                 a.settle = Duration::from_millis(val()?.parse().map_err(|_| "bad ms")?)
             }
             "--audio" => a.audio = true,
+            "--remote-audio" => a.remote_audio = true,
+            "--no-clipboard" => a.no_clipboard = true,
             "--mic" => a.mic = true,
             "--kerberos" => a.kerberos = true,
             "--drive" => {
@@ -138,6 +153,7 @@ fn parse() -> Result<Args, String> {
                         path: p.into(),
                     });
             }
+            "--helper" => a.helper = true,
             "--smartcards" => a.redirections.smartcards = true,
             "--printers" => a.redirections.printers = true,
             "--usb" => {
@@ -261,9 +277,15 @@ fn main() -> ExitCode {
         cert_policy: CertPolicy::Verify,
         scale_mode: ScaleMode::MatchLocal,
         fit_mode: FitMode::Fit,
-        clipboard: transom_view_core::config::ClipboardMode::Both,
+        clipboard: if args.no_clipboard {
+            transom_view_core::config::ClipboardMode::Off
+        } else {
+            transom_view_core::config::ClipboardMode::Both
+        },
         audio: if args.audio {
             transom_view_core::config::AudioMode::Local
+        } else if args.remote_audio {
+            transom_view_core::config::AudioMode::Remote
         } else {
             transom_view_core::config::AudioMode::Off
         },
@@ -293,7 +315,19 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let (tx, rx) = mpsc::channel();
-    let engine = FreeRdpEngine::new(dir.path());
+    let engine: Box<dyn RdpEngine> = if args.helper {
+        #[cfg(unix)]
+        {
+            Box::new(common::helper_engine(dir.path()))
+        }
+        #[cfg(not(unix))]
+        {
+            eprintln!("--helper: only on Linux for now");
+            return ExitCode::FAILURE;
+        }
+    } else {
+        Box::new(FreeRdpEngine::new(dir.path()))
+    };
     let handle = match engine.connect(config, Box::new(move |ev| drop(tx.send(ev)))) {
         Ok(h) => h,
         Err(e) => {
@@ -385,6 +419,27 @@ fn main() -> ExitCode {
                 } else {
                     CertDecision::Reject
                 });
+            }
+            Ok(EngineEvent::GatewayMessage(m)) => {
+                eprintln!(
+                    "gateway message from {} ({:?}, consent required: {}):",
+                    m.gateway, m.kind, m.consent_required
+                );
+                for line in m.text.lines() {
+                    eprintln!("  | {line}");
+                }
+                if m.consent_required {
+                    let ok = args.accept_gateway_terms;
+                    eprintln!(
+                        "  {}",
+                        if ok {
+                            "accepting (--accept-gateway-terms)"
+                        } else {
+                            "declining; re-run with --accept-gateway-terms to accept"
+                        }
+                    );
+                    let _ = m.reply.send(ok);
+                }
             }
             Ok(EngineEvent::Disconnected(r)) => {
                 eprintln!("disconnected: {r}");

@@ -1,0 +1,37 @@
+[package]
+name = "transom-engine"
+description = "The RDP engine helper process of transom-view: one FreeRDP session per process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "transom-engine"
+path = "src/main.rs"
+
+[dependencies]
+tracing.workspace = true
+# tracing-subscriber: RUST_LOG output to stderr, like the app's.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
+transom-view-core.workspace = true
+transom-view-freerdp.workspace = true
+transom-view-ipc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# transom-view-sandbox: the sandbox the helper applies to itself before it connects.
+transom-view-sandbox.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# rustix: put /dev/null on fd 0 once the socket is moved off it, and the user ID for
+# the default Kerberos ticket cache, without unsafe code; already in the tree through
+# transom-view.
+rustix = { version = "1.1", default-features = false, features = ["process", "stdio", "std"] }
+
+[dev-dependencies]
+secrecy.workspace = true
+
+[lints]
+workspace = true

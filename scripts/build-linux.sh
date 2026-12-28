@@ -139,7 +139,7 @@ if (( HOST || APPIMAGE )); then
     # The pkg-config the build scripts use: PKG_CONFIG, else pkg-config.
     pc=${PKG_CONFIG:-pkg-config}
     if command -v "$pc" >/dev/null; then
-        check_modules "$pc" "gtk4 4.16" "libadwaita-1 1.6" "libsecret-1"
+        check_modules "$pc" "gtk4 4.16" "libadwaita-1 1.6" "libsecret-1 0.19"
         if (( HOST )); then
             # FreeRDP 3.33.1 or later (crates/transom-view-freerdp/build.rs): older
             # releases have known security problems a server can exploit.
@@ -286,8 +286,8 @@ cargo_target_dir() {
 
 # ---- host release build ----
 if (( HOST )); then
-    info "cargo build --release -p transom"
-    cargo build --release --locked -p transom
+    info "cargo build --release -p transom -p transom-engine"
+    cargo build --release --locked -p transom -p transom-engine
     target_dir=$(cargo_target_dir)
     BIN=$target_dir/release/transom
     [[ -x $BIN ]] || fail "missing $BIN"
@@ -345,9 +345,9 @@ if (( APPIMAGE )); then
     # directory of their own: a --deb or --rpm of the same run keeps the system's.
     appimage_dir=$(cargo_target_dir)/appimage
     build-aux/appimage/build-freerdp.sh "$appimage_dir/freerdp"
-    info "cargo build --release -p transom (against $appimage_dir/freerdp)"
+    info "cargo build --release -p transom -p transom-engine (against $appimage_dir/freerdp)"
     PKG_CONFIG_PATH="$appimage_dir/freerdp/root/usr/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
-        CARGO_TARGET_DIR=$appimage_dir cargo build --release --locked -p transom
+        CARGO_TARGET_DIR=$appimage_dir cargo build --release --locked -p transom -p transom-engine
     build-aux/appimage/build-appimage.sh "$appimage_dir/release/transom" "$appimage_dir/freerdp" \
         "dist/transom-linux-$(uname -m).AppImage"
 fi

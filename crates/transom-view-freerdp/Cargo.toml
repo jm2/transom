@@ -31,5 +31,9 @@ png = "0.18"
 # tracing-subscriber: RUST_LOG output in the examples (same as transom-view's demo).
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+# transom-view-ipc: the examples' --helper (the engine in a transom-engine process).
+transom-view-ipc.workspace = true
+
 [lints]
 workspace = true

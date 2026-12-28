@@ -1,5 +1,5 @@
-# cargo-about configuration: the licences of the Rust crates compiled into the
-# transom app, written to build-aux/packaging/RUST-CRATE-LICENSES.txt by
+# cargo-about configuration: the licences of the Rust crates compiled into Transom's
+# programs (the app, the engine helper, the C API library), written to build-aux/packaging/RUST-CRATE-LICENSES.txt by
 # scripts/gen-licenses.sh (template: build-aux/packaging/about.hbs). Every binary
 # package ships that file; scripts/verify.sh checks that it matches Cargo.lock.
 

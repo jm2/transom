@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What one session needs from the system beyond the helper's base (its libraries,
+//! DNS, TLS trust, Kerberos configuration): the input to the sandbox (ADR 0009,
+//! Containment).
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use transom_view_core::config::{AudioMode, SessionConfig};
+use transom_view_core::devices;
+
+/// The files, devices and sockets a session's redirections need, and the features it
+/// uses. Computed from the profile, so the sandbox is no wider than the session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SandboxPolicy {
+    /// Files and folders the session reads and writes: FreeRDP's configuration folder,
+    /// drives shared with the server, and a Kerberos ticket cache kept on disk (it
+    /// stores the tickets it gets for the server there).
+    pub read_write: Vec<PathBuf>,
+    /// Files the session only reads. None yet: what every session reads (libraries,
+    /// name resolution, TLS trust, Kerberos' configuration) is the sandbox's base.
+    pub read_only: Vec<PathBuf>,
+    /// Device nodes the session opens: serial ports.
+    pub devices: Vec<PathBuf>,
+    /// Unix sockets the session connects to: pcscd, CUPS, the sound server, a KCM
+    /// ticket cache.
+    pub unix_sockets: Vec<PathBuf>,
+    /// The Kerberos ticket cache may be in the kernel's keyring (`KEYRING:`).
+    pub kernel_keyring: bool,
+    /// Plays sound locally.
+    pub audio: bool,
+    /// Records from the microphone.
+    pub microphone: bool,
+    /// Signs in with Kerberos (the KDC is reached over the network, like the server).
+    pub kerberos: bool,
+}
+
+/// Where FreeRDP's sockets and files are, from the helper's environment (the UI passes
+/// on only the variables these need).
+#[derive(Debug, Clone, Default)]
+pub struct Env {
+    pub xdg_runtime_dir: Option<PathBuf>,
+    pub pulse_server: Option<String>,
+    pub pcsclite_csock_name: Option<PathBuf>,
+    pub cups_server: Option<String>,
+    pub krb5ccname: Option<String>,
+    /// Without `KRB5CCNAME`: the cache krb5.conf names, if it names one this can read.
+    pub default_ccache: Option<crate::krb5_conf::DefaultCcache>,
+    /// For the default ticket cache's name.
+    pub uid: u32,
+}
+
+impl Env {
+    pub fn from_process() -> Self {
+        let path = |k| {
+            std::env::var_os(k)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let text = |k| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let krb5ccname = text("KRB5CCNAME");
+        let uid = rustix::process::getuid().as_raw();
+        // What the Kerberos library in this process would read (the UI passes on
+        // KRB5_CONFIG and TMPDIR).
+        let default_ccache = match krb5ccname {
+            Some(_) => None,
+            None => crate::krb5_conf::default_ccache_name(
+                text("KRB5_CONFIG").as_deref(),
+                uid,
+                path("TMPDIR").as_deref(),
+            ),
+        };
+        Self {
+            xdg_runtime_dir: path("XDG_RUNTIME_DIR"),
+            pulse_server: text("PULSE_SERVER"),
+            pcsclite_csock_name: path("PCSCLITE_CSOCK_NAME"),
+            cups_server: text("CUPS_SERVER"),
+            krb5ccname,
+            default_ccache,
+            uid,
+        }
+    }
+}
+
+/// sssd-kcm's (and Heimdal's) socket, for a `KCM:` ticket cache.
+const KCM: &str = "/run/.heim_org.h5l.kcm-socket";
+/// pcscd's socket when `PCSCLITE_CSOCK_NAME` doesn't name one.
+const PCSCD: &str = "/run/pcscd/pcscd.comm";
+/// CUPS' local socket (FreeRDP's printer backend talks IPP to it) when `CUPS_SERVER`
+/// doesn't name one (a Flatpak with `--socket=cups` sets it).
+const CUPS: &str = "/run/cups/cups.sock";
+
+impl SandboxPolicy {
+    /// What `config` needs, for redirections as [`devices::usable`] leaves them (the
+    /// engine drops the same ones).
+    pub fn for_session(config: &SessionConfig, config_dir: &Path, env: &Env) -> Self {
+        let (r, _) = devices::usable(&config.redirections);
+        let audio = config.audio == AudioMode::Local;
+        let mut p = Self {
+            read_write: std::iter::once(config_dir.to_owned())
+                .chain(r.drives.iter().map(|d| d.path.clone()))
+                .collect(),
+            devices: r.serial_ports.iter().map(|s| s.path.clone()).collect(),
+            audio,
+            microphone: config.microphone,
+            kerberos: config.kerberos,
+            ..Self::default()
+        };
+        if r.smartcards {
+            p.unix_sockets.push(
+                env.pcsclite_csock_name
+                    .clone()
+                    .unwrap_or_else(|| PCSCD.into()),
+            );
+        }
+        if r.printers {
+            match env.cups_server.as_deref() {
+                // A host name: CUPS over the network, no socket.
+                Some(s) if !s.starts_with('/') => {}
+                Some(s) => p.unix_sockets.push(s.into()),
+                None => p.unix_sockets.push(CUPS.into()),
+            }
+        }
+        if audio || config.microphone {
+            p.unix_sockets.extend(pulse_sockets(env));
+        }
+        if config.kerberos {
+            p.ticket_cache(env);
+        }
+        p
+    }
+
+    /// Where the Kerberos tickets are: `KRB5CCNAME`, or, without it, the default that
+    /// krb5.conf names, or, if it names none this can read, those of the usual three
+    /// that exist. A default that only Kerberos before 1.22 reads gets both.
+    fn ticket_cache(&mut self, env: &Env) {
+        let (name, usual) = match (&env.krb5ccname, &env.default_ccache) {
+            (Some(name), _) => (Some(name.as_str()), false),
+            (None, Some(d)) => (Some(d.name.as_str()), d.skipped_from_1_22),
+            (None, None) => (None, true),
+        };
+        if let Some(name) = name {
+            match ccache(name) {
+                Ccache::Disk(path) => self.read_write.push(path),
+                Ccache::Keyring => self.kernel_keyring = true,
+                Ccache::Kcm => self.unix_sockets.push(KCM.into()),
+                Ccache::Other => {}
+            }
+        }
+        if usual {
+            let file = PathBuf::from(format!("/tmp/krb5cc_{}", env.uid));
+            if file.exists() && !self.read_write.contains(&file) {
+                self.read_write.push(file);
+            }
+            if Path::new(KCM).exists() && !self.unix_sockets.iter().any(|s| s == Path::new(KCM)) {
+                self.unix_sockets.push(KCM.into());
+            }
+            self.kernel_keyring = true;
+        }
+    }
+}
+
+/// The PulseAudio (or PipeWire-Pulse) sockets: each local one `PULSE_SERVER` names (it
+/// can list several, separated by spaces), else `$XDG_RUNTIME_DIR/pulse/native`.
+fn pulse_sockets(env: &Env) -> Vec<PathBuf> {
+    if let Some(s) = &env.pulse_server {
+        // "unix:/path", or a bare path; other forms (tcp:, {machine-id}…) aren't
+        // sockets on disk.
+        return s
+            .split_whitespace()
+            .filter_map(|address| {
+                let path = address.strip_prefix("unix:").unwrap_or(address);
+                Path::new(path).is_absolute().then(|| path.into())
+            })
+            .collect();
+    }
+    env.xdg_runtime_dir
+        .iter()
+        .map(|dir| dir.join("pulse").join("native"))
+        .collect()
+}
+
+/// Where a ticket cache is kept.
+#[derive(Debug, PartialEq, Eq)]
+enum Ccache {
+    /// A file, or a folder of them (`DIR:`).
+    Disk(PathBuf),
+    Keyring,
+    Kcm,
+    /// In memory, or nothing we know.
+    Other,
+}
+
+/// The cache a `KRB5CCNAME` names.
+fn ccache(name: &str) -> Ccache {
+    let disk = |path: &str| {
+        let path = Path::new(OsStr::new(path));
+        if path.is_absolute() {
+            Ccache::Disk(path.to_owned())
+        } else {
+            Ccache::Other
+        }
+    };
+    match name.split_once(':') {
+        Some(("FILE", p)) => disk(p),
+        // "DIR::/dir/tkt" is one cache of the collection in /dir, which also keeps the
+        // name of the primary one: the folder.
+        Some(("DIR", p)) => match p.strip_prefix(':') {
+            Some(file) => match Path::new(file).parent() {
+                Some(dir) => disk(&dir.to_string_lossy()),
+                None => Ccache::Other,
+            },
+            None => disk(p),
+        },
+        Some(("KEYRING", _)) => Ccache::Keyring,
+        Some(("KCM", _)) => Ccache::Kcm,
+        Some(_) => Ccache::Other, // MEMORY:, API:, …
+        None => disk(name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use secrecy::SecretString;
+    use transom_view_core::config::{CertPolicy, SecurityMode};
+    use transom_view_core::devices::{DriveShare, Redirections, SerialPort};
+    use transom_view_core::geometry::{DesktopRequest, ScaleFactors, Size};
+
+    use super::*;
+
+    fn config(redirections: Redirections) -> SessionConfig {
+        SessionConfig {
+            host: "h".into(),
+            port: 3389,
+            username: None,
+            domain: None,
+            password: Some(SecretString::from("x".to_string())),
+            security: SecurityMode::Negotiate,
+            cert_policy: CertPolicy::Verify,
+            scale_mode: Default::default(),
+            fit_mode: Default::default(),
+            clipboard: Default::default(),
+            audio: AudioMode::Off,
+            microphone: false,
+            kerberos: false,
+            initial: DesktopRequest {
+                size: Size::new(800, 600),
+                scale: ScaleFactors::UNSCALED,
+            },
+            monitors: Vec::new(),
+            gateway: None,
+            video_decode: Default::default(),
+            redirections,
+        }
+    }
+
+    #[test]
+    fn a_plain_session_needs_only_its_config_folder() {
+        let p = SandboxPolicy::for_session(
+            &config(Redirections::default()),
+            Path::new("/cfg"),
+            &Env::default(),
+        );
+        assert_eq!(
+            p,
+            SandboxPolicy {
+                read_write: vec!["/cfg".into()],
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn redirections_widen_it() {
+        let dir = std::env::temp_dir();
+        let mut c = config(Redirections {
+            drives: vec![
+                DriveShare {
+                    name: "tmp".into(),
+                    path: dir.clone(),
+                },
+                DriveShare {
+                    name: "gone".into(),
+                    path: "/nonexistent/folder".into(),
+                },
+            ],
+            smartcards: true,
+            printers: true,
+            serial_ports: vec![SerialPort {
+                name: "COM1".into(),
+                path: "/dev/null".into(),
+            }],
+            usb: Vec::new(),
+        });
+        c.audio = AudioMode::Local;
+        c.kerberos = true;
+        let env = Env {
+            xdg_runtime_dir: Some("/run/user/1000".into()),
+            pulse_server: None,
+            pcsclite_csock_name: None,
+            cups_server: None,
+            krb5ccname: Some("FILE:/tmp/krb5cc_1000".into()),
+            default_ccache: None,
+            uid: 1000,
+        };
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
+        // The missing folder is dropped, as the engine drops it. (In a Flatpak without
+        // the pcsc and cups sockets, smart cards and printers would be too.)
+        assert_eq!(
+            p.read_write,
+            [PathBuf::from("/cfg"), dir, "/tmp/krb5cc_1000".into()]
+        );
+        assert_eq!(p.devices, [PathBuf::from("/dev/null")]);
+        if devices::flatpak_sockets().is_none() {
+            assert_eq!(
+                p.unix_sockets,
+                [
+                    PathBuf::from(PCSCD),
+                    CUPS.into(),
+                    "/run/user/1000/pulse/native".into()
+                ]
+            );
+        }
+        assert!(p.read_only.is_empty() && !p.kernel_keyring);
+        assert!(p.audio && p.kerberos && !p.microphone);
+    }
+
+    #[test]
+    fn sockets_come_from_the_environment() {
+        let env = |pulse: &str| Env {
+            xdg_runtime_dir: Some("/run/user/1".into()),
+            pulse_server: Some(pulse.into()),
+            ..Default::default()
+        };
+        let none: [PathBuf; 0] = [];
+        assert_eq!(
+            pulse_sockets(&env("unix:/tmp/pulse.sock")),
+            [PathBuf::from("/tmp/pulse.sock")]
+        );
+        assert_eq!(pulse_sockets(&env("tcp:localhost")), none);
+        // A list: each local socket in it.
+        assert_eq!(
+            pulse_sockets(&env("tcp:h unix:/a/native  /b/native {id}unix:/c")),
+            [PathBuf::from("/a/native"), PathBuf::from("/b/native")]
+        );
+        assert_eq!(
+            pulse_sockets(&Env {
+                xdg_runtime_dir: Some("/run/user/1".into()),
+                ..Default::default()
+            }),
+            [PathBuf::from("/run/user/1/pulse/native")]
+        );
+        assert_eq!(pulse_sockets(&Env::default()), none);
+    }
+
+    #[test]
+    fn the_cups_socket_comes_from_cups_server() {
+        if devices::flatpak_sockets().is_some() {
+            return; // printers depend on the sandbox's grants there
+        }
+        let printers = config(Redirections {
+            printers: true,
+            ..Default::default()
+        });
+        let sockets = |cups: Option<&str>| {
+            let env = Env {
+                cups_server: cups.map(str::to_string),
+                ..Default::default()
+            };
+            SandboxPolicy::for_session(&printers, Path::new("/cfg"), &env).unix_sockets
+        };
+        assert_eq!(sockets(None), [PathBuf::from(CUPS)]);
+        assert_eq!(
+            sockets(Some("/run/flatpak/cups")),
+            [PathBuf::from("/run/flatpak/cups")]
+        );
+        assert!(sockets(Some("printers.example:631")).is_empty());
+    }
+
+    #[test]
+    fn only_ticket_caches_on_disk_are_files() {
+        let disk = |p: &str| Ccache::Disk(p.into());
+        assert_eq!(ccache("FILE:/tmp/k"), disk("/tmp/k"));
+        assert_eq!(ccache("DIR::/run/k/tkt"), disk("/run/k"));
+        assert_eq!(ccache("DIR:/run/k"), disk("/run/k"));
+        assert_eq!(ccache("/tmp/k"), disk("/tmp/k"));
+        assert_eq!(ccache("KEYRING:persistent:1000"), Ccache::Keyring);
+        assert_eq!(ccache("KCM:"), Ccache::Kcm);
+        assert_eq!(ccache("KCM:1000"), Ccache::Kcm);
+        assert_eq!(ccache("MEMORY:x"), Ccache::Other);
+        assert_eq!(ccache("FILE:relative"), Ccache::Other);
+    }
+
+    #[test]
+    fn without_krb5ccname_the_cache_krb5_conf_names() {
+        let mut c = config(Redirections::default());
+        c.kerberos = true;
+        let default = |skipped_from_1_22| crate::krb5_conf::DefaultCcache {
+            name: "DIR:/run/user/1000/krb5cc".into(),
+            skipped_from_1_22,
+        };
+        let env = Env {
+            default_ccache: Some(default(false)),
+            ..Default::default()
+        };
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
+        assert_eq!(
+            p.read_write,
+            [PathBuf::from("/cfg"), "/run/user/1000/krb5cc".into()]
+        );
+        assert!(!p.kernel_keyring && p.unix_sockets.is_empty());
+        // One that Kerberos 1.22 and later skip: that cache, and the usual ones too.
+        let both = Env {
+            default_ccache: Some(default(true)),
+            ..env.clone()
+        };
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &both);
+        assert_eq!(
+            p.read_write[..2],
+            [PathBuf::from("/cfg"), "/run/user/1000/krb5cc".into()]
+        );
+        assert!(p.kernel_keyring);
+        // KRB5CCNAME wins.
+        let env = Env {
+            krb5ccname: Some("KCM:".into()),
+            ..env
+        };
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
+        assert_eq!(p.unix_sockets, [PathBuf::from(KCM)]);
+        assert_eq!(p.read_write, [PathBuf::from("/cfg")]);
+    }
+
+    #[test]
+    fn without_krb5ccname_the_usual_caches_that_exist() {
+        let mut c = config(Redirections::default());
+        c.kerberos = true;
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &Env::default());
+        // KEYRING: can't be checked from here; the others only if they exist.
+        assert!(p.kernel_keyring);
+        assert_eq!(p.read_write[0], PathBuf::from("/cfg"));
+        let mut k = c.clone();
+        k.kerberos = false;
+        let none = SandboxPolicy::for_session(&k, Path::new("/cfg"), &Env::default());
+        assert!(!none.kernel_keyring && none.unix_sockets.is_empty());
+    }
+}
