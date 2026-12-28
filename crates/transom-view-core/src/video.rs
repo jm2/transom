@@ -44,9 +44,9 @@ impl Region {
 
     /// Add `r` (the parts already covered are not duplicated).
     pub fn union_rect(&mut self, r: Rect) {
-        if r.width == 0 || r.height == 0 {
+        let Some(r) = within_coordinates(r) else {
             return;
-        }
+        };
         let mut pieces = vec![r];
         for have in &self.rects {
             pieces = pieces
@@ -62,9 +62,9 @@ impl Region {
 
     /// Remove `r`.
     pub fn subtract_rect(&mut self, r: Rect) {
-        if r.width == 0 || r.height == 0 {
+        let Some(r) = within_coordinates(r) else {
             return;
-        }
+        };
         self.rects = self
             .rects
             .iter()
@@ -109,6 +109,13 @@ impl Region {
     }
 }
 
+/// `r` cut at `u32::MAX`, where [`Rect::intersect`] ends every rectangle; `None` if
+/// no pixel is left. A region holds only such rectangles, so its area counts pixels
+/// that are there, and [`subtract`]'s edges can't overflow.
+fn within_coordinates(r: Rect) -> Option<Rect> {
+    r.intersect(Rect::new(0, 0, u32::MAX, u32::MAX))
+}
+
 fn shifted(r: Rect, dx: u32, dy: u32) -> Rect {
     Rect::new(
         r.x.saturating_add(dx),
@@ -118,13 +125,15 @@ fn shifted(r: Rect, dx: u32, dy: u32) -> Rect {
     )
 }
 
-/// `a` minus `b` as up to four rectangles (top, bottom, left, right bands).
+/// `a` minus `b` as up to four rectangles (top, bottom, left, right bands). Edges
+/// saturate at `u32::MAX`, as in [`Rect::intersect`]: a [`Region::translated`] can hold
+/// rectangles that run past it.
 fn subtract(a: Rect, b: Rect) -> Vec<Rect> {
     let Some(i) = a.intersect(b) else {
         return vec![a];
     };
     let mut out = Vec::with_capacity(4);
-    let (ax1, ay1) = (a.x + a.width, a.y + a.height);
+    let (ax1, ay1) = (a.x.saturating_add(a.width), a.y.saturating_add(a.height));
     let (ix1, iy1) = (i.x + i.width, i.y + i.height);
     if i.y > a.y {
         out.push(Rect::new(a.x, a.y, a.width, i.y - a.y));
@@ -301,6 +310,32 @@ mod tests {
         let t = r.translated(u32::MAX - 5, 0);
         assert_eq!(t.rects()[0], Rect::new(u32::MAX - 5, 0, 10, 10));
         assert_eq!(t.rects()[1], Rect::new(u32::MAX, 0, 10, 10)); // saturated
+    }
+
+    #[test]
+    fn rectangles_past_the_last_coordinate_end_there() {
+        // From fuzz/fuzz_targets/regions.rs: a rectangle at y = u32::MAX has no pixels,
+        // and was counted as 608174337.
+        let mut r = Region::new();
+        r.union_rect(Rect::new(u32::MAX - 250, u32::MAX, 608_174_337, 1));
+        assert!(r.is_empty());
+        assert_eq!(r.area(), 0);
+        // One that runs past the end covers up to it.
+        r.union_rect(Rect::new(u32::MAX - 10, 0, 100, 2));
+        assert_eq!(r.rects(), [Rect::new(u32::MAX - 10, 0, 10, 2)]);
+        assert_eq!(r.area(), 20);
+        // A moved region can run past it (translated keeps the widths): removing a
+        // part of it overflowed in subtract.
+        let mut moved = r.translated(5, 0);
+        let hole = Rect::new(u32::MAX - 3, 0, 1, 1);
+        moved.subtract_rect(hole);
+        assert!(moved.intersect_rect(hole).is_empty());
+        assert_eq!(
+            moved
+                .intersect_rect(Rect::new(u32::MAX - 5, 0, 5, 2))
+                .area(),
+            9
+        );
     }
 
     #[test]
