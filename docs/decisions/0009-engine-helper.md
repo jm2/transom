@@ -42,8 +42,10 @@ reply channels inside prompts, the waker, and passwords.
   default path); the sandbox is. The helper's standard output (FreeRDP logs there) goes
   to the app's standard error.
 - **Where the helper is:** next to the running executable (`/app/bin` in the Flatpak,
-  `usr/bin` in the AppImage, `/usr/bin` in the packages).
-  `TRANSOM_ENGINE_HELPER=/path` overrides it, for development and tests.
+  `usr/bin` in the AppImage, `/usr/bin` in the packages), and nowhere else for the
+  app: the environment can't name another, since the helper gets the session's
+  passwords. Tests and the examples name theirs (`HelperEngine::with_helper`; the
+  examples take `TRANSOM_ENGINE_HELPER=/path`).
 - **During the transition, in-process stays the default.** `TRANSOM_ENGINE=helper`
   makes the app use the helper; the examples take `--helper`. Connections that share
   USB devices stay in-process (see Deferred). Linux only.

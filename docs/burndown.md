@@ -6,10 +6,11 @@ so this plan says what is actually left, not only what the boxes say.
 
 Sizes: **S** under a day, **M** 1–3 days, **L** 1–2 weeks, **XL** several weeks.
 
-## 0. Progress (2026-12-27, branch `claude/great-brahmagupta-h7xf2i`)
+## 0. Progress (2026-12-28)
 
-M0 to M4 are done on the branch. The rest of this plan is kept as it was written; the
-code references in it are to `7e32f01`.
+M0 to M4 are merged ([#72](https://github.com/jm2/transom/pull/72)); #18's and #27's
+boxes are ticked to match. The rest of this plan is kept as it was written; the code
+references in it are to `7e32f01`.
 
 | Milestone | Done | Not checked here (no Windows, macOS, GPU, RD Gateway or Windows servers) |
 |---|---|---|
@@ -35,10 +36,12 @@ code references in it are to `7e32f01`.
 
 - ADR 0008's go or no-go; an advisory or point release for the drive-sharing bug; v0.2.2;
   the signing accounts (M6).
-- Found and left alone: "TLS Only" still requests HYBRID_EX (FreeRDP's `ExtSecurity` is on
-  by default); FreeRDP command-line callbacks Transom still inherits (`ChooseSmartcard`,
-  `GetAccessToken`, `LogonErrorInfo`, `RetryDialog`); `TRANSOM_ENGINE_HELPER` picks the
-  helper program from the environment, as `LD_PRELOAD` could.
+
+**Found while doing it, and fixed after #72:** "TLS Only" asked for HYBRID_EX too, and
+signed in with NLA where the server had it; two of FreeRDP's command-line callbacks
+(`ChooseSmartcard`, `GetAccessToken`) read from a terminal, and the other two Transom
+inherited (`LogonErrorInfo`, `RetryDialog`) wrote to FreeRDP's log; `TRANSOM_ENGINE_HELPER`
+picked the helper program from the environment, as `LD_PRELOAD` could.
 
 ## 1. Where each issue stands
 

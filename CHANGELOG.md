@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which use other codecs then), and connections that share USB devices keep their engine in Transom.
   With Kerberos, the helper gets the ticket cache `KRB5CCNAME` names, or else the one
   krb5.conf names. Every Linux package installs the helper, `transom-engine`, next to
-  `transom`.
+  `transom`, the only place Transom runs it from.
 - RD Gateway messages: terms a gateway asks you to accept before connecting are shown
   in a dialog, to accept or decline (declining ends the connection), and the notices
   it sends during a session in another. FreeRDP printed them to a terminal and read
@@ -44,6 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loaded without Remote Credential Guard and, with sound off or left on the remote
   computer, asked the server for the sound. Each attempt now loads the channels the
   first one does.
+- **TLS Only** connects with TLS. FreeRDP also asked the server for NLA's extended form
+  (HYBRID_EX), and a server that has it, as Windows does, signed in with NLA: a
+  computer whose NLA doesn't work for you couldn't be reached that way, and Windows's
+  own sign-in screen didn't appear.
+- Nothing waits on a terminal for an answer from FreeRDP. Microsoft Entra ID sign-in,
+  Azure Virtual Desktop's ARM transport and smartcard sign-in, which Transom has no
+  way to ask about and FreeRDP's own answers read from a terminal, stay off even when
+  FreeRDP's machine defaults turn them on; a request to choose a smartcard is
+  declined, one to retry is refused, and Windows's sign-in notices go to Transom's log.
 
 ### Security
 

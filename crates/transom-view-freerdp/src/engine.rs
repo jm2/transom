@@ -929,6 +929,20 @@ unsafe fn apply_settings(
     set_bool(ffi::FreeRDP_NlaSecurity, nla)?;
     set_bool(ffi::FreeRDP_TlsSecurity, tls)?;
     set_bool(ffi::FreeRDP_RdpSecurity, rdp)?;
+    // NLA's extended form (HYBRID_EX, with the Early User Authorization Result PDU)
+    // only where NLA is allowed. FreeRDP turns it on by default, and then asks for it
+    // with NLA and TLS whatever the three above say (nego_attempt_ext), and takes it
+    // when the server picks it: "TLS Only" signed in with NLA on any server that has
+    // HYBRID_EX. (A pick that isn't enabled ends the attempt: nego_recv.)
+    set_bool(ffi::FreeRDP_ExtSecurity, nla)?;
+    // Sign-in methods Transom has no way to ask about: Microsoft Entra ID (RDSAAD),
+    // Azure Virtual Desktop's ARM transport, and smartcard sign-in. FreeRDP's own
+    // answers for them read from a terminal (client_cli_get_access_token,
+    // client_cli_choose_smartcard), and FreeRDP's settings-defaults-client.json can turn
+    // them on.
+    set_bool(ffi::FreeRDP_AadSecurity, false)?;
+    set_bool(ffi::FreeRDP_GatewayArmTransport, false)?;
+    set_bool(ffi::FreeRDP_SmartcardLogon, false)?;
 
     match cfg.cert_policy {
         CertPolicy::Ignore => set_bool(ffi::FreeRDP_IgnoreCertificate, true)?,
@@ -1016,8 +1030,69 @@ unsafe extern "C" fn client_new(
         // answer from stdin.
         (*instance).PresentGatewayMessage = Some(present_gateway_message);
         (*instance).Redirect = Some(redirect);
+        // FreeRDP's command-line answers (set_default_callbacks) for the rest, so that
+        // nothing waits on a terminal. GetAccessToken stays FreeRDP's: it serves only
+        // Entra ID sign-in and the ARM transport, both off (`apply_settings`), and
+        // takes C variadic arguments.
+        (*instance).ChooseSmartcard = Some(choose_smartcard);
+        (*instance).LogonErrorInfo = Some(logon_error_info);
+        (*instance).RetryDialog = Some(retry_dialog);
     }
     TRUE
+}
+
+/// FreeRDP's `ChooseSmartcard`, for smartcard sign-in with more than one certificate:
+/// declined, as smartcard sign-in is off (`apply_settings`). FreeRDP's own lists them
+/// on stdout and reads the choice from stdin.
+unsafe extern "C" fn choose_smartcard(
+    _instance: *mut ffi::freerdp,
+    _cert_list: *mut *mut ffi::SmartcardCertInfo,
+    count: ffi::DWORD,
+    _choice: *mut ffi::DWORD,
+    gateway: ffi::BOOL,
+) -> ffi::BOOL {
+    tracing::warn!(
+        count,
+        gateway = gateway != 0,
+        "FreeRDP asked which smartcard to sign in with; Transom has no smartcard sign-in"
+    );
+    FALSE
+}
+
+/// FreeRDP's `LogonErrorInfo`: a notice from Windows' sign-in (MS-RDPBCGR's Logon Errors Info,
+/// such as another session being in the way, or a failed sign-in on its own screen),
+/// for the log, as FreeRDP's own does. The disconnect that may follow says what
+/// happened.
+unsafe extern "C" fn logon_error_info(
+    _instance: *mut ffi::freerdp,
+    data: ffi::UINT32,
+    kind: ffi::UINT32,
+) -> std::ffi::c_int {
+    // SAFETY: both return static strings for any value.
+    let (data_name, kind_name) = unsafe {
+        (
+            cstr_lossy(ffi::freerdp_get_logon_error_info_data(data)),
+            cstr_lossy(ffi::freerdp_get_logon_error_info_type(kind)),
+        )
+    };
+    tracing::info!(data = %data_name, kind = %kind_name, "logon notice from the server");
+    1
+}
+
+/// FreeRDP's `RetryDialog`: whether to try again, and after how long, when Azure
+/// Virtual Desktop's ARM transport waits for a machine to start, or in FreeRDP's own
+/// reconnection loop (client_auto_reconnect). Transom turns the first off and doesn't
+/// call the second, so the answer is no.
+unsafe extern "C" fn retry_dialog(
+    _instance: *mut ffi::freerdp,
+    what: *const c_char,
+    current: usize,
+    _userarg: *mut c_void,
+) -> ffi::SSIZE_T {
+    // SAFETY: FreeRDP passes a NUL-terminated module name.
+    let what = unsafe { cstr_lossy(what) };
+    tracing::warn!(%what, current, "FreeRDP asked whether to retry; it doesn't");
+    -1
 }
 
 /// Count one more server redirection in `count`: `Err` with why it's refused once
@@ -2946,5 +3021,69 @@ mod tests {
         dialogs.remove(0).send(true).unwrap();
         assert!(notice_slot(&mut shown));
         assert_eq!(shown.len(), MAX_GATEWAY_NOTICES - 2);
+    }
+
+    #[test]
+    fn settings_ask_for_what_the_security_mode_allows_and_nothing_transom_cant_ask() {
+        use transom_view_core::config::{AudioMode, ClipboardMode};
+        use transom_view_core::geometry::{FitMode, LogicalSize, ScaleMode, desktop_request};
+        let dir = std::env::temp_dir().join(format!("transom-settings-{}", std::process::id()));
+        let config = |security| SessionConfig {
+            host: "example.test".into(),
+            port: 3389,
+            username: None,
+            domain: None,
+            password: None,
+            security,
+            cert_policy: CertPolicy::Verify,
+            scale_mode: ScaleMode::MatchLocal,
+            fit_mode: FitMode::Fit,
+            clipboard: ClipboardMode::Off,
+            audio: AudioMode::Off,
+            microphone: false,
+            kerberos: false,
+            initial: desktop_request(ScaleMode::MatchLocal, LogicalSize::new(800.0, 600.0), 1.0),
+            monitors: Vec::new(),
+            gateway: None,
+            video_decode: Default::default(),
+            redirections: Default::default(),
+        };
+        // (NLA, TLS, legacy RDP, HYBRID_EX)
+        for (mode, want) in [
+            (SecurityMode::Negotiate, [true, true, false, true]),
+            (SecurityMode::Nla, [true, false, false, true]),
+            (SecurityMode::Tls, [false, true, false, false]),
+            (SecurityMode::Rdp, [true, true, true, true]),
+        ] {
+            let c = Context::new();
+            let on = |key| {
+                // SAFETY: the context's live settings.
+                unsafe { ffi::freerdp_settings_get_bool((*c.ctx()).settings, key) != 0 }
+            };
+            // On, as FreeRDP's settings-defaults-client.json can set them.
+            let unasked = [
+                ffi::FreeRDP_AadSecurity,
+                ffi::FreeRDP_GatewayArmTransport,
+                ffi::FreeRDP_SmartcardLogon,
+            ];
+            for key in unasked {
+                // SAFETY: as above.
+                let ok = unsafe { ffi::freerdp_settings_set_bool((*c.ctx()).settings, key, TRUE) };
+                assert_ne!(ok, 0);
+            }
+            // SAFETY: a live context of our own.
+            unsafe { apply_settings(c.ctx(), &config(mode), dir.to_str().unwrap()) }.unwrap();
+            let got = [
+                ffi::FreeRDP_NlaSecurity,
+                ffi::FreeRDP_TlsSecurity,
+                ffi::FreeRDP_RdpSecurity,
+                ffi::FreeRDP_ExtSecurity,
+            ]
+            .map(on);
+            assert_eq!(got, want, "{mode:?}");
+            for key in unasked {
+                assert!(!on(key), "{mode:?}: setting {key}");
+            }
+        }
     }
 }
