@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which use other codecs then), and connections that share USB devices keep their engine in Transom.
   With Kerberos, the helper gets the ticket cache `KRB5CCNAME` names, or else the one
   krb5.conf names. Every Linux package installs the helper, `transom-engine`, next to
-  `transom`.
+  `transom`, the only place Transom runs it from.
 - RD Gateway messages: terms a gateway asks you to accept before connecting are shown
   in a dialog, to accept or decline (declining ends the connection), and the notices
   it sends during a session in another. FreeRDP printed them to a terminal and read

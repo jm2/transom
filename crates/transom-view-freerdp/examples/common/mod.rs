@@ -62,8 +62,8 @@ impl Drop for PrivateDir {
 #[allow(dead_code)] // not every example takes --helper
 pub fn helper_engine(config_dir: &Path) -> transom_view_ipc::HelperEngine {
     let engine = transom_view_ipc::HelperEngine::new(config_dir);
-    if std::env::var_os(transom_view_ipc::HELPER_ENV).is_some() {
-        return engine;
+    if let Some(helper) = std::env::var_os("TRANSOM_ENGINE_HELPER").filter(|p| !p.is_empty()) {
+        return engine.with_helper(helper);
     }
     // target/<profile>/examples/<example> → target/<profile>/transom-engine
     let exe = std::env::current_exe().ok();

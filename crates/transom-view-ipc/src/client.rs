@@ -35,8 +35,6 @@ use crate::wire::{self, BUILD, Direction, FromHelper, PROTOCOL, Start, ToHelper}
 
 /// The helper's file name, looked for next to the running executable.
 pub const HELPER_NAME: &str = "transom-engine";
-/// Names the helper to run instead (development and tests).
-pub const HELPER_ENV: &str = "TRANSOM_ENGINE_HELPER";
 /// How long `connect` waits for the helper to take the session and say it started.
 const STARTUP: Duration = if cfg!(test) {
     Duration::from_secs(2)
@@ -107,13 +105,12 @@ impl HelperEngine {
     }
 
     /// The helper to run: the one given with [`with_helper`](Self::with_helper), else
-    /// `TRANSOM_ENGINE_HELPER`, else `transom-engine` next to the running executable.
+    /// `transom-engine` next to the running executable. Never one the environment
+    /// names: the helper gets the session's passwords, and whatever can set the app's
+    /// environment shouldn't pick a program for them.
     pub fn helper_path(&self) -> io::Result<PathBuf> {
         if let Some(p) = &self.helper {
             return Ok(p.clone());
-        }
-        if let Some(p) = std::env::var_os(HELPER_ENV).filter(|p| !p.is_empty()) {
-            return Ok(p.into());
         }
         let exe = std::env::current_exe()?;
         let dir = exe.parent().unwrap_or(Path::new("/"));

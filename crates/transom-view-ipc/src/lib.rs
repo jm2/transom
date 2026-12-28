@@ -20,4 +20,4 @@ pub mod io;
 pub mod wire;
 
 #[cfg(unix)]
-pub use client::{HELPER_ENV, HELPER_NAME, HelperEngine, MAX_PROMPTS};
+pub use client::{HELPER_NAME, HelperEngine, MAX_PROMPTS};
