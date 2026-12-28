@@ -9,16 +9,16 @@ use std::path::{Path, PathBuf};
 /// How deep `include` and `includedir` may nest (a file that includes itself stops here).
 const MAX_DEPTH: u32 = 8;
 
-/// The default cache's name, its `%{…}` tokens expanded, from `KRB5_CONFIG`'s files
-/// (separated by colons; the first that sets it wins) or else `/etc/krb5.conf`. `None`
-/// if no file sets it, or it uses a token this can't expand: the caller then grants the
-/// usual caches.
+/// The default cache's name, its `%{…}` tokens expanded, from `KRB5_CONFIG`'s entries
+/// (separated by colons: files, or folders of them; the first that sets it wins) or
+/// else `/etc/krb5.conf`. `None` if none sets it, or it uses a token this can't expand:
+/// the caller then grants the usual caches.
 pub fn default_ccache_name(
     krb5_config: Option<&str>,
     uid: u32,
     tmpdir: Option<&Path>,
 ) -> Option<String> {
-    let files: Vec<PathBuf> = match krb5_config {
+    let entries: Vec<PathBuf> = match krb5_config {
         Some(list) => list
             .split(':')
             .filter(|f| !f.is_empty())
@@ -26,73 +26,114 @@ pub fn default_ccache_name(
             .collect(),
         None => vec!["/etc/krb5.conf".into()],
     };
-    let name = files.iter().find_map(|f| lookup(f, 0))?;
-    expand(&name, uid, tmpdir)
-}
-
-/// The first `default_ccache_name` in `[libdefaults]` of `file` and what it includes,
-/// in the order the library reads them.
-fn lookup(file: &Path, depth: u32) -> Option<String> {
-    if depth > MAX_DEPTH {
-        return None;
-    }
-    let text = std::fs::read_to_string(file).ok()?;
-    lookup_in(&text, depth)
-}
-
-fn lookup_in(text: &str, depth: u32) -> Option<String> {
-    let mut libdefaults = false;
-    // Inside a subsection (`EXAMPLE.COM = { … }`): its relations aren't libdefaults'.
-    let mut nested = 0usize;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        // An included file starts with its own section; the including file's goes on
-        // after it.
-        if let Some(dir) = directive(line, "includedir") {
-            let found = included_files(Path::new(dir))
-                .into_iter()
-                .find_map(|f| lookup(&f, depth + 1));
-            if found.is_some() {
-                return found;
+    for entry in &entries {
+        let mut tree = Tree::default();
+        if entry.is_dir() {
+            for file in included_files(entry) {
+                tree.read(&file, 0);
             }
-            continue;
+        } else {
+            tree.read(entry, 0);
         }
-        if let Some(file) = directive(line, "include") {
-            if let Some(found) = lookup(Path::new(file), depth + 1) {
-                return Some(found);
-            }
-            continue;
+        if let Some(name) = tree.value {
+            return expand(&name, uid, tmpdir);
         }
-        if let Some(section) = line.strip_prefix('[') {
-            libdefaults = section.split(']').next() == Some("libdefaults");
-            nested = 0;
-            continue;
-        }
-        if nested > 0 {
-            if line.starts_with('}') {
-                nested -= 1;
-            } else if line.ends_with('{') {
-                nested += 1;
-            }
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim();
-        if value == "{" {
-            nested += 1;
-            continue;
-        }
-        // A trailing `*` marks a value as final; it's still the value.
-        if libdefaults && key.trim().trim_end_matches('*').trim() == "default_ccache_name" {
-            return Some(unquote(value));
+        // `[libdefaults]*`: the library reads no later entry's libdefaults.
+        if tree.libdefaults_final {
+            return None;
         }
     }
     None
+}
+
+/// What one of `KRB5_CONFIG`'s entries says, with everything it includes: the library
+/// reads them as one tree, in the order they appear.
+#[derive(Debug, Default)]
+struct Tree {
+    /// The first `default_ccache_name` at the top of `[libdefaults]`, as written.
+    value: Option<String>,
+    /// A `[libdefaults]*` header was seen.
+    libdefaults_final: bool,
+}
+
+impl Tree {
+    fn read(&mut self, file: &Path, depth: u32) {
+        if depth > MAX_DEPTH || self.value.is_some() {
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(file) {
+            self.parse(&text, depth);
+        }
+    }
+
+    /// As MIT's profile parser (prof_parse.c) reads a file, for what this needs.
+    fn parse(&mut self, text: &str, depth: u32) {
+        // An included file starts outside any section; the including file's goes on
+        // after it.
+        let mut libdefaults = false;
+        // Inside a subsection (`EXAMPLE.COM = { … }`): its relations aren't libdefaults'.
+        let mut nested = 0usize;
+        // `NAME =` alone opens a subsection whose `{` is on the next line.
+        let mut brace_next = false;
+        for raw in text.lines() {
+            if self.value.is_some() {
+                return;
+            }
+            // Directives count only at the start of a line.
+            if let Some(dir) = directive(raw, "includedir") {
+                for file in included_files(Path::new(dir)) {
+                    self.read(&file, depth + 1);
+                }
+                continue;
+            }
+            if let Some(file) = directive(raw, "include") {
+                self.read(Path::new(file), depth + 1);
+                continue;
+            }
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with(['#', ';']) {
+                continue;
+            }
+            if std::mem::take(&mut brace_next) && line.starts_with('{') {
+                nested += 1;
+                continue;
+            }
+            if let Some(header) = line.strip_prefix('[') {
+                let (name, rest) = header.split_once(']').unwrap_or((header, ""));
+                libdefaults = name == "libdefaults";
+                if libdefaults && rest.starts_with('*') {
+                    self.libdefaults_final = true;
+                }
+                nested = 0;
+                continue;
+            }
+            if line.starts_with('}') {
+                nested = nested.saturating_sub(1);
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim_start();
+            if value.is_empty() || value.starts_with(['#', ';']) {
+                brace_next = true;
+                continue;
+            }
+            if let Some(after) = value.strip_prefix('{') {
+                let after = after.trim_start();
+                if after.is_empty() || after.starts_with(['#', ';']) {
+                    nested += 1;
+                    continue;
+                }
+            }
+            // A `*` after the name marks the value final; it's still the value.
+            let key = key.trim().split('*').next().unwrap_or("");
+            if nested == 0 && libdefaults && key == "default_ccache_name" {
+                self.value = Some(parse_value(value));
+                return;
+            }
+        }
+    }
 }
 
 /// The argument of `include FILE` or `includedir DIR`.
@@ -120,12 +161,29 @@ fn included_files(dir: &Path) -> Vec<PathBuf> {
     names.into_iter().map(|n| dir.join(n)).collect()
 }
 
-/// A value without the quotes around it, if it has them (`\"` and `\\` inside).
-fn unquote(value: &str) -> String {
-    match value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
-        Some(inner) => inner.replace("\\\"", "\"").replace("\\\\", "\\"),
-        None => value.to_owned(),
+/// A relation's value: a quoted one ends at its closing quote (with `\n`, `\t`, `\b`,
+/// and a backslash before any other character for that character), an unquoted one at
+/// the end of the line, as the library reads them.
+fn parse_value(value: &str) -> String {
+    let Some(quoted) = value.strip_prefix('"') else {
+        return value.trim_end().to_owned();
+    };
+    let mut out = String::new();
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('b') => out.push('\u{8}'),
+                Some(c) => out.push(c),
+                None => break,
+            },
+            c => out.push(c),
+        }
     }
+    out
 }
 
 /// `name` with its `%{…}` tokens replaced as the library replaces them, or `None` for a
@@ -155,6 +213,20 @@ fn expand(name: &str, uid: u32, tmpdir: Option<&Path>) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn value(conf: &str) -> Option<String> {
+        let mut tree = Tree::default();
+        tree.parse(conf, 0);
+        tree.value
+    }
+
+    /// A folder for one test's files, emptied first.
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("transom-krb5-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        d
+    }
+
     #[test]
     fn the_first_libdefaults_value_counts() {
         let conf = "\
@@ -168,17 +240,36 @@ mod tests {
     EXAMPLE.COM = {
         default_ccache_name = FILE:/nor/this
     }
+    OTHER.ORG =
+    {
+        default_ccache_name = FILE:/brace/on/the/next/line
+    }
     default_ccache_name = DIR:/run/user/%{uid}/krb5cc
     default_ccache_name = FILE:/later
 ";
+        assert_eq!(value(conf).as_deref(), Some("DIR:/run/user/%{uid}/krb5cc"));
+        assert_eq!(value("[realms]\ndefault_ccache_name = x\n"), None);
+    }
+
+    #[test]
+    fn values_are_read_as_the_library_reads_them() {
+        let v = |line: &str| value(&format!("[libdefaults]\n{line}\n"));
         assert_eq!(
-            lookup_in(conf, 0).as_deref(),
-            Some("DIR:/run/user/%{uid}/krb5cc")
-        );
-        assert_eq!(lookup_in("[realms]\ndefault_ccache_name = x\n", 0), None);
-        assert_eq!(
-            lookup_in("[libdefaults]\n default_ccache_name* = \"FILE:/a b\"\n", 0).as_deref(),
+            v(" default_ccache_name* = \"FILE:/a b\"").as_deref(),
             Some("FILE:/a b")
+        );
+        // A quoted value ends at its quote; an unquoted one keeps all of the line.
+        assert_eq!(
+            v("default_ccache_name = \"FILE:/tmp/krb5cc_1000\" # cache").as_deref(),
+            Some("FILE:/tmp/krb5cc_1000")
+        );
+        assert_eq!(
+            v(r#"default_ccache_name = "FILE:/a\"b\\c\tz""#).as_deref(),
+            Some("FILE:/a\"b\\c\tz")
+        );
+        assert_eq!(
+            v("default_ccache_name = FILE:/x # not a comment  ").as_deref(),
+            Some("FILE:/x # not a comment")
         );
     }
 
@@ -203,55 +294,76 @@ mod tests {
 
     #[test]
     fn includes_are_read_in_place_and_in_order() {
-        let d = &std::env::temp_dir().join(format!("transom-krb5-conf-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(d);
-        std::fs::create_dir(d).unwrap();
+        let d = scratch("includes");
         let confd = d.join("krb5.conf.d");
         std::fs::create_dir(&confd).unwrap();
         // Read: 10-a.conf, then 20_b; never .hidden.conf or notes.txt.
-        std::fs::write(
-            confd.join(".hidden.conf"),
-            "[libdefaults]\ndefault_ccache_name = H\n",
-        )
-        .unwrap();
-        std::fs::write(
-            confd.join("notes.txt"),
-            "[libdefaults]\ndefault_ccache_name = N\n",
-        )
-        .unwrap();
+        let libdefaults = |v: &str| format!("[libdefaults]\ndefault_ccache_name = {v}\n");
+        std::fs::write(confd.join(".hidden.conf"), libdefaults("H")).unwrap();
+        std::fs::write(confd.join("notes.txt"), libdefaults("N")).unwrap();
         std::fs::write(confd.join("10-a.conf"), "[realms]\n").unwrap();
-        std::fs::write(
-            confd.join("20_b"),
-            "[libdefaults]\ndefault_ccache_name = KCM:\n",
-        )
-        .unwrap();
+        std::fs::write(confd.join("20_b"), libdefaults("KCM:")).unwrap();
         let main = d.join("krb5.conf");
         std::fs::write(
             &main,
             format!(
-                "includedir {}\n[libdefaults]\ndefault_ccache_name = FILE:/late\n",
-                confd.display()
+                "includedir {}\n{}",
+                confd.display(),
+                libdefaults("FILE:/late")
             ),
         )
         .unwrap();
-        assert_eq!(lookup(&main, 0).as_deref(), Some("KCM:"));
+        let name = |list: String| default_ccache_name(Some(&list), 1, None);
+        assert_eq!(name(main.display().to_string()).as_deref(), Some("KCM:"));
         // KRB5_CONFIG: a missing file is skipped, and the first that sets it wins.
         let other = d.join("other.conf");
-        std::fs::write(&other, "[libdefaults]\ndefault_ccache_name = FILE:/o\n").unwrap();
-        let list = format!(
-            "{}:{}:{}",
-            d.join("missing").display(),
-            other.display(),
-            main.display()
-        );
+        std::fs::write(&other, libdefaults("FILE:/o")).unwrap();
+        let missing = d.join("missing");
         assert_eq!(
-            default_ccache_name(Some(&list), 1, None).as_deref(),
+            name(format!(
+                "{}:{}:{}",
+                missing.display(),
+                other.display(),
+                main.display()
+            ))
+            .as_deref(),
             Some("FILE:/o")
         );
+        // A folder in KRB5_CONFIG is read as an includedir is.
+        assert_eq!(name(confd.display().to_string()).as_deref(), Some("KCM:"));
+        // An indented directive isn't one.
+        let indented = d.join("indented.conf");
+        std::fs::write(&indented, format!(" include {}\n", other.display())).unwrap();
+        assert_eq!(name(indented.display().to_string()), None);
         // A file that includes itself ends.
         let selfie = d.join("self.conf");
         std::fs::write(&selfie, format!("include {}\n", selfie.display())).unwrap();
-        assert_eq!(lookup(&selfie, 0), None);
-        std::fs::remove_dir_all(d).unwrap();
+        assert_eq!(name(selfie.display().to_string()), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_final_libdefaults_hides_later_entries() {
+        let d = scratch("final");
+        let first = d.join("first.conf");
+        let second = d.join("second.conf");
+        std::fs::write(
+            &second,
+            "[libdefaults]\ndefault_ccache_name = FILE:/second\n",
+        )
+        .unwrap();
+        let name = || {
+            default_ccache_name(
+                Some(&format!("{}:{}", first.display(), second.display())),
+                1,
+                None,
+            )
+        };
+        std::fs::write(&first, "[libdefaults]*\ndefault_realm = EXAMPLE.COM\n").unwrap();
+        assert_eq!(name(), None);
+        // Without the `*`, the second file's value counts.
+        std::fs::write(&first, "[libdefaults]\ndefault_realm = EXAMPLE.COM\n").unwrap();
+        assert_eq!(name().as_deref(), Some("FILE:/second"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -83,6 +83,9 @@ impl RdpEngine for FakeEngine {
         let commands = self.commands.clone();
         thread::spawn(move || {
             let _g = guard;
+            if config.host == "quiet" {
+                return; // ends without a word, as a panic would
+            }
             let size = Size::new(64, 48);
             let frame = SharedFrame::new(size);
             {
@@ -295,6 +298,15 @@ fn the_server_ending_the_session_ends_it_here() {
         DisconnectReason::Remote("logged off".into())
     );
     assert!(handle.finished().wait(WAIT));
+    served.join().unwrap();
+}
+
+#[test]
+fn an_engine_that_ends_without_a_word_ends_the_session() {
+    let (handle, rx, served) = start(FakeEngine::default(), "quiet");
+    let _handle = handle.unwrap();
+    // The helper ends the session, and its process may exit: the UI sees it go.
+    let _ = disconnected(&rx);
     served.join().unwrap();
 }
 

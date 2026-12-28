@@ -144,6 +144,15 @@ impl Connection {
             buf: Vec::new(),
             pixels: Vec::new(),
         };
+        // An engine thread can end without a Disconnected (a panic): the sender then
+        // ends the session once it has sent what was queued.
+        let (ended, watched) = (outbox.clone(), finished.clone());
+        thread::Builder::new()
+            .name("transom-ipc-done".into())
+            .spawn(move || {
+                while !watched.wait(Duration::from_secs(3600)) {}
+                ended.engine_ended();
+            })?;
         let (events, done) = (outbox.clone(), finished.clone());
         let sent = Finished::new();
         let guard = sent.guard();
@@ -220,29 +229,48 @@ impl Connection {
 /// Engine events waiting for the sender, merged as the in-process queue merges them.
 #[derive(Debug, Default)]
 struct Outbox {
-    state: Mutex<(EventQueue, bool)>,
+    state: Mutex<OutboxState>,
     ready: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct OutboxState {
+    events: EventQueue,
+    /// The session is over: nothing more will be queued.
+    closed: bool,
+    /// The engine's thread has ended (it queues nothing more either).
+    ended: bool,
 }
 
 impl Outbox {
     fn push(&self, ev: EngineEvent) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.0.push(ev);
+        s.events.push(ev);
         self.ready.notify_one();
     }
 
     fn close(&self) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
         self.ready.notify_one();
     }
 
-    /// Everything queued, waiting for something; `None` once closed and empty.
+    fn engine_ended(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
+        self.ready.notify_one();
+    }
+
+    fn has_ended(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).ended
+    }
+
+    /// Everything queued, waiting for something; `None` once closed, or the engine has
+    /// ended, and nothing is left.
     fn take(&self) -> Option<std::collections::VecDeque<EngineEvent>> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while s.0.is_empty() && !s.1 {
+        while s.events.is_empty() && !s.closed && !s.ended {
             s = self.ready.wait(s).unwrap_or_else(|e| e.into_inner());
         }
-        (!s.0.is_empty()).then(|| s.0.take())
+        (!s.events.is_empty()).then(|| s.events.take())
     }
 }
 
@@ -323,6 +351,11 @@ impl Sender {
                     let _ = self.out.shutdown(Shutdown::Read);
                 }
             }
+        }
+        if outbox.has_ended() {
+            // The engine's thread ended, with or without a Disconnected: end the main
+            // thread's read, so the session ends and the UI sees the helper go.
+            let _ = self.out.shutdown(Shutdown::Read);
         }
     }
 

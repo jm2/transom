@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other processes. It keeps the network and what the connection shares; on a kernel
   without landlock (before Linux 5.13) the rules for files don't apply, and it logs a
   warning (docs/security.md, "The helper's sandbox"). H.264 is decoded in software in
-  this mode, and connections that share USB devices keep their engine in Transom.
+  this mode where FreeRDP has FFmpeg's decoder (not in the Flatpak or the AppImage,
+  which use other codecs then), and connections that share USB devices keep their engine in Transom.
   With Kerberos, the helper gets the ticket cache `KRB5CCNAME` names, or else the one
   krb5.conf names. Every Linux package installs the helper, `transom-engine`, next to
   `transom`.

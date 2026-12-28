@@ -291,7 +291,9 @@ files don't apply, and the helper logs a warning; if the sandbox can't be applie
 the connection fails. The helper also means that a crash in the engine ends that
 connection with an error instead of closing Transom, and that everything the helper
 sends is size-checked before Transom acts on it. In this mode H.264 is decoded in
-software, and connections that share USB devices keep their engine in Transom's process.
+software where FreeRDP was built with FFmpeg's decoder (not in the Flatpak or the
+AppImage, which get RemoteFX and progressive in this mode instead), and connections that
+share USB devices keep their engine in Transom's process.
 
 Next: making the helper the default on Linux, then the same on macOS and Windows: an
 exploited engine would hold one session, not your account.
@@ -299,8 +301,8 @@ exploited engine would hold one session, not your account.
 
 Until then the Flatpak and the AppImage have no software H.264 decoder (FreeRDP's
 `WITH_VIDEO_FFMPEG` is off): they use H.264 only when VA-API decoding works, and the
-server sends other codecs otherwise. Once the engine runs in the helper, software
-decoding is turned on there. This keeps out less of FFmpeg than it may seem: VA-API
+server sends other codecs otherwise, in the helper too. Once the helper is the default,
+they will get software decoding there. This keeps out less of FFmpeg than it may seem: VA-API
 decoding still runs FFmpeg's parsing of the H.264 bitstream (the sequence and picture
 parameter sets and the slice headers) in Transom's process, and only the decoding
 itself happens on the GPU. Software decoding would add FFmpeg's macroblock decoding,
@@ -379,18 +381,19 @@ What an exploited engine still has:
   9** (kernels after 6.18). A connection that uses a smart card (pcscd), a printer
   (CUPS), sound (PulseAudio) or a Kerberos ticket cache kept by KCM (sssd-kcm's socket,
   as Fedora and RHEL set up) must be allowed to create UNIX sockets, and before ABI 9
-  landlock can't
-  limit which one it connects to: the session bus and the systemd user instance can
-  then be reached, and through them programs can be started outside the sandbox. From
-  ABI 9 only the connection's own device sockets connect.
+  landlock can't limit which one it connects to: the session bus and the systemd user
+  instance can then be reached, and through them programs can be started outside the
+  sandbox. From ABI 9 only the connection's own device sockets connect.
 - **The microphone,** with sound: the sound server is shared whole, as in the Flatpak.
-- **The kernel keyring,** when the Kerberos ticket may be kept there: every key in the
-  session keyring. A Kerberos connection gets the ticket cache `KRB5CCNAME` names, or
-  without it the default krb5.conf names (`default_ccache_name`, includes followed); the
-  keyring when that is a `KEYRING:` cache. When neither names one the helper can read
-  (krb5.conf sets none, or uses `%{username}`), it gets each of the usual three that
-  exist: `/tmp/krb5cc_UID`, KCM's socket (above), and the keyring, whether or not the
-  ticket is in it.
+- **The kernel keyring,** when the Kerberos ticket may be kept there: `keyctl`,
+  `add_key` and `request_key` are then allowed for any keyring, so the helper reaches
+  the session keyring, its user's user and persistent keyrings, and any key whose
+  permissions let it, other credentials than the ticket included. A Kerberos connection
+  gets the ticket cache `KRB5CCNAME` names, or without it the default krb5.conf names
+  (`default_ccache_name`, includes followed); the keyring when that is a `KEYRING:`
+  cache. When neither names one the helper can read (krb5.conf sets none, or uses
+  `%{username}`), it gets each of the usual three that exist: `/tmp/krb5cc_UID`, KCM's
+  socket (above), and the keyring, whether or not the ticket is in it.
 - **Reading the system:** world-readable files under `/usr` and the configuration files
   above, `/etc/passwd` among them.
 - **The rest of the kernel.** The seccomp filter is a deny list: a kernel bug in a system
