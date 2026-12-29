@@ -4,9 +4,10 @@
 //!
 //! The helper is untrusted. Everything it sends is bounded by the decoder and checked
 //! against the session's state here: desktop sizes, rectangles against the frame,
-//! the number of prompts waiting. Anything wrong ends the session with an error and
-//! kills the helper. Nothing here waits on the helper from the caller's thread except
-//! the start-up handshake in `connect`, which has a deadline.
+//! the number of prompts waiting, the video frames' buffers and how many the UI holds.
+//! Anything wrong ends the session with an error and kills the helper. Nothing here
+//! waits on the helper from the caller's thread except the start-up handshake in
+//! `connect`, which has a deadline.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -27,7 +28,7 @@ use transom_view_core::engine::{
     EngineEvent, EngineHandle, EventSink, Finished, GatewayMessage, RdpEngine, SharedFrame, Waker,
 };
 use transom_view_core::geometry::remote_desktop_size_ok;
-use transom_view_core::video::VideoDecode;
+use transom_view_core::video::{DmabufFrame, Region, VideoDecode, VideoUpdate};
 use zeroize::Zeroize;
 
 use crate::io::{FrameReader, ReadError};
@@ -47,6 +48,12 @@ const GRACE: Duration = Duration::from_secs(5);
 /// The most prompts (credentials, certificates, RD Gateway messages) waiting for the
 /// user at once. The engine asks one at a time; more is a misbehaving helper.
 pub const MAX_PROMPTS: usize = 4;
+/// The most video frames the UI holds from one helper at once (each with a file
+/// descriptor per plane, and the GPU memory behind it). The view keeps a frame per
+/// video layer, the engine has at most four hardware decoders, and a frame is held a
+/// little longer while the GPU still reads it: more is a helper that floods the UI
+/// with layers, and ends the session.
+pub const MAX_HELD_FRAMES: usize = 32;
 
 /// Environment variables the helper keeps; everything else is cleared, the session
 /// bus and the display among them. Not containment (a library can find the session
@@ -80,6 +87,14 @@ const KEEP_ENV: &[&str] = &[
     "KRB5_CONFIG",
     // In a Flatpak: which sockets were granted (devices::usable reads it).
     "FLATPAK_ID",
+];
+
+/// What sessions with hardware video decoding also keep: the VA-API driver to load,
+/// and where (the Flatpak's GL extensions set this), and libva's logging.
+const VIDEO_ENV: &[&str] = &[
+    "LIBVA_DRIVER_NAME",
+    "LIBVA_DRIVERS_PATH",
+    "LIBVA_MESSAGING_LEVEL",
 ];
 
 /// An [`RdpEngine`] that runs each session in its own `transom-engine` process.
@@ -151,13 +166,7 @@ impl HelperEngine {
 }
 
 impl RdpEngine for HelperEngine {
-    fn connect(
-        &self,
-        mut config: SessionConfig,
-        sink: EventSink,
-    ) -> Result<EngineHandle, EngineError> {
-        // Dmabufs don't cross the socket yet (ADR 0009): software decoding.
-        config.video_decode = VideoDecode::Software;
+    fn connect(&self, config: SessionConfig, sink: EventSink) -> Result<EngineHandle, EngineError> {
         let (sock, child) = self.spawn(&config)?;
         connect_over(sock, Some(child), &self.config_dir, config, sink)
     }
@@ -170,11 +179,13 @@ fn helper_env(
 ) -> Vec<(OsString, OsString)> {
     let r = &config.redirections;
     let audio = config.audio == AudioMode::Local || config.microphone;
+    let video = config.video_decode != VideoDecode::Software;
     let keep = |name: &OsStr| {
         let Some(name) = name.to_str() else {
             return false;
         };
         KEEP_ENV.contains(&name)
+            || (video && VIDEO_ENV.contains(&name))
             || (config.kerberos && name == "KRB5CCNAME")
             // PulseAudio, or PipeWire's PulseAudio server.
             || (audio && matches!(name, "XDG_RUNTIME_DIR" | "PULSE_SERVER" | "PULSE_COOKIE"))
@@ -339,12 +350,16 @@ fn exchange(
     buf.zeroize();
     written.map_err(io_fail)?;
 
-    let frame = match reader.read_frame() {
+    let mut fds = Vec::new();
+    let frame = match next_frame(reader, &mut fds) {
         Ok(Some(f)) => f,
         Ok(None) | Err(ReadError::Truncated) => return Err(None),
         Err(ReadError::Io(e)) => return Err(io_fail(e)),
         Err(e) => return Err(fail(&e.to_string())),
     };
+    if !fds.is_empty() {
+        return Err(fail("it sent file descriptors with its first message"));
+    }
     match wire::decode_from_helper(frame) {
         Ok(FromHelper::Started {
             protocol,
@@ -362,6 +377,21 @@ fn exchange(
         Err(e) => return Err(fail(&e.to_string())),
     }
     Ok(())
+}
+
+/// The next frame from the helper, with the descriptors that came with it in `fds`.
+/// Only Linux passes any (video frames); elsewhere a frame comes without.
+fn next_frame<'r>(
+    reader: &'r mut FrameReader<UnixStream>,
+    fds: &mut Vec<OwnedFd>,
+) -> Result<Option<&'r [u8]>, ReadError> {
+    #[cfg(target_os = "linux")]
+    return reader.read_frame_with_fds(fds);
+    #[cfg(not(target_os = "linux"))]
+    {
+        fds.clear();
+        reader.read_frame()
+    }
 }
 
 /// What the UI's threads share for one helper.
@@ -471,15 +501,27 @@ fn receive(mut reader: FrameReader<UnixStream>, shared: Arc<Shared>, sink: Event
         frame: None,
         shared: shared.clone(),
         ended: false,
+        held: Arc::new(AtomicUsize::new(0)),
+        releases: None,
     };
+    // A message's descriptors close when it has been handled, unless a video frame
+    // took them; those that came with a message that shouldn't bring them close too.
+    let mut fds = Vec::new();
     let failure = loop {
-        let frame = match reader.read_frame() {
+        let frame = match next_frame(&mut reader, &mut fds) {
             Ok(Some(f)) => f,
             Ok(None) => break None,
             Err(e) => break Some(e.to_string()),
         };
         match wire::decode_from_helper(frame) {
-            Ok(msg) => match session.handle(msg) {
+            Ok(msg) if msg.fds() != fds.len() => {
+                break Some(format!(
+                    "a message that brings {} file descriptors came with {}",
+                    msg.fds(),
+                    fds.len()
+                ));
+            }
+            Ok(msg) => match session.handle(msg, std::mem::take(&mut fds)) {
                 Ok(true) => {}
                 Ok(false) => break None,
                 Err(why) => break Some(why),
@@ -487,6 +529,7 @@ fn receive(mut reader: FrameReader<UnixStream>, shared: Arc<Shared>, sink: Event
             Err(e) => break Some(e.to_string()),
         }
     };
+    drop(fds);
     if let Some(why) = &failure {
         tracing::error!("the engine helper sent an invalid message ({why}); ending the session");
         shared.kill();
@@ -528,6 +571,11 @@ struct Session {
     shared: Arc<Shared>,
     /// `Disconnected` was passed on.
     ended: bool,
+    /// The video frames the UI holds ([`MAX_HELD_FRAMES`]).
+    held: Arc<AtomicUsize>,
+    /// Where a frame's release goes when the UI drops it, once there has been one
+    /// ([`Session::releaser`]).
+    releases: Option<mpsc::Sender<u64>>,
 }
 
 impl Session {
@@ -535,8 +583,9 @@ impl Session {
         (self.sink)(ev);
     }
 
-    /// Check one message and act on it. `Ok(false)`: the session is over.
-    fn handle(&mut self, msg: FromHelper<'_>) -> Result<bool, String> {
+    /// Check one message, and the descriptors that came with it (as many as it
+    /// brings), and act on it. `Ok(false)`: the session is over.
+    fn handle(&mut self, msg: FromHelper<'_>, fds: Vec<OwnedFd>) -> Result<bool, String> {
         let ev = match msg {
             FromHelper::Started { .. } => return Err("a second start message".into()),
             FromHelper::Progress(s) => EngineEvent::Progress(s),
@@ -577,7 +626,7 @@ impl Session {
                 }
                 return Ok(true);
             }
-            FromHelper::FrameUpdate { damage } => {
+            FromHelper::FrameUpdate { damage, video } => {
                 let ours = self
                     .frame
                     .as_ref()
@@ -585,7 +634,7 @@ impl Session {
                 let size = ours.lock().size;
                 EngineEvent::FrameUpdate {
                     damage: damage.into_iter().filter_map(|r| r.clip(size)).collect(),
-                    video: Vec::new(),
+                    video: self.video(video, fds)?,
                 }
             }
             FromHelper::VideoReset => EngineEvent::VideoReset,
@@ -690,6 +739,87 @@ impl Session {
         Ok(true)
     }
 
+    /// The video layers of a frame update, with the frames' buffers (`fds`, a plane's
+    /// each in order) checked. Each frame the UI takes is held until it is dropped,
+    /// which tells the helper it may reuse the buffer.
+    fn video(
+        &mut self,
+        layers: Vec<wire::VideoLayer>,
+        fds: Vec<OwnedFd>,
+    ) -> Result<Vec<VideoUpdate>, String> {
+        let mut fds = fds.into_iter();
+        let mut out = Vec::with_capacity(layers.len());
+        for l in layers {
+            let region = Region::from_disjoint(l.region)
+                .ok_or("a video region of overlapping rectangles")?;
+            let frame = match l.frame {
+                Some(f) => {
+                    // As many as the frame's planes: the caller matched the counts.
+                    let planes = fds.by_ref().take(f.planes.len()).collect();
+                    Some(Arc::new(self.import(f, planes)?))
+                }
+                None => None,
+            };
+            out.push(VideoUpdate {
+                surface: l.surface,
+                origin: l.origin,
+                frame,
+                region,
+            });
+        }
+        Ok(out)
+    }
+
+    /// A video frame the helper decoded, held for the UI: checked first, as
+    /// [`dmabuf::check`] says.
+    fn import(&mut self, f: wire::VideoFrame, fds: Vec<OwnedFd>) -> Result<DmabufFrame, String> {
+        let planes = dmabuf::check(&f, fds)?;
+        let tx = self.releaser()?;
+        if self.held.fetch_add(1, Ordering::SeqCst) >= MAX_HELD_FRAMES {
+            self.held.fetch_sub(1, Ordering::SeqCst);
+            return Err(format!(
+                "more than {MAX_HELD_FRAMES} video frames held at once"
+            ));
+        }
+        let release = Release {
+            id: f.id,
+            tx,
+            held: self.held.clone(),
+        };
+        Ok(DmabufFrame::new(
+            f.width,
+            f.height,
+            f.fourcc,
+            f.modifier,
+            planes,
+            Box::new(release),
+        ))
+    }
+
+    /// Where the UI's releases go: a thread that writes each to the helper, started
+    /// with the first frame. The view drops frames on the main thread, which mustn't
+    /// wait on the socket. The thread ends once the session and every frame it held
+    /// are gone, which can be after the helper is.
+    fn releaser(&mut self) -> Result<mpsc::Sender<u64>, String> {
+        if let Some(tx) = &self.releases {
+            return Ok(tx.clone());
+        }
+        let (tx, rx) = mpsc::channel::<u64>();
+        let shared = self.shared.clone();
+        thread::Builder::new()
+            .name("transom-ipc-release".into())
+            .spawn(move || {
+                for id in rx {
+                    if let Err(e) = shared.send(&ToHelper::VideoRelease { id }) {
+                        tracing::trace!("video frame {id} not released: {e}");
+                    }
+                }
+            })
+            .map_err(|e| format!("can't take video frames: {e}"))?;
+        self.releases = Some(tx.clone());
+        Ok(tx)
+    }
+
     /// A reply channel for a prompt, with a thread that sends the user's answer (or,
     /// when the request is dropped, `answer(None)`) to the helper.
     fn prompt<T: Send + 'static>(
@@ -717,6 +847,111 @@ impl Session {
             return Err(format!("can't wait for the answer: {e}"));
         }
         Ok(tx)
+    }
+}
+
+/// What keeps a video frame the UI holds: dropped, it counts the frame out and tells
+/// the helper.
+struct Release {
+    id: u64,
+    tx: mpsc::Sender<u64>,
+    held: Arc<AtomicUsize>,
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.held.fetch_sub(1, Ordering::SeqCst);
+        // After the session the helper is gone; nothing to tell.
+        let _ = self.tx.send(self.id);
+    }
+}
+
+/// Checking a video frame's buffers before the UI hands them to the GPU.
+#[cfg(target_os = "linux")]
+mod dmabuf {
+    use std::os::fd::OwnedFd;
+
+    use rustix::fs::SeekFrom;
+    use transom_view_core::geometry::{Size, remote_desktop_size_ok};
+    use transom_view_core::video::{DmabufPlane, FOURCC_NV12};
+
+    use crate::wire::{VideoFrame, VideoPlane};
+
+    /// `DMA_BUF_MAGIC`, the dmabuf filesystem's `f_type`.
+    const DMA_BUF_MAGIC: u64 = 0x444d_4142;
+    /// What a frame's buffers may be: dmabufs, and in tests memfds (`TMPFS_MAGIC`).
+    const BUFFER_FS: &[u64] = if cfg!(test) {
+        &[DMA_BUF_MAGIC, 0x0102_1994]
+    } else {
+        &[DMA_BUF_MAGIC]
+    };
+
+    /// The planes of frame `f`, with `fds` its buffers, if they are what the engine
+    /// exports: NV12 (two planes: Y, then Cb and Cr interleaved at half the height), of
+    /// a size the UI takes for a desktop, each buffer a dmabuf that holds its plane
+    /// whole: `offset + stride × rows` within the buffer's size (`lseek` to its end),
+    /// the stride at least a row of pixels.
+    pub(super) fn check(f: &VideoFrame, fds: Vec<OwnedFd>) -> Result<Vec<DmabufPlane>, String> {
+        if f.fourcc != FOURCC_NV12 || f.planes.len() != 2 || fds.len() != 2 {
+            return Err(format!(
+                "a video frame of format {:#010x} with {} planes",
+                f.fourcc,
+                f.planes.len()
+            ));
+        }
+        if !remote_desktop_size_ok(Size::new(f.width, f.height)) {
+            return Err(format!("a {}×{} video frame", f.width, f.height));
+        }
+        let (w, h) = (u64::from(f.width), u64::from(f.height));
+        // Bytes per row and rows: Y, then CbCr pairs for every two pixels and lines.
+        let shapes = [(w, h), (w.div_ceil(2) * 2, h.div_ceil(2))];
+        f.planes
+            .iter()
+            .zip(fds)
+            .zip(shapes)
+            .map(|((p, fd), (row, rows))| {
+                plane(&fd, *p, row, rows)?;
+                Ok(DmabufPlane {
+                    fd,
+                    offset: p.offset,
+                    stride: p.stride,
+                })
+            })
+            .collect()
+    }
+
+    fn plane(fd: &OwnedFd, p: VideoPlane, row: u64, rows: u64) -> Result<(), String> {
+        let fs = rustix::fs::fstatfs(fd).map_err(|e| format!("a video frame's buffer: {e}"))?;
+        #[allow(clippy::unnecessary_cast)] // the type of `f_type` depends on the target
+        let kind = fs.f_type as u64;
+        if !BUFFER_FS.contains(&kind) {
+            return Err("a video frame whose buffer isn't a dmabuf".into());
+        }
+        let len = rustix::fs::seek(fd, SeekFrom::End(0))
+            .map_err(|e| format!("a video frame's buffer: {e}"))?;
+        // No overflow: each is under 2³², and `rows` under 2¹⁶.
+        let end = u64::from(p.offset) + u64::from(p.stride) * rows;
+        if u64::from(p.stride) < row || end > len {
+            return Err(format!(
+                "a video plane at {} with stride {} for {row} × {rows} bytes, in a buffer of {len}",
+                p.offset, p.stride
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Elsewhere no descriptors cross, so no frame gets this far (see [`next_frame`]).
+#[cfg(not(target_os = "linux"))]
+mod dmabuf {
+    use std::os::fd::OwnedFd;
+
+    use transom_view_core::video::DmabufPlane;
+
+    use crate::wire::VideoFrame;
+
+    pub(super) fn check(_: &VideoFrame, _: Vec<OwnedFd>) -> Result<Vec<DmabufPlane>, String> {
+        Err("a video frame, which this system can't take from the engine process".into())
     }
 }
 

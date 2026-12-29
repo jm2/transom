@@ -1620,6 +1620,7 @@ name = "transom-view-ipc"
 version = "0.2.1"
 dependencies = [
  "proptest",
+ "rustix",
  "secrecy",
  "thiserror",
  "tracing",
