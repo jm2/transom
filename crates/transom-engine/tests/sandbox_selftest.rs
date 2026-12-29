@@ -31,6 +31,10 @@ fn the_helper_confines_itself() {
         .args(["--tcp", &tcp_addr])
         .env("HOME", &home)
         .stdin(Stdio::null());
+    // In a process group of its own, as the app starts it (transom-view-ipc): Seatbelt
+    // lets a process read the arguments of one in its own group.
+    #[cfg(target_os = "macos")]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     // A public name, if this Mac resolves one: the helper must too (mDNSResponder).
     let public = ["apple.com", "github.com"]
         .into_iter()

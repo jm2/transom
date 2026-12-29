@@ -63,7 +63,17 @@ starts, as it applies landlock and seccomp on Linux.
   (`file-map-executable`, `sysctl-name-prefix`, `(remote ip)`, `require-not`) come from
   published profiles (Chromium's, WebKit's), not from Apple's documentation, and there
   is no Mac here to try them. A wrong name makes `sandbox_init` refuse the profile
-  with a message naming it; CI's tests fail with that message.
+  with a message naming it; CI's tests fail with that message. CI's first run accepted
+  the profile, and every check but one passed.
+- **Other processes' arguments and environment.** That one: under `deny default`, and
+  with `sysctl-read` allowed only outside `kern.procargs*`, the helper still read its
+  parent's `kern.procargs2`. Others report the same, and that Seatbelt refuses it only
+  with `(deny process-info* (target others))` and a `kern.procargs` deny written out,
+  and only for a process in another process group. So the profile ends with both
+  denies, and the app starts the helper in a process group of its own (as do the tests
+  and `sandbox-check.py`). The self-test checks it on every CI run. The same reports
+  say a target in the reader's own group stays readable on every macOS they tried; the
+  helper's group holds only itself.
 
 ### (b) App Sandbox for the helper
 
@@ -138,7 +148,8 @@ fallback, with its fixed entitlements and its trouble with shared folders.
 (`src/macos/sys.rs`, the only `unsafe`). It allows, and nothing else:
 
 - its own process information and signals to itself; reading sysctls except
-  `kern.procargs*`, which would give other processes' arguments and environment;
+  `kern.procargs*`, which would give other processes' arguments and environment (and
+  it ends with explicit denies of both for other processes, above);
 - any file's metadata (`stat`, `readlink`), as landlock doesn't restrict it on Linux:
   not listing a folder, not reading a file (FreeRDP's check of its machine-wide
   folders walks every folder on the way);

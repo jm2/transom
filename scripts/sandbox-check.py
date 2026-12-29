@@ -59,9 +59,13 @@ def run(command):
                        DBUS_SESSION_BUS_ADDRESS=f"unix:path={bus_path}")
             args = command + ["--home", str(home), "--deny-read", str(secret),
                               "--deny-socket", str(bus_path), "--tcp", tcp_addr]
+            # On macOS in a session (and process group) of its own, as the app starts
+            # the helper: Seatbelt lets a process read the arguments of one in its own
+            # group.
             result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, timeout=60, check=False)
+                                    text=True, timeout=60, check=False,
+                                    start_new_session=sys.platform == "darwin")
         print(result.stdout, end="")
 
         lines = result.stdout.splitlines()

@@ -214,6 +214,11 @@ impl HelperEngine {
             // FreeRDP logs to stdout: with the app's own log.
             .stdout(Stdio::from(io::stderr()))
             .stderr(Stdio::inherit());
+        // A process group of its own: Seatbelt lets a sandboxed process read the
+        // arguments and environment (kern.procargs2) of a process in its own group,
+        // whatever its profile says (transom-view-sandbox's OTHER_PROCESSES).
+        #[cfg(target_os = "macos")]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let child = cmd.spawn().map_err(|e| {
             EngineError::Init(format!(
                 "starting the engine helper {}: {e}",

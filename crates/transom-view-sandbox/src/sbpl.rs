@@ -157,7 +157,24 @@ impl Profile {
     fn allow_everywhere(&mut self, operations: &str) {
         let _ = writeln!(self.0, "(allow {operations})");
     }
+
+    /// `(deny OPERATIONS FILTER)`, for what `deny default` refuses already but Seatbelt
+    /// doesn't refuse without a rule of its own ([`OTHER_PROCESSES`]).
+    fn deny(&mut self, operations: &str, filter: &str) {
+        let _ = writeln!(self.0, "(deny {operations} {filter})");
+    }
 }
+
+/// What the profile refuses explicitly, last, so that nothing before it allows it:
+/// other processes' information, and their arguments and environment. `deny default`
+/// should refuse both, yet on CI's first run a sandboxed process read its parent's
+/// `kern.procargs2`. Others found Seatbelt refuses it only with both denies explicit,
+/// and only for a process in another process group: the app starts the helper in a
+/// group of its own (transom-view-ipc).
+pub(crate) const OTHER_PROCESSES: [(&str, &str); 2] = [
+    ("process-info*", "(target others)"),
+    ("sysctl-read", "(sysctl-name-prefix \"kern.procargs\")"),
+];
 
 /// The filters for `paths`, or the first that can't be written, and why.
 fn paths(kind: &str, paths: &[PathBuf]) -> Result<Vec<String>, (PathBuf, Unwritable)> {
@@ -231,6 +248,11 @@ pub(crate) fn write(rules: &Rules) -> Result<String, (PathBuf, Unwritable)> {
             "ipc-posix-shm-read-data ipc-posix-shm-write-data",
             &["(ipc-posix-name-regex #\"^AudioIO\")".into()],
         );
+    }
+
+    p.comment("Other processes, refused again explicitly (OTHER_PROCESSES).");
+    for (operations, filter) in OTHER_PROCESSES {
+        p.deny(operations, filter);
     }
     Ok(p.0)
 }
@@ -347,8 +369,15 @@ mod tests {
         let rules = rules_of(&profile);
         assert_eq!(rules[0], "(version 1)");
         assert_eq!(rules[1], "(deny default)");
+        // The explicit denies come last.
+        let denies: Vec<String> = OTHER_PROCESSES
+            .iter()
+            .map(|(o, f)| format!("(deny {o} {f})"))
+            .collect();
+        let (allows, last) = rules[2..].split_at(rules.len() - 2 - denies.len());
+        assert_eq!(last, denies.as_slice());
         // No rule but these allows anything without a filter.
-        for r in &rules[2..] {
+        for r in allows {
             assert!(r.starts_with("(allow "), "{r}");
             if r == "(allow file-read-metadata)" {
                 continue;

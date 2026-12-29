@@ -132,6 +132,9 @@ impl Fixture {
             .env("TCP", self.tcp.local_addr().unwrap().to_string())
             .stdin(Stdio::null())
             .stderr(Stdio::inherit());
+        // In a process group of its own, as the app starts the helper: Seatbelt lets a
+        // process read the arguments of one in its own group (sbpl's OTHER_PROCESSES).
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         if let Some(name) = self.public_name {
             cmd.env(PUBLIC_NAME, name);
         }
