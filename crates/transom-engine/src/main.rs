@@ -4,7 +4,8 @@
 //! Transom starts it with one end of a socketpair as standard input, sends the
 //! session (credentials included) as the first message, and talks the
 //! `transom-view-ipc` protocol over it. The helper exits when the session ends or
-//! the socket closes. It isn't meant to be run by hand.
+//! the socket closes. It isn't meant to be run by hand. On Windows, it runs in an
+//! AppContainer and talks over two pipes (ADR 0010, `windows`).
 
 #[cfg(unix)]
 mod krb5_conf;
@@ -12,6 +13,8 @@ mod krb5_conf;
 mod policy;
 #[cfg(target_os = "linux")]
 mod sandbox;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
@@ -123,8 +126,13 @@ fn apply_sandbox(
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    eprintln!("transom-engine runs only on Linux for now.");
+    windows::main()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn main() -> std::process::ExitCode {
+    eprintln!("transom-engine runs only on Linux and Windows for now.");
     std::process::ExitCode::FAILURE
 }
