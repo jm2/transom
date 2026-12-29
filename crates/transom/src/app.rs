@@ -26,8 +26,9 @@ pub const APP_ID: &str = "io.github.jm2.Transom";
 ///
 /// Elsewhere they are disabled while a remote session has keyboard focus, because
 /// Ctrl+Q, Ctrl+N… are common there. On macOS they stay local
-/// ([`SHORTCUTS_STAY_LOCAL`]): ⌘ is the Mac's own modifier and Ctrl still reaches the
-/// remote, so the two don't collide.
+/// ([`SHORTCUTS_STAY_LOCAL`]), by choice: ⌘ is the Mac's own modifier. With Send ⌘ as
+/// Ctrl on, these keys are the ones ⌘ can't send (⌘F, ⌘N, ⌘O act here, not as Ctrl+F,
+/// Ctrl+N, Ctrl+O there); the remote gets those from ⌃, which always reaches it.
 pub fn app_shortcuts() -> &'static [(&'static str, &'static [&'static str])] {
     #[cfg(target_os = "macos")]
     {
@@ -39,8 +40,13 @@ pub fn app_shortcuts() -> &'static [(&'static str, &'static [&'static str])] {
             ("win.search", &["<Meta>f"]),
             // Mac equivalents of the Ctrl+Alt session chords (window.rs), which need
             // keys most Mac keyboards lack (Home, End, Break) and clash with
-            // VoiceOver's own Ctrl+Option.
-            ("win.fullscreen", &["<Meta><Control>f"]),
+            // VoiceOver's own Ctrl+Option. ⌘↩ stands in for Ctrl+Alt+Enter, next to
+            // the Mac's own ⌃⌘F; with Send ⌘ as Ctrl on, the remote's Ctrl+Enter is
+            // then ⌃↩.
+            (
+                "win.fullscreen",
+                &["<Meta>Return", "<Meta>KP_Enter", "<Meta><Control>f"],
+            ),
             ("win.send-cad", &["<Meta><Alt>BackSpace"]),
             ("win.focus-chrome", &["<Meta>Escape"]),
         ]
