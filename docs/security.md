@@ -292,10 +292,11 @@ sandbox don't, from ABI 6). On a kernel without landlock (before Linux 5.13) the
 for files don't apply, and the helper logs a warning; if the sandbox can't be applied at
 all, the connection fails. The helper also means that a crash in the engine ends that
 connection with an error instead of closing Transom, and that everything the helper
-sends is size-checked before Transom acts on it. In this mode H.264 is decoded in
-software where FreeRDP was built with FFmpeg's decoder (not in the Flatpak or the
-AppImage, which get RemoteFX and progressive in this mode instead), and connections that
-share USB devices keep their engine in Transom's process.
+sends is size-checked before Transom acts on it. H.264 is decoded as without the
+helper, on the GPU where VA-API works, and the decoded frames reach Transom without a
+copy. A connection that shares USB devices shares those attached when it connects: one
+plugged in, or unplugged and plugged back in, during the session is shared from the
+next connection on ([usb.md](usb.md#with-the-engine-helper)).
 
 Next: making the helper the default on Linux, then the same on macOS and Windows: an
 exploited engine would hold one session, not your account.
@@ -346,6 +347,12 @@ nothing can undo it. An exploited engine in the helper then:
   FreeRDP's folder and the folders the connection shares. Not your home folder,
   `$XDG_RUNTIME_DIR`, `/tmp` or other processes' `/proc` entries, and it can't run a
   program.
+- **Has only the devices its connection uses.** The serial ports it shares; the USB
+  devices it shares that were attached when it connected (each one's node, its folder
+  in sysfs and udev's record of it); with hardware decoding, the GPU's render node and
+  the GPU's folder in sysfs. Other devices' nodes and sysfs folders stay closed; the
+  folders libraries look for devices in (`/dev/dri`, `/sys/bus`, `/sys/class`,
+  `/dev/bus/usb`) can be listed, not read.
 - **Can't reach the session bus or the display.** A connection that uses no device
   socket and no KCM ticket cache (below) can't create a UNIX socket that could reach
   another (seccomp refuses them all
@@ -388,6 +395,9 @@ What an exploited engine still has:
   user instance can then be reached, and through them programs can be started outside
   the sandbox. From ABI 9 only the connection's own device sockets connect.
 - **The microphone,** with sound: the sound server is shared whole, as in the Flatpak.
+- **The GPU's kernel driver,** with hardware decoding: a render node has no display or
+  mode setting, but the driver's ioctls are a large part of the kernel to reach. The
+  shared USB devices take whatever it sends them, as they would from the server.
 - **The kernel keyring,** when the Kerberos ticket may be kept there: `keyctl`,
   `add_key` and `request_key` are then allowed for any keyring, so the helper reaches
   the session keyring, its user's user and persistent keyrings, and any key whose
