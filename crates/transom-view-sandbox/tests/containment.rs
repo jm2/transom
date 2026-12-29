@@ -43,6 +43,7 @@ mod linux {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let tests: &[(&str, Test)] = &[
             ("files", files),
+            ("folders_listed_only", folders_listed_only),
             ("system_calls", system_calls),
             ("other_processes", other_processes),
             ("descriptors", descriptors),
@@ -103,9 +104,10 @@ mod linux {
             let dir =
                 std::env::temp_dir().join(format!("transom-sandbox-test-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
-            for d in ["home", "rw", "outside"] {
+            for d in ["home", "rw", "outside", "listed/sub"] {
                 fs::create_dir_all(dir.join(d)).unwrap();
             }
+            fs::write(dir.join("listed/sub/attribute"), "a device's").unwrap();
             fs::write(dir.join("home/secret"), "secret").unwrap();
             fs::write(dir.join("ro.txt"), "read only").unwrap();
             let abi = match transom_view_sandbox::landlock_abi() {
@@ -280,6 +282,16 @@ mod linux {
             }
         };
         match scenario {
+            "listing" => {
+                apply_if(&Policy {
+                    list_only: vec![dir.join("listed")],
+                    ..Policy::default()
+                });
+                say("list", answer(fs::read_dir(dir.join("listed"))));
+                say("list_sub", answer(fs::read_dir(dir.join("listed/sub"))));
+                say("read", answer(fs::read(dir.join("listed/sub/attribute"))));
+                say("outside_list", answer(fs::read_dir(dir.join("outside"))));
+            }
             "files" => {
                 apply_if(&Policy {
                     read_write: vec![dir.join("rw")],
@@ -532,6 +544,22 @@ mod linux {
     }
 
     // ---- the tests ----
+
+    /// A folder listed only: its names and its subfolders', not its files.
+    fn folders_listed_only(f: &Fixture) {
+        let control = f.run("listing", false);
+        for name in ["list", "list_sub", "read", "outside_list"] {
+            control.ok(name);
+        }
+        if !f.landlock() {
+            return;
+        }
+        let a = f.run("listing", true);
+        a.ok("list");
+        a.ok("list_sub");
+        a.refused("read");
+        a.refused("outside_list");
+    }
 
     fn files(f: &Fixture) {
         let control = f.run("files", false);

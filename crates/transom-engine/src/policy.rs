@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use transom_view_core::config::{AudioMode, SessionConfig};
 use transom_view_core::devices;
+use transom_view_core::video::VideoDecode;
 
 /// The files, devices and sockets a session's redirections need, and the features it
 /// uses. Computed from the profile, so the sandbox is no wider than the session.
@@ -17,11 +18,17 @@ pub struct SandboxPolicy {
     /// drives shared with the server, and a Kerberos ticket cache kept on disk (it
     /// stores the tickets it gets for the server there).
     pub read_write: Vec<PathBuf>,
-    /// Files the session only reads. None yet: what every session reads (libraries,
-    /// name resolution, TLS trust, Kerberos' configuration) is the sandbox's base.
+    /// Files and folders the session only reads beyond the sandbox's base (libraries,
+    /// name resolution, TLS trust, Kerberos' configuration): what the libraries read
+    /// about the devices it uses (their folders in sysfs), and VA-API's and Mesa's
+    /// configuration.
     pub read_only: Vec<PathBuf>,
-    /// Device nodes the session opens: serial ports.
+    /// Device nodes the session opens: serial ports, the GPU's render node for
+    /// hardware video decoding.
     pub devices: Vec<PathBuf>,
+    /// Folders the session lists without reading their files: where libdrm looks for
+    /// the GPU's nodes.
+    pub list_only: Vec<PathBuf>,
     /// Unix sockets the session connects to: pcscd, CUPS, the sound server, a KCM
     /// ticket cache.
     pub unix_sockets: Vec<PathBuf>,
@@ -48,6 +55,9 @@ pub struct Env {
     pub default_ccache: Option<crate::krb5_conf::DefaultCcache>,
     /// For the default ticket cache's name.
     pub uid: u32,
+    /// Where the system's `/dev`, `/sys` and `/etc` are looked for: `None`
+    /// for `/`; a folder of fakes in tests.
+    pub root: Option<PathBuf>,
 }
 
 impl Env {
@@ -78,7 +88,13 @@ impl Env {
             krb5ccname,
             default_ccache,
             uid,
+            root: None,
         }
+    }
+
+    /// `path` (relative) under [`root`](Self::root).
+    fn system(&self, path: &str) -> PathBuf {
+        self.root.as_deref().unwrap_or(Path::new("/")).join(path)
     }
 }
 
@@ -127,7 +143,39 @@ impl SandboxPolicy {
         if config.kerberos {
             p.ticket_cache(env);
         }
+        if config.video_decode != VideoDecode::Software {
+            p.gpu(env);
+        }
         p
+    }
+
+    /// What hardware video decoding uses: the render node FFmpeg opens for VA-API
+    /// (with no device named, it opens the first of renderD128 to renderD135 there
+    /// is), the folder libdrm lists the GPU's nodes in, the GPU's folder in sysfs,
+    /// where libdrm reads what it is (its vendor, its PCI address), and VA-API's and
+    /// Mesa's configuration, where there is one. Without a render node, nothing:
+    /// FFmpeg finds no device, and the engine decodes in software.
+    fn gpu(&mut self, env: &Env) {
+        let dri = env.system("dev/dri");
+        let Some(name) = (128..136)
+            .map(|n| format!("renderD{n}"))
+            .find(|n| dri.join(n).exists())
+        else {
+            return;
+        };
+        self.devices.push(dri.join(&name));
+        self.list_only.push(dri);
+        let device = env.system("sys/class/drm").join(&name).join("device");
+        match std::fs::canonicalize(&device) {
+            Ok(folder) => self.read_only.push(folder),
+            Err(e) => tracing::debug!(path = %device.display(), "the GPU's sysfs folder: {e}"),
+        }
+        for file in ["etc/libva.conf", "etc/drirc"] {
+            let file = env.system(file);
+            if file.exists() {
+                self.read_only.push(file);
+            }
+        }
     }
 
     /// Where the Kerberos tickets are: `KRB5CCNAME`, or, without it, the default that
@@ -249,7 +297,8 @@ mod tests {
             },
             monitors: Vec::new(),
             gateway: None,
-            video_decode: Default::default(),
+            // Hardware decoding looks for the machine's GPU: see `a_gpu_for_hardware_video`.
+            video_decode: VideoDecode::Software,
             redirections,
         }
     }
@@ -302,6 +351,7 @@ mod tests {
             krb5ccname: Some("FILE:/tmp/krb5cc_1000".into()),
             default_ccache: None,
             uid: 1000,
+            root: None,
         };
         let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
         // The missing folder is dropped, as the engine drops it. (In a Flatpak without
@@ -442,5 +492,93 @@ mod tests {
         k.kerberos = false;
         let none = SandboxPolicy::for_session(&k, Path::new("/cfg"), &Env::default());
         assert!(!none.kernel_keyring && none.unix_sockets.is_empty());
+    }
+
+    /// A folder of fakes for `/dev`, `/sys`, `/run` and `/etc`, removed when dropped.
+    struct Root(PathBuf);
+
+    impl Root {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("transom-engine-test-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Root(std::fs::canonicalize(dir).unwrap())
+        }
+
+        fn path(&self, p: &str) -> PathBuf {
+            self.0.join(p)
+        }
+
+        fn dir(&self, p: &str) -> PathBuf {
+            let p = self.path(p);
+            std::fs::create_dir_all(&p).unwrap();
+            p
+        }
+
+        fn file(&self, p: &str) -> PathBuf {
+            let p = self.path(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+            p
+        }
+
+        fn link(&self, p: &str, target: &str) {
+            let p = self.path(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, p).unwrap();
+        }
+
+        fn env(&self) -> Env {
+            Env {
+                root: Some(self.0.clone()),
+                ..Env::default()
+            }
+        }
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_gpu_for_hardware_video() {
+        let root = Root::new("gpu");
+        root.file("dev/dri/card1");
+        let node = root.file("dev/dri/renderD129");
+        let gpu = root.dir("sys/devices/pci0000:00/0000:00:02.0/drm/renderD129");
+        root.link(
+            "sys/class/drm/renderD129",
+            "../../devices/pci0000:00/0000:00:02.0/drm/renderD129",
+        );
+        root.link(
+            "sys/devices/pci0000:00/0000:00:02.0/drm/renderD129/device",
+            "../../../0000:00:02.0",
+        );
+        let libva = root.file("etc/libva.conf");
+        let mut c = config(Redirections::default());
+        c.video_decode = VideoDecode::Auto;
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &root.env());
+        // The first render node there is, as FFmpeg picks one; the GPU's folder, not
+        // its render node's (libdrm reads the PCI device's files).
+        assert_eq!(p.devices, [node]);
+        assert_eq!(p.list_only, [root.path("dev/dri")]);
+        assert_eq!(
+            p.read_only,
+            [gpu.parent().unwrap().parent().unwrap().to_owned(), libva]
+        );
+        // Decoding in software: no GPU.
+        c.video_decode = VideoDecode::Software;
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &root.env());
+        assert!(p.devices.is_empty() && p.list_only.is_empty() && p.read_only.is_empty());
+        // No render node: nothing either (FFmpeg finds no device and the engine
+        // decodes in software).
+        let none = Root::new("no-gpu");
+        none.file("dev/dri/card0");
+        c.video_decode = VideoDecode::Auto;
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &none.env());
+        assert!(p.devices.is_empty() && p.list_only.is_empty() && p.read_only.is_empty());
     }
 }
