@@ -45,8 +45,8 @@ Quick-exit modes (choose at most one):
 Packaging:
   --dmg         After the bundle, create dist/Transom.dmg with create-dmg.
   --no-build    Bundle the binaries already built for the target (CI builds
-                them in an earlier step: cargo build --release --target TARGET
-                -p transom -p transom-engine).
+                them in an earlier step). The engine helper is built here if
+                that step built only the app.
 
 Other:
   -h, --help    Show this help and exit.
@@ -161,8 +161,13 @@ if (( RUN )); then
     exec "$BIN_SRC"
 fi
 
-[[ -x $HELPER_SRC ]] \
-    || fail "missing $HELPER_SRC, the engine helper (cargo build --release --locked --target $TARGET -p transom-engine)"
+if (( ! BUILD )) && [[ ! -x $HELPER_SRC ]]; then
+    # An earlier step built only the app (CI's macOS job builds -p transom): build the
+    # helper too, so the bundle never ships without it.
+    info "cargo build --release --target $TARGET -p transom-engine (not built yet)"
+    cargo build --release --locked --target "$TARGET" -p transom-engine
+fi
+[[ -x $HELPER_SRC ]] || fail "missing $HELPER_SRC, the engine helper"
 APP=dist/Transom.app
 C=$APP/Contents
 rm -rf "$APP"; mkdir -p "$C/MacOS" "$C/Frameworks" "$C/Resources/share" "$C/Resources/lib"

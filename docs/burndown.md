@@ -35,8 +35,8 @@ references in it are to `7e32f01`.
   +          cargo build --release --locked -p transom -p transom-engine
   ```
 
-- `.github/workflows/ci.yml` must build the helper for the macOS bundle, which now
-  includes it (`build-macos.sh --no-build` stops without it):
+- Optionally, `.github/workflows/ci.yml` can build the helper with the app for the macOS
+  bundle (`build-macos.sh --no-build` builds it itself when an earlier step didn't):
 
   ```diff
   @@ jobs: build-macos (Clippy, build and test)
