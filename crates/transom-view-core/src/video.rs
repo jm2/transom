@@ -23,6 +23,11 @@ pub enum VideoDecode {
     Verify,
 }
 
+/// The most rectangles in a video layer's region ([`VideoUpdate::region`]). The engine
+/// keeps each surface's region within it (past it, the video pixels go to the
+/// framebuffer), and the engine helper's protocol carries no more (ADR 0009).
+pub const MAX_LAYER_RECTS: usize = 256;
+
 /// A set of pixels as non-overlapping rectangles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Region {
@@ -40,6 +45,22 @@ impl Region {
 
     pub fn rects(&self) -> &[Rect] {
         &self.rects
+    }
+
+    /// The region of `rects` as they are, if they make one: none empty, none running
+    /// past the last coordinate, no two overlapping. For a region that comes from
+    /// elsewhere (the engine helper) already split into rectangles, where
+    /// [`union_rect`](Self::union_rect) would split it further at a cost that grows
+    /// with each rectangle added. Quadratic in the count, so for short lists
+    /// ([`MAX_LAYER_RECTS`]).
+    pub fn from_disjoint(rects: Vec<Rect>) -> Option<Region> {
+        let fits = |r: &Rect| !r.is_empty() && within_coordinates(*r) == Some(*r);
+        let apart = |i: usize| {
+            rects[i + 1..]
+                .iter()
+                .all(|b| rects[i].intersect(*b).is_none())
+        };
+        (rects.iter().all(fits) && (0..rects.len()).all(apart)).then_some(Region { rects })
     }
 
     /// Add `r` (the parts already covered are not duplicated).
@@ -359,6 +380,21 @@ mod tests {
         let part = Rect::new(1920, 0, 1920, 1080);
         let v: Vec<_> = r.placed((1900, 0), part).collect();
         assert_eq!(v, [Rect::new(1920, 0, 80, 50)]);
+    }
+
+    #[test]
+    fn a_region_from_elsewhere_must_be_one() {
+        let a = Rect::new(0, 0, 10, 10);
+        let b = Rect::new(10, 0, 10, 10);
+        let r = Region::from_disjoint(vec![a, b]).unwrap();
+        assert_eq!(r.rects(), [a, b]);
+        assert_eq!(r.area(), 200);
+        assert_eq!(Region::from_disjoint(Vec::new()), Some(Region::new()));
+        // Overlapping, empty, or past the last coordinate: not a region.
+        assert!(Region::from_disjoint(vec![a, Rect::new(9, 9, 2, 2)]).is_none());
+        assert!(Region::from_disjoint(vec![a, a]).is_none());
+        assert!(Region::from_disjoint(vec![Rect::new(5, 5, 0, 3)]).is_none());
+        assert!(Region::from_disjoint(vec![Rect::new(u32::MAX, 0, 1, 1)]).is_none());
     }
 
     #[cfg(unix)]
