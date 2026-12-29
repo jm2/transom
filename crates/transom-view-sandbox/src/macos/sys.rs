@@ -77,20 +77,22 @@ fn open_descriptors() -> io::Result<Vec<libc::proc_fdinfo>> {
     let entry = std::mem::size_of::<libc::proc_fdinfo>();
     // Ask for the size, then for a few more than that: the list can grow between calls.
     let null = std::ptr::null_mut();
+    clear_errno();
     // SAFETY: with a null buffer and size 0, proc_pidinfo writes nothing and returns
     // the size of the list.
     let size = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, null, 0) };
-    if size < 0 {
-        return Err(io::Error::last_os_error());
+    if let Some(e) = pidinfo_failed(size) {
+        return Err(e);
     }
     let mut fds = vec![
         libc::proc_fdinfo {
             proc_fd: 0,
             proc_fdtype: 0,
         };
-        size as usize / entry + 16
+        usize::try_from(size).unwrap_or(0) / entry + 16
     ];
     let bytes = c_int::try_from(fds.len() * entry).map_err(io::Error::other)?;
+    clear_errno();
     // SAFETY: `fds` is an initialised array of `bytes` bytes of proc_fdinfo, the type
     // PROC_PIDLISTFDS writes, and outlives the call.
     let written = unsafe {
@@ -102,11 +104,35 @@ fn open_descriptors() -> io::Result<Vec<libc::proc_fdinfo>> {
             bytes,
         )
     };
-    if written < 0 {
-        return Err(io::Error::last_os_error());
+    if let Some(e) = pidinfo_failed(written) {
+        return Err(e);
     }
-    fds.truncate(written as usize / entry);
+    fds.truncate(usize::try_from(written).unwrap_or(0) / entry);
     Ok(fds)
+}
+
+/// Whether a `proc_pidinfo` call that returned `returned` failed, and why. It returns 0
+/// on failure (libproc turns the system call's -1 into 0) and sets errno, but 0 is also
+/// an empty answer: errno, cleared before the call ([`clear_errno`]), tells them apart.
+fn pidinfo_failed(returned: c_int) -> Option<io::Error> {
+    if returned > 0 {
+        return None;
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(0) | None if returned == 0 => None,
+        Some(0) | None => Some(io::Error::other(format!(
+            "proc_pidinfo returned {returned}"
+        ))),
+        Some(_) => Some(e),
+    }
+}
+
+/// Set this thread's errno to 0.
+fn clear_errno() {
+    // SAFETY: __error returns the address of the calling thread's errno, which is valid
+    // and only this thread's for as long as the thread runs.
+    unsafe { *libc::__error() = 0 };
 }
 
 /// Whether descriptor `fd` is open with close-on-exec, `None` if it isn't open.

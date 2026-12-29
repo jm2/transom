@@ -166,7 +166,10 @@ fallback, with its fixed entitlements and its trouble with shared folders.
 - reading: FreeRDP's configuration folder; reading and writing: its licence cache
   (and its printers' settings when printers are shared), the shared folders, and a
   Kerberos ticket cache in a file. Not the folders where FreeRDP keeps the
-  certificates it trusts without asking (ADR 0009, Containment);
+  certificates it trusts without asking (ADR 0009, Containment). The folders it writes
+  in can't themselves be removed, renamed or replaced: Seatbelt's rule for a folder
+  covers the folder's own name, where landlock's doesn't, so the profile ends by
+  refusing `file-write*` on each of them (`literal`);
 - devices: `/dev/null` and the shared serial ports;
 - the network: connecting to any host over IP, the resolver's socket
   (`/private/var/run/mDNSResponder`) and the UNIX sockets the session's devices use

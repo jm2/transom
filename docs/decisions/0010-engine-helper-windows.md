@@ -181,11 +181,14 @@ sessions to start while those folders exist.
 
 `transom-engine.exe` is next to `transom.exe` (`bin\`), built and bundled by
 `scripts/build-windows.ps1`. An AppContainer reads only folders that grant ALL
-APPLICATION PACKAGES read access: Program Files does; the installer grants it on the
-install folder for a per-user install (in the user's profile, which grants it nothing)
-and on the locked folder of an all-users install outside Program Files. The zip keeps
-no permissions: unpacked elsewhere, the folder needs
-`icacls <folder> /grant *S-1-15-2-1:(OI)(CI)RX /T`, or helper sessions fail at once with
+APPLICATION PACKAGES read access: Program Files does; the installer grants it on
+Transom's own folders (`bin`, `lib`, `share`) for a per-user install (in the user's
+profile, which grants it nothing), not on the install folder, which may hold other
+files that would inherit it; and on the locked folder of an all-users install outside
+Program Files. The zip keeps no permissions and has no folder of its own around its
+files: unpacked elsewhere, into a new folder (as Extract All does), the folder needs
+`icacls "<folder>" /grant "*S-1-15-2-1:(OI)(CI)RX" /T` (quoted for PowerShell),
+or helper sessions fail at once with
 an error that says a library can't be read from an AppContainer. The DLLs come from the
 same folder: the `IMAGE_LOAD_NO_REMOTE` mitigation means an install on a network share
 can't run the helper. A development build in `target\`, with MSYS2's DLLs on `PATH`, has

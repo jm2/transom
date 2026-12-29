@@ -54,7 +54,12 @@ then and pass the checks above, and opens those and no other:
 - **A device unplugged and plugged back in** comes back with a new device number
   (`/dev/bus/usb/BBB/DDD`), so it stays on this computer until you reconnect.
 - **Two devices with the same vendor:product ID** are both redirected, if both are
-  attached when the connection starts, as without the helper.
+  attached when the connection starts, as without the helper. If either fails the
+  checks above (one without permission, say), neither is: a device is selected by its
+  vendor:product ID, and without the helper FreeRDP would share every device with it.
+- **A device unplugged before the connection opens it** is left out. With FreeRDP
+  3.33.1, at least, one unplugged in the moment between that check and FreeRDP opening
+  it ends the session: FreeRDP aborts. Connect again.
 
 ## The remote side
 

@@ -360,8 +360,9 @@ nothing can undo it. An exploited engine in the helper then:
 - **Can't read your files.** Landlock lets it read the system's libraries and the
   configuration FreeRDP's libraries read (name resolution, OpenSSL and the CA
   certificates, Kerberos, time zones, its own `/proc` entry) and FreeRDP's folder, and
-  write only FreeRDP's licence cache and the folders the connection shares: not where
-  FreeRDP keeps the certificates it would trust without asking. Not your home folder,
+  write only FreeRDP's licence cache (and its printers' settings, when the connection
+  shares printers) and the folders the connection shares: not where FreeRDP keeps the
+  certificates it would trust without asking. Not your home folder,
   `$XDG_RUNTIME_DIR`, `/tmp` or other processes' `/proc` entries, and it can't run a
   program.
 - **Has only the devices its connection uses.** The serial ports it shares; the USB
@@ -461,8 +462,9 @@ connection from what it shares. An exploited engine in the helper then:
 - **Can't read your files.** It can read the system's libraries, frameworks and
   configuration (name resolution, Kerberos, time zones), the bundle's libraries, CA
   certificates and OpenSSL configuration, FreeRDP's machine-wide folders and its own
-  folder, and write only FreeRDP's licence cache and the folders the connection shares
-  (as on Linux). Not your home
+  folder, and write only FreeRDP's licence cache (and its printers' settings, when the
+  connection shares printers) and the folders the connection shares, as on Linux. Not
+  your home
   folder or the temporary folders, and it can't run a program. It can see any file's
   metadata (that a path exists, its size and owner), as on Linux, but not list a
   folder or read a file.
@@ -521,10 +523,13 @@ stored server certificate, CA certificates), and its temporary files; FreeRDP's 
 store stays.
 
 An AppContainer can read only folders that let ALL APPLICATION PACKAGES read them. Program
-Files does, and the installer lets them read the install folder elsewhere (and, installing
-for all users, FreeRDP's machine-wide configuration folders). The zip keeps no
-permissions: unpacked outside Program Files, the folder needs
-`icacls <folder> /grant *S-1-15-2-1:(OI)(CI)RX /T` before the helper can start, or each
+Files does, and the installer lets them read Transom's folders in the install folder
+elsewhere (and, installing for all users, FreeRDP's machine-wide configuration folders).
+The zip keeps no permissions, and its files aren't in a folder of their own: unpack it
+into a new folder (Extract All does), since every AppContainer can read what is in the
+folder once the helper can. Unpacked outside Program Files, the folder needs
+`icacls "<folder>" /grant "*S-1-15-2-1:(OI)(CI)RX" /T` (the quotes keep
+PowerShell from reading the parentheses) before the helper can start, or each
 connection fails with an error that says so. `transom-engine --sandbox-check` starts
 the helper as Transom does and tries what it must refuse; the Windows build runs it on
 the bundle.

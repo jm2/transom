@@ -219,9 +219,14 @@ process still has one thread; failing to apply it fails the session.
   itself is only read. FreeRDP trusts, without asking, a server certificate stored in
   its `server` folder and CA certificates in its `certs` folder. Transom never has it
   store one (its trust store decides, ADR 0001), so one there would have been put there
-  by a compromised helper, for a later session (in a helper or in the app) to trust. A
-  link or a file in a writable folder's place is replaced by a folder first: on macOS a
-  helper may replace the folder it writes in, and the sandbox resolves links. Windows
+  by a compromised helper, for a later session (in a helper or in the app) to trust.
+  The sandbox resolves links, so a link in a writable folder's place (to `server`, say)
+  would grant what it points to. No helper can put one there: landlock's rule for a
+  folder covers what is beneath it, not the folder itself, and on macOS, where
+  Seatbelt's covers its name too, the profile refuses writing the folders it writes in
+  themselves. As well, a link or a file found in one's place is replaced by a folder,
+  and the session fails if one isn't a folder of FreeRDP's folder when its sandbox is
+  built. Windows
   gives each helper a FreeRDP folder of its own instead, and removes `server` and
   `certs` from it (ADR 0010).
 - A path the session lists that isn't there (a shared folder or serial port that's gone,

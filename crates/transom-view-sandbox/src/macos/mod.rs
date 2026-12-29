@@ -115,10 +115,13 @@ pub fn profile(policy: &Policy) -> Result<String, Error> {
     read_only.extend(resolve(&policy.read_only)?);
     let mut devices = existing(&[PathBuf::from("/dev/null")]);
     devices.extend(resolve(&policy.devices)?);
+    let read_write = dedup(resolve(&policy.read_write)?);
+    let folders = read_write.iter().filter(|p| p.is_dir()).cloned().collect();
     let rules = sbpl::Rules {
         code: dedup(code),
         read_only: dedup(read_only),
-        read_write: dedup(resolve(&policy.read_write)?),
+        read_write,
+        folders,
         devices: dedup(devices),
         read_files: existing(&paths::system_files()),
         unix_sockets: dedup(resolve(&policy.unix_sockets)?),

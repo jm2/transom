@@ -370,19 +370,31 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Base: String;
+  Base, Folder: String;
+  I: Integer;
 begin
   if CurStep <> ssPostInstall then
     Exit;
   // Installed for one user (in their profile, which AppContainers can't read): let
   // every AppContainer read and run Transom's files, as Program Files does, so that the
-  // engine's helper (bin\transom-engine.exe) can start in one. Nothing in the folder is
-  // secret.
+  // engine's helper (bin\transom-engine.exe) can start in one. Nothing in them is
+  // secret. Transom's own folders only, not the install folder: it may be one that
+  // holds other files, which would inherit the grant (an AppContainer needs no access
+  // to the folders above the ones it reads).
   if not IsAdminInstallMode then
   begin
-    if not Icacls(ExpandConstant('{app}'), '/grant *S-1-15-2-1:(OI)(CI)RX') then
-      Log('The engine helper (TRANSOM_ENGINE=helper) won''t start: AppContainers can''t read ' +
-        ExpandConstant('{app}'));
+    for I := 0 to 2 do
+    begin
+      case I of
+        0: Folder := ExpandConstant('{app}\bin');
+        1: Folder := ExpandConstant('{app}\lib');
+      else
+        Folder := ExpandConstant('{app}\share');
+      end;
+      if not Icacls(Folder, '/grant *S-1-15-2-1:(OI)(CI)RX') then
+        Log('The engine helper (TRANSOM_ENGINE=helper) won''t start: AppContainers can''t ' +
+          'read ' + Folder);
+    end;
     Exit;
   end;
   Base := ExpandConstant('{commonappdata}\Transom');

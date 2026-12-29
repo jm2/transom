@@ -56,6 +56,12 @@ pub(crate) struct Rules {
     pub read_only: Vec<PathBuf>,
     /// Read and write: FreeRDP's licence cache, the folders a connection shares.
     pub read_write: Vec<PathBuf>,
+    /// The folders of `read_write`, which are written in but not themselves removed,
+    /// renamed or replaced: Seatbelt's rule for a folder covers the folder's own name
+    /// too, where landlock's covers only what is beneath it. A helper that could replace
+    /// FreeRDP's licence cache with a link could have the next helper's sandbox, which
+    /// resolves links, grant what the link points to.
+    pub folders: Vec<PathBuf>,
     /// Read, write and ioctl, those files alone: serial ports, and `/dev/null`.
     pub devices: Vec<PathBuf>,
     /// Read those files alone: `/dev/random` and the like.
@@ -250,6 +256,10 @@ pub(crate) fn write(rules: &Rules) -> Result<String, (PathBuf, Unwritable)> {
         );
     }
 
+    p.comment("The folders it writes in can't themselves be removed, renamed or replaced.");
+    for folder in paths("literal", &rules.folders)? {
+        p.deny("file-write*", &folder);
+    }
     p.comment("Other processes, refused again explicitly (OTHER_PROCESSES).");
     for (operations, filter) in OTHER_PROCESSES {
         p.deny(operations, filter);
@@ -353,7 +363,12 @@ mod tests {
             code: vec!["/System/Library".into(), "/usr/lib".into()],
             read_only: vec!["/private/etc/hosts".into()],
             read_write: vec![
-                "/Users/me/Library/Caches/transom/freerdp".into(),
+                "/Users/me/Library/Caches/transom/freerdp/licenses".into(),
+                r#"/Users/me/My "Shared" \ Folder"#.into(),
+                "/tmp/krb5cc_501".into(),
+            ],
+            folders: vec![
+                "/Users/me/Library/Caches/transom/freerdp/licenses".into(),
                 r#"/Users/me/My "Shared" \ Folder"#.into(),
             ],
             devices: vec!["/dev/null".into(), "/dev/cu.usbserial".into()],
@@ -369,11 +384,19 @@ mod tests {
         let rules = rules_of(&profile);
         assert_eq!(rules[0], "(version 1)");
         assert_eq!(rules[1], "(deny default)");
-        // The explicit denies come last.
-        let denies: Vec<String> = OTHER_PROCESSES
-            .iter()
-            .map(|(o, f)| format!("(deny {o} {f})"))
-            .collect();
+        // The explicit denies come last: the folders it writes in, then other processes.
+        let denies: Vec<String> = [
+            r#"(deny file-write* (literal "/Users/me/Library/Caches/transom/freerdp/licenses"))"#
+                .to_string(),
+            r#"(deny file-write* (literal "/Users/me/My \"Shared\" \\ Folder"))"#.to_string(),
+        ]
+        .into_iter()
+        .chain(
+            OTHER_PROCESSES
+                .iter()
+                .map(|(o, f)| format!("(deny {o} {f})")),
+        )
+        .collect();
         let (allows, last) = rules[2..].split_at(rules.len() - 2 - denies.len());
         assert_eq!(last, denies.as_slice());
         // No rule but these allows anything without a filter.
@@ -418,9 +441,16 @@ mod tests {
         let profile = write(&sample()).unwrap();
         let writes: Vec<String> = rules_of(&profile)
             .into_iter()
-            .filter(|r| r.contains("file-write"))
+            .filter(|r| r.starts_with("(allow") && r.contains("file-write"))
             .collect();
         assert_eq!(writes.len(), 2, "{writes:?}");
+        // The folders it writes in, themselves: refused.
+        let folders: Vec<String> = rules_of(&profile)
+            .into_iter()
+            .filter(|r| r.starts_with("(deny file-write* (literal "))
+            .collect();
+        assert_eq!(folders.len(), 2, "{folders:?}");
+        assert!(!folders.iter().any(|r| r.contains("krb5cc")), "{folders:?}");
         assert!(writes[0].contains("transom/freerdp") && writes[0].contains("Folder"));
         assert!(!writes[0].contains("/System") && !writes[0].contains("/usr/lib"));
         assert!(writes[1].starts_with("(allow file-read* file-write-data file-ioctl"));

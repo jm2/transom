@@ -351,7 +351,7 @@ transom 'rdp://full%20address=s:pc.example:3389'  # connect to a link
 transom office.rdp                                # open an .rdp file
 transom --password-file ~/.pw pc.rdp              # read the password from a file
 RUST_LOG=transom=debug transom                    # debug logging on stderr
-TRANSOM_ENGINE=helper transom                     # Linux, macOS, Windows: each connection's engine in its own, sandboxed process
+TRANSOM_ENGINE=helper transom                     # Linux, macOS, Windows: each eligible connection's engine in its own, sandboxed process
 ```
 
 With the Flatpak, run `flatpak run io.github.jm2.Transom` in place of `transom` (the same

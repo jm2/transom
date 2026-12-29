@@ -1878,17 +1878,27 @@ unsafe fn add_devices(
     if any {
         set(ffi::FreeRDP_DeviceRedirection, true)?;
     }
-    if let Some(arg) = urbdrc_devices(&r.usb, usb) {
+    if let Some(arg) = urbdrc_devices(&r.usb, usb, &usb_node_exists) {
         add(true, &["urbdrc", &arg])?;
     }
     Ok(())
 }
 
+/// Whether the usbfs node of the USB device at (bus, address) is there: the device is
+/// still attached.
+fn usb_node_exists(bus: u8, address: u8) -> bool {
+    std::path::Path::new(&format!("/dev/bus/usb/{bus:03}/{address:03}")).exists()
+}
+
 /// The URBDRC channel's device argument for `selectors`, shared as `usb` says; `None`
-/// for no channel.
+/// for no channel. By address, only the devices `attached` says are still there: FreeRDP
+/// 3.33.1, at least, aborts when one it is given is gone (`udev_init`'s cleanup counts a
+/// request queue it hasn't made yet), ending the session. One unplugged between this
+/// check and FreeRDP opening it still does.
 fn urbdrc_devices(
     selectors: &[transom_view_core::devices::UsbSelector],
     usb: &UsbSharing,
+    attached: &dyn Fn(u8, u8) -> bool,
 ) -> Option<String> {
     use transom_view_core::devices::UsbSelector;
     if selectors.is_empty() {
@@ -1909,18 +1919,28 @@ fn urbdrc_devices(
                     .collect()
             )
         )),
-        UsbSharing::Addresses(a) if a.is_empty() => {
-            tracing::info!("none of the session's USB devices is attached: none is shared");
-            None
+        UsbSharing::Addresses(a) => {
+            let there: Vec<String> = a
+                .iter()
+                .filter(|&&(bus, dev)| {
+                    let there = attached(bus, dev);
+                    if !there {
+                        tracing::info!(
+                            bus,
+                            dev,
+                            "a USB device of the session's is gone: not shared"
+                        );
+                    }
+                    there
+                })
+                .map(|(bus, dev)| format!("{bus:x}:{dev:x}"))
+                .collect();
+            if there.is_empty() {
+                tracing::info!("none of the session's USB devices is attached: none is shared");
+                return None;
+            }
+            Some(format!("addr:{}", list(there)))
         }
-        UsbSharing::Addresses(a) => Some(format!(
-            "addr:{}",
-            list(
-                a.iter()
-                    .map(|(bus, dev)| format!("{bus:x}:{dev:x}"))
-                    .collect()
-            )
-        )),
     }
 }
 
@@ -2802,21 +2822,32 @@ mod tests {
             },
             UsbSelector::VidPid { vid: 1, pid: 0xabc },
         ];
+        let all = |_, _| true;
         assert_eq!(
-            urbdrc_devices(&selectors, &UsbSharing::ById).as_deref(),
+            urbdrc_devices(&selectors, &UsbSharing::ById, &all).as_deref(),
             Some("id:0bda:8153#0001:0abc")
         );
         // Addresses in hex, as FreeRDP reads them.
         let attached = FreeRdpEngine::new("/cfg").with_usb_addresses([(1, 10), (3, 127)]);
         assert_eq!(
-            urbdrc_devices(&selectors, &attached.usb).as_deref(),
+            urbdrc_devices(&selectors, &attached.usb, &all).as_deref(),
             Some("addr:1:a#3:7f")
+        );
+        // One unplugged since: left out; all of them: no channel.
+        let gone = |bus, _| bus != 1;
+        assert_eq!(
+            urbdrc_devices(&selectors, &attached.usb, &gone).as_deref(),
+            Some("addr:3:7f")
+        );
+        assert_eq!(
+            urbdrc_devices(&selectors, &attached.usb, &|_, _| false),
+            None
         );
         // None attached: no channel; no selectors: none either way.
         let none = FreeRdpEngine::new("/cfg").with_usb_addresses([]);
-        assert_eq!(urbdrc_devices(&selectors, &none.usb), None);
-        assert_eq!(urbdrc_devices(&[], &UsbSharing::ById), None);
-        assert_eq!(urbdrc_devices(&[], &attached.usb), None);
+        assert_eq!(urbdrc_devices(&selectors, &none.usb, &all), None);
+        assert_eq!(urbdrc_devices(&[], &UsbSharing::ById, &all), None);
+        assert_eq!(urbdrc_devices(&[], &attached.usb, &all), None);
     }
 
     #[test]

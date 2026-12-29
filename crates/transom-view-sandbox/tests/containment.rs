@@ -252,7 +252,7 @@ mod linux {
     // ---- the child ----
 
     /// What `config_folder_answers` tries that the sandbox must refuse.
-    const CONFIG_FOLDER_WRITES: [&str; 8] = [
+    const CONFIG_FOLDER_WRITES: [&str; 9] = [
         "cfg_create",
         "server_create",
         "certs_mkdir",
@@ -261,15 +261,17 @@ mod linux {
         "symlink_in",
         "move_in",
         "licences_replace",
+        "folder_remove",
     ];
 
-    /// A FreeRDP folder of its own for this run (before the sandbox): a licence cache,
-    /// and a server certificate it stores.
+    /// A FreeRDP folder of its own for this run (before the sandbox): a licence cache, an
+    /// empty printers' folder, and a server certificate it stores.
     fn config_folder(dir: &Path, sandbox: bool) -> PathBuf {
         let cfg = dir.join(format!("cfg-{}-{sandbox}", std::process::id()));
         let _ = fs::remove_dir_all(&cfg);
-        fs::create_dir_all(cfg.join("licenses")).unwrap();
-        fs::create_dir_all(cfg.join("server")).unwrap();
+        for folder in ["licenses", "printers", "server"] {
+            fs::create_dir_all(cfg.join(folder)).unwrap();
+        }
         fs::write(cfg.join("server/known.pem"), "a certificate").unwrap();
         cfg
     }
@@ -319,6 +321,11 @@ mod linux {
         say(
             "licences_replace",
             answer(fs::rename(&licences, cfg.join("moved"))),
+        );
+        // A folder it writes in, itself: removed, it could be replaced by a link.
+        say(
+            "folder_remove",
+            answer(fs::remove_dir(cfg.join("printers"))),
         );
         let planted = ["linked.pem", "symlink.pem", "moved.pem"]
             .iter()
@@ -373,7 +380,7 @@ mod linux {
                 let cfg = config_folder(&dir, sandbox);
                 apply_if(&Policy {
                     read_only: vec![cfg.clone()],
-                    read_write: vec![cfg.join("licenses")],
+                    read_write: vec![cfg.join("licenses"), cfg.join("printers")],
                     ..Policy::default()
                 });
                 config_folder_answers(&cfg);

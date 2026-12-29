@@ -140,10 +140,11 @@ fn bundle_contents(exe: &Path) -> Option<PathBuf> {
 /// ([`WRITABLE_CONFIG_FOLDERS`]), mode 0700, where they aren't there: once the sandbox
 /// is applied FreeRDP can write in those, but create nothing.
 ///
-/// A link or a file in one's place is replaced by a folder. On macOS a helper may
-/// replace a folder it writes in (Seatbelt's rule for a folder covers its name too),
-/// and the sandbox resolves links: a link to the `server` folder would let the next
-/// session's helper write where FreeRDP keeps the certificates it trusts.
+/// A link or a file in one's place is replaced by a folder: the sandbox resolves links,
+/// and a link to the `server` folder would let the session write where FreeRDP keeps
+/// the certificates it trusts. No sandboxed helper can put one there (on macOS its
+/// profile refuses writing these folders themselves); [`check_config_folders`] checks
+/// again when the sandbox is built.
 pub fn create_config_dir(dir: &Path) {
     use std::os::unix::fs::DirBuilderExt;
     for folder in WRITABLE_CONFIG_FOLDERS {
@@ -163,9 +164,43 @@ pub fn create_config_dir(dir: &Path) {
     }
 }
 
+/// `Err` if a folder of FreeRDP's folder that the session writes in isn't a folder of
+/// its own there: a link (to `server`, say) put in its place since
+/// [`create_config_dir`] looked, by another session's helper, which the sandbox would
+/// follow. On Linux no helper can replace one; on macOS its profile refuses that too
+/// (`transom-view-sandbox`'s `sbpl.rs`), so this is a second check.
+fn check_config_folders(session: &SandboxPolicy) -> Result<(), String> {
+    let Some(dir) = &session.config_dir else {
+        return Ok(());
+    };
+    // Not there: left out of the sandbox, which writes nothing in it.
+    let Ok(real_dir) = std::fs::canonicalize(dir) else {
+        return Ok(());
+    };
+    for folder in WRITABLE_CONFIG_FOLDERS {
+        let path = dir.join(folder);
+        if !session.read_write.contains(&path) {
+            continue;
+        }
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        let real = std::fs::canonicalize(&path).ok();
+        if !meta.is_dir() || real != Some(real_dir.join(folder)) {
+            return Err(format!(
+                "FreeRDP's {folder} folder ({}) isn't a folder of its own: the sandbox would \
+                 let the session write elsewhere",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Apply the sandbox for `session`, for good. `Err`: it couldn't be applied, and the
 /// session must not go on.
 pub fn apply(session: &SandboxPolicy, keep_fds: &[RawFd]) -> Result<(), String> {
+    check_config_folders(session)?;
     let policy = policy(session, keep_fds);
     #[cfg(target_os = "macos")]
     match transom_view_sandbox::profile(&policy) {
@@ -249,6 +284,27 @@ mod tests {
             .collect();
         std::fs::remove_dir_all(&base).unwrap();
         assert_eq!(modes, [0o700; 3]);
+    }
+
+    #[test]
+    fn a_link_in_a_writable_folders_place_fails_the_session() {
+        let base =
+            std::env::temp_dir().join(format!("transom-engine-check-{}", std::process::id()));
+        let dir = base.join("FreeRDP");
+        create_config_dir(&dir);
+        std::fs::create_dir(dir.join("server")).unwrap();
+        let session = SandboxPolicy {
+            config_dir: Some(dir.clone()),
+            read_write: vec![dir.join("licenses")],
+            ..SandboxPolicy::default()
+        };
+        let real = check_config_folders(&session);
+        std::fs::remove_dir(dir.join("licenses")).unwrap();
+        std::os::unix::fs::symlink(dir.join("server"), dir.join("licenses")).unwrap();
+        let link = check_config_folders(&session);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(real, Ok(()));
+        assert!(link.is_err_and(|e| e.contains("licenses")));
     }
 
     #[test]

@@ -33,9 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   folders, record from the microphone, sign in with your Kerberos tickets, or connect
   to this computer keep their engine in Transom's process (docs/security.md, "The
   helper's sandbox on Windows"). The installer and the zip include the helper; the
-  installer lets AppContainers read the install folder and FreeRDP's machine-wide
-  configuration folders. A zip unpacked outside Program Files needs
-  `icacls <folder> /grant *S-1-15-2-1:(OI)(CI)RX /T` for the helper to start.
+  installer lets AppContainers read Transom's folders in the install folder and
+  FreeRDP's machine-wide configuration folders. A zip unpacked outside Program Files,
+  into a new folder of its own (as Extract All does), needs
+  `icacls "<folder>" /grant "*S-1-15-2-1:(OI)(CI)RX" /T` for the helper to start
+  (the quotes keep PowerShell from reading the parentheses).
 - RD Gateway messages: terms a gateway asks you to accept before connecting are shown
   in a dialog, to accept or decline (declining ends the connection), and the notices
   it sends during a session in another. FreeRDP printed them to a terminal and read

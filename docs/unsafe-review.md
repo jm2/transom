@@ -169,7 +169,10 @@ crate. Check:
   closes right after; the process is in its job before its first thread runs
   (`CREATE_SUSPENDED`, `AssignProcessToJobObject`, then `ResumeThread`), and is killed
   if that fails; the mitigation and child-process policies are set at creation.
-  `selftest.rs` checks these from inside an AppContainer (on Windows only).
+  `selftest.rs` checks, from inside an AppContainer (on Windows only), that a handle
+  it wasn't given isn't there and that it can't start a program. Nothing tests the
+  job's assignment before the first thread runs, or the kill when assignment fails:
+  those rest on this review.
 
 ## Tools
 

@@ -349,9 +349,14 @@ pub fn copy_with_libraries(exe: &Path, dir: &Path) -> io::Result<PathBuf> {
     Ok(copy)
 }
 
+/// Whether `path` is `prefix` or inside it, by whole components and ignoring case
+/// (`C:\Windows\System32` is in `C:\Windows`; `C:\WindowsTools` isn't).
 fn starts_with_ignoring_case(path: &Path, prefix: &Path) -> bool {
-    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
-    lower(path).starts_with(&lower(prefix))
+    let lower = |c: std::path::Component<'_>| c.as_os_str().to_string_lossy().to_lowercase();
+    let mut path = path.components();
+    prefix
+        .components()
+        .all(|p| path.next().is_some_and(|c| lower(c) == lower(p)))
 }
 
 /// Let every AppContainer read and run what is in `dir`, as Program Files does: grant
@@ -373,4 +378,35 @@ pub fn grant_app_packages_read(dir: &Path) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prefix_is_whole_components_in_any_case() {
+        let windows = Path::new(r"C:\Windows");
+        for inside in [
+            r"C:\Windows",
+            r"c:\windows\System32",
+            r"C:\WINDOWS\system32\",
+        ] {
+            assert!(
+                starts_with_ignoring_case(Path::new(inside), windows),
+                "{inside}"
+            );
+        }
+        for outside in [
+            r"C:\WindowsTools\bin",
+            r"D:\Windows",
+            r"C:\",
+            r"C:\msys64\clang64\bin",
+        ] {
+            assert!(
+                !starts_with_ignoring_case(Path::new(outside), windows),
+                "{outside}"
+            );
+        }
+    }
 }
