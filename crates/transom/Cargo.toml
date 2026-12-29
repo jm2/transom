@@ -38,6 +38,9 @@ keyring-core = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 transom-macos.workspace = true
+# transom-view-ipc: sessions in a transom-engine process with TRANSOM_ENGINE=helper, as
+# on Linux (ADR 0011).
+transom-view-ipc.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 transom-android.workspace = true
