@@ -1624,6 +1624,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "transom-view-core",
+ "transom-view-win32",
  "zeroize",
 ]
 

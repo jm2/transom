@@ -11,8 +11,10 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Stream;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -26,6 +28,8 @@ use transom_view_core::engine::{
 };
 
 use crate::io::{FrameReader, ReadError, write_all_parts};
+#[cfg(windows)]
+use crate::pipe::Stream;
 use crate::wire::{
     self, BUILD, DecodeError, Direction, FromHelper, MAX_CLIP_FORMATS, MAX_PIXEL_BYTES,
     MAX_POINTER_SIDE, MAX_STR, PROTOCOL, Start, ToHelper,
@@ -58,12 +62,12 @@ pub enum StartError {
 /// The helper's end of the connection to the UI.
 #[derive(Debug)]
 pub struct Connection {
-    out: UnixStream,
-    reader: FrameReader<UnixStream>,
+    out: Stream,
+    reader: FrameReader<Stream>,
 }
 
 impl Connection {
-    pub fn new(sock: UnixStream) -> io::Result<Self> {
+    pub fn new(sock: Stream) -> io::Result<Self> {
         Ok(Self {
             out: sock.try_clone()?,
             reader: FrameReader::new(sock, Direction::ToHelper),
@@ -72,6 +76,7 @@ impl Connection {
 
     /// The descriptors of the connection (it holds the socket twice, to read and to
     /// write), for a sandbox that closes all others.
+    #[cfg(unix)]
     pub fn socket_fds(&self) -> [RawFd; 2] {
         [self.reader.get_ref().as_raw_fd(), self.out.as_raw_fd()]
     }
@@ -325,7 +330,7 @@ impl Pending {
 
 /// Writes the engine's events to the UI.
 struct Sender {
-    out: UnixStream,
+    out: Stream,
     pending: Arc<Mutex<Pending>>,
     /// The engine's framebuffer (from `Connected`), read when an update is sent.
     frame: Option<SharedFrame>,
@@ -557,8 +562,9 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn the_connection_names_its_descriptors() {
-        let (a, _b) = UnixStream::pair().unwrap();
+        let (a, _b) = Stream::pair().unwrap();
         let raw = a.as_raw_fd();
         let conn = Connection::new(a).unwrap();
         let [read, write] = conn.socket_fds();

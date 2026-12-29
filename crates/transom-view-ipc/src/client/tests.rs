@@ -4,7 +4,6 @@
 //! scripted "helper" that misbehaves.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -183,7 +182,7 @@ fn start(
     Receiver<EngineEvent>,
     thread::JoinHandle<()>,
 ) {
-    let (ui, helper) = UnixStream::pair().unwrap();
+    let (ui, helper) = Stream::pair().unwrap();
     let served = thread::spawn(move || {
         let mut conn = Connection::new(helper).unwrap();
         let start = conn.read_start().unwrap();
@@ -346,9 +345,9 @@ fn scripted(then: Vec<u8>) -> (Result<EngineHandle, EngineError>, Receiver<Engin
 }
 
 fn scripted_with(
-    then: impl FnOnce(&mut UnixStream) + Send + 'static,
+    then: impl FnOnce(&mut Stream) + Send + 'static,
 ) -> (Result<EngineHandle, EngineError>, Receiver<EngineEvent>) {
-    let (ui, mut helper) = UnixStream::pair().unwrap();
+    let (ui, mut helper) = Stream::pair().unwrap();
     thread::spawn(move || {
         let mut r = crate::io::FrameReader::new(helper.try_clone().unwrap(), Direction::ToHelper);
         let frame = r.read_frame().unwrap().unwrap();
@@ -560,9 +559,9 @@ fn a_prompt_answer_goes_back_with_its_id() {
 /// its end of the socket.
 fn start_against(
     config: SessionConfig,
-    helper: impl FnOnce(UnixStream) + Send + 'static,
+    helper: impl FnOnce(Stream) + Send + 'static,
 ) -> (Result<EngineHandle, EngineError>, Duration) {
-    let (ui, theirs) = UnixStream::pair().unwrap();
+    let (ui, theirs) = Stream::pair().unwrap();
     thread::spawn(move || helper(theirs));
     let t = std::time::Instant::now();
     let r = connect_over(ui, None, Path::new("/x"), config, Box::new(|_| {}));
@@ -622,7 +621,7 @@ fn a_helper_that_answers_a_byte_at_a_time_times_out() {
 
 #[test]
 fn a_helper_of_another_version_is_refused() {
-    let (ui, mut helper) = UnixStream::pair().unwrap();
+    let (ui, mut helper) = Stream::pair().unwrap();
     thread::spawn(move || {
         let mut r = crate::io::FrameReader::new(helper.try_clone().unwrap(), Direction::ToHelper);
         let _ = r.read_frame();
@@ -644,6 +643,7 @@ fn a_helper_of_another_version_is_refused() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_helper_gets_only_the_environment_it_needs() {
     let vars = [
         ("HOME", "/home/ana"),

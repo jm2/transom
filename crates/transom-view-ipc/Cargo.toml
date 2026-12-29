@@ -17,8 +17,19 @@ transom-view-core.workspace = true
 # tree through secrecy).
 zeroize = "1"
 
+[target.'cfg(windows)'.dependencies]
+# transom-view-win32: the helper's AppContainer, and cancelling a thread's pipe I/O
+# (ADR 0010).
+transom-view-win32.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
+
+# Windows: the helper in an AppContainer over real pipes. Its own main, since the test
+# program is the helper too (ADR 0010).
+[[test]]
+name = "windows_helper"
+harness = false
 
 [lints]
 workspace = true
