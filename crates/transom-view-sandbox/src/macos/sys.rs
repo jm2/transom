@@ -240,8 +240,10 @@ pub fn signal(pid: i32) -> io::Result<()> {
     Ok(())
 }
 
-/// The size of process `pid`'s arguments and environment (`kern.procargs2`), which a
-/// process of the same user may read: what `ps -E` shows.
+/// Reads process `pid`'s arguments and environment (`kern.procargs2`), which a process
+/// of the same user may read (what `ps -E` shows), and returns how many bytes it got.
+/// It reads them, not only their size: the sandbox may not count a query for the size
+/// alone (no buffer) as a read.
 pub fn process_arguments(pid: i32) -> io::Result<usize> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size: libc::size_t = 0;
@@ -260,5 +262,22 @@ pub fn process_arguments(pid: i32) -> io::Result<usize> {
     if ret == -1 {
         return Err(io::Error::last_os_error());
     }
-    Ok(size)
+    let mut buf = vec![0u8; size];
+    let mut got = buf.len();
+    // SAFETY: `buf` is `got` writable bytes, and sysctl writes at most `got` bytes into
+    // it, then the number it wrote into `got`; `mib` as above, and nothing is set.
+    let ret = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buf.as_mut_ptr().cast(),
+            &mut got,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ret == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(got)
 }
