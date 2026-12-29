@@ -11,6 +11,12 @@
 //! [`decode_from_helper`] and [`decode_to_helper`] are pure: give them a whole frame.
 //! The helper is untrusted (ADR 0009): what it sends is bounded here, and checked
 //! against the session's state (the frame size) by the UI side.
+//!
+//! A message may come with file descriptors (on Linux, as `SCM_RIGHTS` with its first
+//! byte): a [`FromHelper::FrameUpdate`] brings one per plane of each video frame it
+//! describes, in the order it describes them, and no other message brings any
+//! ([`FromHelper::fds`]). The decoder sees only the bytes; [`io`](crate::io) receives
+//! the descriptors, and the UI side matches them to the message.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,12 +35,12 @@ use transom_view_core::engine::{
 use transom_view_core::geometry::{DesktopRequest, FitMode, ScaleFactors, ScaleMode, Size};
 use transom_view_core::monitors::RemoteMonitor;
 use transom_view_core::trust::CertInfo;
-use transom_view_core::video::VideoDecode;
+use transom_view_core::video::{MAX_LAYER_RECTS, VideoDecode};
 use zeroize::Zeroize;
 
 /// Bumped whenever the encoding changes. The UI and the helper are built from the same
 /// source; a helper that answers with another version (or build) is refused.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// The build both sides must share.
 pub const BUILD: &str = env!("CARGO_PKG_VERSION");
 
@@ -55,6 +61,13 @@ pub const MAX_CLIP_FORMATS: usize = 16;
 pub const MAX_MONITORS: usize = 64;
 /// The most devices of one kind a profile shares (folders, serial ports, USB selectors).
 pub const MAX_DEVICES: usize = 1024;
+/// The most video layer changes in one [`FromHelper::FrameUpdate`]: a longer list goes
+/// as several updates.
+pub const MAX_VIDEO_LAYERS: usize = 16;
+/// The most planes a video frame may describe (DRM's limit; NV12 has two).
+pub const MAX_PLANES: usize = 4;
+/// The most file descriptors one message brings: a plane's each, for every layer.
+pub const MAX_FDS: usize = MAX_VIDEO_LAYERS * MAX_PLANES;
 
 /// Message types, UI → helper.
 mod to {
@@ -73,6 +86,7 @@ mod to {
     pub const AUTH_REPLY: u8 = 13;
     pub const CERT_REPLY: u8 = 14;
     pub const GATEWAY_REPLY: u8 = 15;
+    pub const VIDEO_RELEASE: u8 = 16;
 }
 
 /// Message types, helper → UI. A separate range, so a stream read in the wrong
@@ -114,6 +128,9 @@ pub enum Direction {
 const STR: usize = 4 + MAX_STR;
 /// A small fixed-size message, or one with only numbers in it.
 const SMALL: usize = 64;
+/// The largest [`VideoLayer`]: surface, origin, a frame of [`MAX_PLANES`] planes, and
+/// a region of [`MAX_LAYER_RECTS`].
+const VIDEO_LAYER: usize = 2 + 8 + 1 + (8 + 12 + 8 + 4 + MAX_PLANES * 8) + 4 + MAX_LAYER_RECTS * 16;
 
 /// The largest body (after the type byte) a message of type `tag` may have going in
 /// `dir`, or `None` if there's no such type.
@@ -125,7 +142,7 @@ pub fn body_cap(dir: Direction, tag: u8) -> Option<usize> {
             to::START => 4 << 20,
             to::LAYOUT | to::INPUT | to::CTRL_ALT_DEL | to::CLIPBOARD_REQUEST => SMALL,
             to::CLIPBOARD_FILE_REQUEST | to::VIDEO_UNSUPPORTED | to::DISCONNECT => SMALL,
-            to::CERT_REPLY | to::GATEWAY_REPLY => SMALL,
+            to::CERT_REPLY | to::GATEWAY_REPLY | to::VIDEO_RELEASE => SMALL,
             to::LAYOUT_MONITORS => 4 + MAX_MONITORS * 25,
             to::CLIPBOARD_LOCAL_FORMATS => 4 + MAX_CLIP_FORMATS,
             to::CLIPBOARD_REPLY | to::CLIPBOARD_FILE_REPLY => clip,
@@ -140,7 +157,7 @@ pub fn body_cap(dir: Direction, tag: u8) -> Option<usize> {
             from::CLIPBOARD_FILE_REQUEST => SMALL,
             // The frame's size and the rectangle (24 bytes), then its rows.
             from::PIXELS => 8 + 16 + MAX_PIXEL_BYTES,
-            from::FRAME_UPDATE => 4 + MAX_DAMAGE_RECTS * 16,
+            from::FRAME_UPDATE => 4 + MAX_DAMAGE_RECTS * 16 + 4 + MAX_VIDEO_LAYERS * VIDEO_LAYER,
             from::POINTER_IMAGE => 16 + 4 + (MAX_POINTER_SIDE * MAX_POINTER_SIDE * 4) as usize,
             from::AUTH_REQUIRED => SMALL + 3 * STR,
             from::CERTIFICATE_PROMPT => SMALL + 5 * STR,
@@ -228,6 +245,11 @@ pub enum ToHelper {
         id: u32,
         accept: bool,
     },
+    /// The UI is done with video frame `id` ([`VideoFrame::id`]): the helper may reuse
+    /// its buffer.
+    VideoRelease {
+        id: u64,
+    },
 }
 
 impl ToHelper {
@@ -260,9 +282,11 @@ pub enum FromHelper<'a> {
         rect: Rect,
         data: &'a [u8],
     },
-    /// The end of a frame update: these regions changed.
+    /// The end of a frame update: these regions changed, and these video layers (in
+    /// order; their frames' buffers come with the message as file descriptors).
     FrameUpdate {
         damage: Vec<Rect>,
+        video: Vec<VideoLayer>,
     },
     VideoReset,
     DesktopResized(Size),
@@ -314,6 +338,58 @@ pub enum FromHelper<'a> {
         data: Option<Vec<u8>>,
     },
     Disconnected(DisconnectReason),
+}
+
+/// A video layer's change, as `VideoUpdate` (ADR 0006) says it, with its frame
+/// described ([`VideoFrame`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoLayer {
+    pub surface: u16,
+    pub origin: (u32, u32),
+    /// A new frame, or `None` to keep the one shown.
+    pub frame: Option<VideoFrame>,
+    /// Where on the surface the frame is current, as non-overlapping rectangles;
+    /// empty removes the layer. The decoder bounds the count, the UI checks the rest
+    /// (`Region::from_disjoint`).
+    pub region: Vec<Rect>,
+}
+
+/// A video frame (a dmabuf), described. A file descriptor per plane comes with the
+/// message; the UI checks the format, the size and the planes against the buffers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoFrame {
+    /// The helper's name for the frame, for [`ToHelper::VideoRelease`].
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    /// DRM fourcc.
+    pub fourcc: u32,
+    /// DRM format modifier.
+    pub modifier: u64,
+    /// At least one, at most [`MAX_PLANES`].
+    pub planes: Vec<VideoPlane>,
+}
+
+/// Where a plane is in its buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoPlane {
+    pub offset: u32,
+    pub stride: u32,
+}
+
+impl FromHelper<'_> {
+    /// How many file descriptors come with this message: one per plane of each video
+    /// frame, for a frame update; none for anything else.
+    pub fn fds(&self) -> usize {
+        match self {
+            Self::FrameUpdate { video, .. } => video
+                .iter()
+                .filter_map(|l| l.frame.as_ref())
+                .map(|f| f.planes.len())
+                .sum(),
+            _ => 0,
+        }
+    }
 }
 
 // ---- writing -------------------------------------------------------------------------
@@ -643,6 +719,30 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn video_layer(&mut self, l: &VideoLayer) -> Result<(), EncodeError> {
+        self.u16(l.surface);
+        self.u32(l.origin.0);
+        self.u32(l.origin.1);
+        self.bool(l.frame.is_some());
+        if let Some(f) = &l.frame {
+            self.u64(f.id);
+            self.u32(f.width);
+            self.u32(f.height);
+            self.u32(f.fourcc);
+            self.u64(f.modifier);
+            self.len("video frame planes", f.planes.len(), MAX_PLANES)?;
+            for p in &f.planes {
+                self.u32(p.offset);
+                self.u32(p.stride);
+            }
+        }
+        self.len("video region", l.region.len(), MAX_LAYER_RECTS)?;
+        for r in &l.region {
+            self.rect(*r);
+        }
+        Ok(())
+    }
+
     fn pointer_image(&mut self, p: &PointerImage) -> Result<(), EncodeError> {
         let side = p.size.width.max(p.size.height) as usize;
         if side > MAX_POINTER_SIDE as usize {
@@ -726,6 +826,7 @@ impl ToHelper {
             Self::AuthReply { .. } => to::AUTH_REPLY,
             Self::CertReply { .. } => to::CERT_REPLY,
             Self::GatewayReply { .. } => to::GATEWAY_REPLY,
+            Self::VideoRelease { .. } => to::VIDEO_RELEASE,
         };
         let mut w = Writer::new(out, tag);
         match self {
@@ -781,6 +882,7 @@ impl ToHelper {
                 w.u32(*id);
                 w.bool(*accept);
             }
+            Self::VideoRelease { id } => w.u64(*id),
         }
         w.finish();
         Ok(())
@@ -869,10 +971,14 @@ impl FromHelper<'_> {
                 }
                 w.out.extend_from_slice(data);
             }
-            Self::FrameUpdate { damage } => {
+            Self::FrameUpdate { damage, video } => {
                 w.len("damage", damage.len(), MAX_DAMAGE_RECTS)?;
                 for r in damage {
                     w.rect(*r);
+                }
+                w.len("video layers", video.len(), MAX_VIDEO_LAYERS)?;
+                for l in video {
+                    w.video_layer(l)?;
                 }
             }
             Self::VideoReset | Self::ResizeAvailable => {}
@@ -1123,6 +1229,43 @@ impl<'a> Reader<'a> {
             return Err(DecodeError::Invalid("rectangle"));
         }
         Ok(r)
+    }
+
+    fn video_layer(&mut self) -> Result<VideoLayer, DecodeError> {
+        let surface = self.u16()?;
+        let origin = (self.u32()?, self.u32()?);
+        let frame = self.opt(|r| {
+            let (id, width, height) = (r.u64()?, r.u32()?, r.u32()?);
+            let (fourcc, modifier) = (r.u32()?, r.u64()?);
+            let n = r.len("video frame planes", MAX_PLANES, 8)?;
+            if n == 0 {
+                return Err(DecodeError::Invalid("video frame without planes"));
+            }
+            let planes = (0..n)
+                .map(|_| {
+                    Ok(VideoPlane {
+                        offset: r.u32()?,
+                        stride: r.u32()?,
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(VideoFrame {
+                id,
+                width,
+                height,
+                fourcc,
+                modifier,
+                planes,
+            })
+        })?;
+        let n = self.len("video region", MAX_LAYER_RECTS, 16)?;
+        let region = (0..n).map(|_| self.rect()).collect::<Result<_, _>>()?;
+        Ok(VideoLayer {
+            surface,
+            origin,
+            frame,
+            region,
+        })
     }
 
     fn scale(&mut self) -> Result<ScaleFactors, DecodeError> {
@@ -1465,6 +1608,7 @@ pub fn decode_to_helper(frame: &[u8]) -> Result<ToHelper, DecodeError> {
             id: r.u32()?,
             accept: r.bool()?,
         },
+        to::VIDEO_RELEASE => ToHelper::VideoRelease { id: r.u64()? },
         t => return Err(DecodeError::UnknownType(t)),
     };
     r.end()?;
@@ -1511,9 +1655,11 @@ pub fn decode_from_helper(frame: &[u8]) -> Result<FromHelper<'_>, DecodeError> {
         }
         from::FRAME_UPDATE => {
             let n = r.len("damage", MAX_DAMAGE_RECTS, 16)?;
-            FromHelper::FrameUpdate {
-                damage: (0..n).map(|_| r.rect()).collect::<Result<_, _>>()?,
-            }
+            let damage = (0..n).map(|_| r.rect()).collect::<Result<_, _>>()?;
+            // A layer is at least its surface, origin, frame flag and region length.
+            let n = r.len("video layers", MAX_VIDEO_LAYERS, 15)?;
+            let video = (0..n).map(|_| r.video_layer()).collect::<Result<_, _>>()?;
+            FromHelper::FrameUpdate { damage, video }
         }
         from::VIDEO_RESET => FromHelper::VideoReset,
         from::DESKTOP_RESIZED => FromHelper::DesktopResized(r.size()?),

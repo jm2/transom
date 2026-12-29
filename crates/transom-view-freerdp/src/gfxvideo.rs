@@ -57,7 +57,8 @@ struct Orig {
 /// decoder keeps decoding, since a software decoder taking over mid-stream would lack
 /// the stream's parameter sets and reference frames until the next IDR.
 const MAX_COMMAND_RECTS: usize = 64;
-const MAX_SURFACE_RECTS: usize = 256;
+/// Also the most a layer's region may have on the engine helper's socket.
+const MAX_SURFACE_RECTS: usize = transom_view_core::video::MAX_LAYER_RECTS;
 /// Most region rectangles one AVC420 command may bring at all: one per 64 × 64 block
 /// of an 8192 × 8192 surface. A command with more is decoded (to keep the decoder's
 /// state) but its pixels are skipped, as for rectangles that overlap too much.

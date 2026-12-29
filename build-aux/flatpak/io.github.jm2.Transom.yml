@@ -141,6 +141,13 @@ modules:
       - install -Dm644 data/io.github.jm2.Transom.metainfo.xml /app/share/metainfo/io.github.jm2.Transom.metainfo.xml
       - install -Dm644 data/io.github.jm2.Transom.mime.xml /app/share/mime/packages/io.github.jm2.Transom.xml
       - for icon in data/icons/hicolor/*/apps/io.github.jm2.Transom.*; do install -Dm644 "$icon" "/app/share/${icon#data/}"; done
+    # The helper's sandbox on top of Flatpak's (docs/security.md, "The helper's sandbox"):
+    # its self-test runs in the build's Flatpak sandbox and must still keep the helper out
+    # of a home folder and off a session bus. It needs landlock in the build machine's
+    # kernel; flatpak-builder --disable-tests skips it.
+    run-tests: true
+    test-commands:
+      - python3 -I scripts/sandbox-check.py /app/bin/transom-engine --sandbox-selftest
     # flatpak-builder installs these to /app/share/licenses/io.github.jm2.Transom/transom/.
     # Listing them replaces its COPYING*/LICEN* detection, so Transom's own are named
     # too; the pcsc-lite and FreeRDP modules keep the detected ones.

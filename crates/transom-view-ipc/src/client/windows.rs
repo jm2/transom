@@ -25,36 +25,34 @@ use std::path::Path;
 use transom_view_core::config::SessionConfig;
 
 /// Why a session's engine runs in Transom's process rather than in the helper on
-/// Windows: what it needs that an AppContainer doesn't give, and Transom doesn't
-/// broker yet. `None`: it can run in the helper.
+/// Windows, as "it …": what it needs that an AppContainer doesn't give, and Transom
+/// doesn't broker yet. `None`: it can run in the helper.
 pub(super) fn in_process_reason(config: &SessionConfig) -> Option<&'static str> {
     let r = &config.redirections;
     if !r.usb.is_empty() {
-        Some("the session shares USB devices")
+        Some("it shares USB devices")
     } else if !r.drives.is_empty() {
-        Some("the session shares folders as drives")
+        Some("it shares folders as drives, which the Windows helper can't open")
     } else if r.smartcards {
-        Some("the session uses smart cards")
+        Some("it shares smart cards, which the Windows helper can't reach")
     } else if r.printers {
-        Some("the session shares printers")
+        Some("it shares printers, which the Windows helper can't reach")
     } else if !r.serial_ports.is_empty() {
-        Some("the session shares serial ports")
+        Some("it shares serial ports, which the Windows helper can't open")
     } else if config.microphone {
-        Some("the session uses the microphone")
+        Some("it records from the microphone, which the Windows helper can't")
     } else if config.kerberos {
         // Windows' own tickets: an AppContainer needs the enterpriseAuthentication
         // capability for them, which would let it sign in anywhere as the user.
-        Some("the session signs in with the user's Kerberos tickets")
+        Some("it signs in with your Kerberos tickets, which the Windows helper doesn't get")
     } else if is_loopback(&config.host) {
-        Some("the server is on this computer (an AppContainer can't reach the loopback address)")
+        Some("its server is on this computer, which the Windows helper can't reach")
     } else if config
         .gateway
         .as_ref()
         .is_some_and(|g| is_loopback(&g.host))
     {
-        Some(
-            "the RD Gateway is on this computer (an AppContainer can't reach the loopback address)",
-        )
+        Some("its RD Gateway is on this computer, which the Windows helper can't reach")
     } else {
         None
     }

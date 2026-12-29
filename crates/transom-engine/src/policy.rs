@@ -7,7 +7,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use transom_view_core::config::{AudioMode, SessionConfig};
-use transom_view_core::devices;
+use transom_view_core::devices::{self, UsbDevice};
+use transom_view_core::video::VideoDecode;
 
 /// The files, devices and sockets a session's redirections need, and the features it
 /// uses. Computed from the profile, so the sandbox is no wider than the session.
@@ -17,11 +18,21 @@ pub struct SandboxPolicy {
     /// drives shared with the server, and a Kerberos ticket cache kept on disk (it
     /// stores the tickets it gets for the server there).
     pub read_write: Vec<PathBuf>,
-    /// Files the session only reads. None yet: what every session reads (libraries,
-    /// name resolution, TLS trust, Kerberos' configuration) is the sandbox's base.
+    /// Files and folders the session only reads beyond the sandbox's base (libraries,
+    /// name resolution, TLS trust, Kerberos' configuration): what the libraries read
+    /// about the devices it uses (their folders in sysfs, udev's record of a USB
+    /// device), and VA-API's and Mesa's configuration.
     pub read_only: Vec<PathBuf>,
-    /// Device nodes the session opens: serial ports.
+    /// Device nodes the session opens: serial ports, the GPU's render node for
+    /// hardware video decoding, the usbfs nodes of the USB devices it shares.
     pub devices: Vec<PathBuf>,
+    /// Folders the session lists without reading their files: where libdrm and
+    /// libudev look for devices.
+    pub list_only: Vec<PathBuf>,
+    /// The USB devices the session shares: those the profile names that are attached
+    /// when the helper starts (their nodes are in `devices`). FreeRDP gets them by
+    /// bus address, so that it opens no other: one plugged in later isn't shared.
+    pub usb: Vec<UsbDevice>,
     /// Unix sockets the session connects to: pcscd, CUPS, the sound server, a KCM
     /// ticket cache.
     pub unix_sockets: Vec<PathBuf>,
@@ -48,6 +59,11 @@ pub struct Env {
     pub default_ccache: Option<crate::krb5_conf::DefaultCcache>,
     /// For the default ticket cache's name.
     pub uid: u32,
+    /// The USB devices attached now ([`devices::usb_devices`]).
+    pub usb_devices: Vec<UsbDevice>,
+    /// Where the system's `/dev`, `/sys`, `/run` and `/etc` are looked for: `None`
+    /// for `/`; a folder of fakes in tests.
+    pub root: Option<PathBuf>,
 }
 
 impl Env {
@@ -78,7 +94,14 @@ impl Env {
             krb5ccname,
             default_ccache,
             uid,
+            usb_devices: devices::usb_devices(),
+            root: None,
         }
+    }
+
+    /// `path` (relative) under [`root`](Self::root).
+    fn system(&self, path: &str) -> PathBuf {
+        self.root.as_deref().unwrap_or(Path::new("/")).join(path)
     }
 }
 
@@ -88,13 +111,21 @@ const KCM: &str = "/run/.heim_org.h5l.kcm-socket";
 const PCSCD: &str = "/run/pcscd/pcscd.comm";
 /// CUPS' local socket (FreeRDP's printer backend talks IPP to it) when `CUPS_SERVER`
 /// doesn't name one (a Flatpak with `--socket=cups` sets it).
+#[cfg(not(target_os = "macos"))]
 const CUPS: &str = "/run/cups/cups.sock";
+/// macOS's: cupsd's domain socket.
+#[cfg(target_os = "macos")]
+const CUPS: &str = "/private/var/run/cupsd";
+/// The character device major of USB devices' usbfs nodes (`USB_DEVICE_MAJOR`).
+const USB_DEVICE_MAJOR: u32 = 189;
 
 impl SandboxPolicy {
     /// What `config` needs, for redirections as [`devices::usable`] leaves them (the
     /// engine drops the same ones).
     pub fn for_session(config: &SessionConfig, config_dir: &Path, env: &Env) -> Self {
-        let (r, _) = devices::usable(&config.redirections);
+        // What the engine shares of the session's redirections (`devices::usable`,
+        // against the USB devices attached when the helper started).
+        let (r, _) = devices::usable_with(&config.redirections, &env.usb_devices);
         let audio = config.audio == AudioMode::Local;
         let mut p = Self {
             read_write: std::iter::once(config_dir.to_owned())
@@ -127,7 +158,85 @@ impl SandboxPolicy {
         if config.kerberos {
             p.ticket_cache(env);
         }
+        if config.video_decode != VideoDecode::Software {
+            p.gpu(env);
+        }
+        // The attached devices the selectors match; `usable_with` dropped each selector
+        // that matches one that can't be shared.
+        p.usb(devices::usb_matching(&r.usb, &env.usb_devices), env);
         p
+    }
+
+    /// What hardware video decoding uses: the render node FFmpeg opens for VA-API
+    /// (with no device named, it opens the first of renderD128 to renderD135 there
+    /// is), the folder libdrm lists the GPU's nodes in, the GPU's folder in sysfs,
+    /// where libdrm reads what it is (its vendor, its PCI address), and VA-API's and
+    /// Mesa's configuration, where there is one. Without a render node, nothing:
+    /// FFmpeg finds no device, and the engine decodes in software.
+    fn gpu(&mut self, env: &Env) {
+        let dri = env.system("dev/dri");
+        let Some(name) = (128..136)
+            .map(|n| format!("renderD{n}"))
+            .find(|n| dri.join(n).exists())
+        else {
+            return;
+        };
+        self.devices.push(dri.join(&name));
+        self.list_only.push(dri);
+        let device = env.system("sys/class/drm").join(&name).join("device");
+        match std::fs::canonicalize(&device) {
+            Ok(folder) => self.read_only.push(folder),
+            Err(e) => tracing::debug!(path = %device.display(), "the GPU's sysfs folder: {e}"),
+        }
+        for file in ["etc/libva.conf", "etc/drirc"] {
+            let file = env.system(file);
+            if file.exists() {
+                self.read_only.push(file);
+            }
+        }
+    }
+
+    /// What sharing `attached` uses: each device's usbfs node; its folder in sysfs
+    /// (libusb reads its descriptors there and libudev its uevent; its interfaces'
+    /// folders are inside); udev's record of it, where udev keeps one (libudev skips a
+    /// device whose record it can't read); and the folders libudev and libusb list to
+    /// find devices. Other devices' folders stay closed, so libusb finds only these.
+    ///
+    /// A device whose folder isn't found is left out: libusb wouldn't find it, and
+    /// FreeRDP crashes when it can't open a device it was given.
+    fn usb(&mut self, attached: Vec<UsbDevice>, env: &Env) {
+        let mut shared = Vec::new();
+        for d in attached {
+            // The node's minor number, as the kernel numbers usbfs nodes.
+            let (Some(bus), Some(address)) = (d.bus.checked_sub(1), d.address.checked_sub(1))
+            else {
+                continue;
+            };
+            let minor = u32::from(bus) * 128 + u32::from(address);
+            let sysfs = env.system(&format!("sys/dev/char/{USB_DEVICE_MAJOR}:{minor}"));
+            match std::fs::canonicalize(&sysfs) {
+                Ok(folder) => self.read_only.push(folder),
+                Err(e) => {
+                    tracing::warn!(device = %d.label(), "not sharing it: its sysfs folder: {e}");
+                    continue;
+                }
+            }
+            let record = env.system(&format!("run/udev/data/c{USB_DEVICE_MAJOR}:{minor}"));
+            if record.exists() {
+                self.read_only.push(record);
+            }
+            self.devices.push(d.node.clone());
+            shared.push(d);
+        }
+        if !shared.is_empty() {
+            for folder in ["sys/bus", "sys/class", "dev/bus/usb"] {
+                let folder = env.system(folder);
+                if folder.is_dir() {
+                    self.list_only.push(folder);
+                }
+            }
+        }
+        self.usb = shared;
     }
 
     /// Where the Kerberos tickets are: `KRB5CCNAME`, or, without it, the default that
@@ -249,7 +358,8 @@ mod tests {
             },
             monitors: Vec::new(),
             gateway: None,
-            video_decode: Default::default(),
+            // Hardware decoding looks for the machine's GPU: see `a_gpu_for_hardware_video`.
+            video_decode: VideoDecode::Software,
             redirections,
         }
     }
@@ -302,6 +412,8 @@ mod tests {
             krb5ccname: Some("FILE:/tmp/krb5cc_1000".into()),
             default_ccache: None,
             uid: 1000,
+            usb_devices: Vec::new(),
+            root: None,
         };
         let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
         // The missing folder is dropped, as the engine drops it. (In a Flatpak without
@@ -442,5 +554,177 @@ mod tests {
         k.kerberos = false;
         let none = SandboxPolicy::for_session(&k, Path::new("/cfg"), &Env::default());
         assert!(!none.kernel_keyring && none.unix_sockets.is_empty());
+    }
+
+    /// A folder of fakes for `/dev`, `/sys`, `/run` and `/etc`, removed when dropped.
+    struct Root(PathBuf);
+
+    impl Root {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("transom-engine-test-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Root(std::fs::canonicalize(dir).unwrap())
+        }
+
+        fn path(&self, p: &str) -> PathBuf {
+            self.0.join(p)
+        }
+
+        fn dir(&self, p: &str) -> PathBuf {
+            let p = self.path(p);
+            std::fs::create_dir_all(&p).unwrap();
+            p
+        }
+
+        fn file(&self, p: &str) -> PathBuf {
+            let p = self.path(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+            p
+        }
+
+        fn link(&self, p: &str, target: &str) {
+            let p = self.path(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, p).unwrap();
+        }
+
+        fn env(&self, usb_devices: Vec<UsbDevice>) -> Env {
+            Env {
+                usb_devices,
+                root: Some(self.0.clone()),
+                ..Env::default()
+            }
+        }
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_gpu_for_hardware_video() {
+        let root = Root::new("gpu");
+        root.file("dev/dri/card1");
+        let node = root.file("dev/dri/renderD129");
+        let gpu = root.dir("sys/devices/pci0000:00/0000:00:02.0/drm/renderD129");
+        root.link(
+            "sys/class/drm/renderD129",
+            "../../devices/pci0000:00/0000:00:02.0/drm/renderD129",
+        );
+        root.link(
+            "sys/devices/pci0000:00/0000:00:02.0/drm/renderD129/device",
+            "../../../0000:00:02.0",
+        );
+        let libva = root.file("etc/libva.conf");
+        let mut c = config(Redirections::default());
+        c.video_decode = VideoDecode::Auto;
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &root.env(Vec::new()));
+        // The first render node there is, as FFmpeg picks one; the GPU's folder, not
+        // its render node's (libdrm reads the PCI device's files).
+        assert_eq!(p.devices, [node]);
+        assert_eq!(p.list_only, [root.path("dev/dri")]);
+        assert_eq!(
+            p.read_only,
+            [gpu.parent().unwrap().parent().unwrap().to_owned(), libva]
+        );
+        assert!(p.usb.is_empty());
+        // Decoding in software: no GPU.
+        c.video_decode = VideoDecode::Software;
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &root.env(Vec::new()));
+        assert!(p.devices.is_empty() && p.list_only.is_empty() && p.read_only.is_empty());
+        // No render node: nothing either (FFmpeg finds no device and the engine
+        // decodes in software).
+        let none = Root::new("no-gpu");
+        none.file("dev/dri/card0");
+        c.video_decode = VideoDecode::Auto;
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &none.env(Vec::new()));
+        assert!(p.devices.is_empty() && p.list_only.is_empty() && p.read_only.is_empty());
+    }
+
+    fn usb(root: &Root, bus: u8, address: u8, vid: u16, classes: &[u8]) -> UsbDevice {
+        UsbDevice {
+            bus,
+            address,
+            vid,
+            pid: 0xfffe,
+            classes: classes.to_vec(),
+            manufacturer: None,
+            product: None,
+            node: root.file(&format!("dev/bus/usb/{bus:03}/{address:03}")),
+        }
+    }
+
+    #[test]
+    fn the_usb_devices_attached_and_nothing_else() {
+        use transom_view_core::devices::UsbSelector;
+        let root = Root::new("usb");
+        // Bus 1, device 2 (minor 1) has a folder and a udev record; bus 2, device 5
+        // (minor 132) a folder only.
+        let one = root.dir("sys/devices/pci0000:00/0000:00:14.0/usb1/1-2");
+        root.dir("sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.0");
+        root.link(
+            "sys/dev/char/189:1",
+            "../../devices/pci0000:00/0000:00:14.0/usb1/1-2",
+        );
+        let record = root.file("run/udev/data/c189:1");
+        let two = root.dir("sys/devices/pci0000:00/0000:00:14.0/usb2/2-1");
+        root.link(
+            "sys/dev/char/189:132",
+            "../../devices/pci0000:00/0000:00:14.0/usb2/2-1",
+        );
+        root.dir("sys/bus/usb/devices");
+        root.dir("sys/class");
+        let shared = [
+            usb(&root, 1, 2, 0xfff0, &[0xff]),
+            usb(&root, 2, 5, 0xfff1, &[0x08]),
+        ];
+        let keyboard = usb(&root, 1, 3, 0xfff2, &[0x03]);
+        let other = usb(&root, 1, 4, 0xfff3, &[0xff]);
+        // Selected, but gone from sysfs (unplugged since it was listed).
+        let gone = usb(&root, 1, 6, 0xfff4, &[0xff]);
+        let attached = vec![
+            shared[0].clone(),
+            keyboard.clone(),
+            other,
+            gone.clone(),
+            shared[1].clone(),
+        ];
+        let select = |d: &UsbDevice| d.selector();
+        let c = config(Redirections {
+            usb: vec![
+                select(&shared[0]),
+                select(&keyboard),
+                select(&shared[1]),
+                select(&gone),
+                // Not attached: nothing to open.
+                UsbSelector::VidPid {
+                    vid: 0xfff9,
+                    pid: 1,
+                },
+            ],
+            ..Default::default()
+        });
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &root.env(attached));
+        // The input device stays local; the one not selected and the one gone are out
+        // of reach.
+        assert_eq!(p.usb, shared);
+        assert_eq!(p.devices, [shared[0].node.clone(), shared[1].node.clone()]);
+        assert_eq!(p.read_only, [one, record, two]);
+        assert_eq!(
+            p.list_only,
+            [
+                root.path("sys/bus"),
+                root.path("sys/class"),
+                root.path("dev/bus/usb")
+            ]
+        );
+        // None of them attached: nothing.
+        let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &root.env(Vec::new()));
+        assert!(p.usb.is_empty() && p.devices.is_empty() && p.list_only.is_empty());
     }
 }

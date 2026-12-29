@@ -6,9 +6,10 @@
 
 mod common;
 
-use std::io::Write;
-use std::net::TcpListener;
+use std::io::{self, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
 
 use common::*;
 use transom_view_core::engine::{DisconnectReason, EngineError, RdpEngine};
@@ -34,6 +35,31 @@ fn a_session_runs_in_the_helper_and_ends_with_the_engines_reason() {
 }
 
 #[test]
+fn a_session_that_shares_usb_devices_runs_in_the_helper() {
+    let dir = Dir::new("usb");
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut c = config(port);
+    // A device that isn't attached: the sandbox opens no node, FreeRDP no channel.
+    c.redirections
+        .usb
+        .push(transom_view_core::devices::UsbSelector::VidPid {
+            vid: 0xfff0,
+            pid: 0xfff0,
+        });
+    let (sink, rx) = sink();
+    let handle = helper(&dir).connect(c, sink).expect("the helper started");
+    match disconnected(&rx) {
+        DisconnectReason::Network(_) => {}
+        other => panic!("not a network error: {other:?}"),
+    }
+    assert!(handle.finished().wait(WAIT), "the helper exited");
+}
+
+#[test]
 fn closing_the_session_stops_the_helper() {
     let dir = Dir::new("close");
     // A server that accepts and never answers: the engine waits in the connection.
@@ -43,9 +69,29 @@ fn closing_the_session_stops_the_helper() {
     let handle = helper(&dir)
         .connect(config(port), sink)
         .expect("the helper started");
-    let (_conn, _) = server.accept().unwrap();
+    let _conn = accept(&server);
     assert!(handle.shutdown(WAIT), "the helper stopped");
     assert_eq!(disconnected(&rx), DisconnectReason::Local);
+}
+
+/// The first connection to `server`, within [`WAIT`]: a helper that can't connect fails
+/// the test rather than hanging it.
+fn accept(server: &TcpListener) -> TcpStream {
+    server.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match server.accept() {
+            Ok((conn, _)) => return conn,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => panic!(
+                "the helper didn't connect to the test's server within {WAIT:?} ({e}). If its \
+                 sandbox refused the connection, the system log says so: on macOS, \
+                 log show --last 5m --predicate 'sender == \"Sandbox\"'"
+            ),
+        }
+    }
 }
 
 /// A "helper" that is a shell script, given what it does.

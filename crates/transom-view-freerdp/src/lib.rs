@@ -28,6 +28,7 @@ mod hwdec;
 mod sysconfig;
 
 pub use engine::{FreeRdpEngine, h264_available};
+pub use sysconfig::system_folders as system_config_folders;
 
 /// Check FreeRDP's and WinPR's system configuration folders, as [`FreeRdpEngine`] does
 /// before each connection: for an app whose engine runs where it can't check all of

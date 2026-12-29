@@ -8,7 +8,7 @@
 //! cargo run -p transom-view-sandbox --example sandbox-selftest -- [--home DIR] …
 //! ```
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() -> std::process::ExitCode {
     transom_view_sandbox::selftest::main(
         &transom_view_sandbox::Policy::default(),
@@ -16,7 +16,7 @@ fn main() -> std::process::ExitCode {
     )
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn main() {
-    eprintln!("the sandbox is Linux-only");
+    eprintln!("the sandbox is for Linux and macOS");
 }

@@ -17,6 +17,11 @@ transom-view-core.workspace = true
 # tree through secrecy).
 zeroize = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# rustix: pass video frames' dmabufs over the socket (sendmsg and recvmsg with
+# SCM_RIGHTS) and check them (fstatfs, lseek) without unsafe code; already in the tree.
+rustix = { version = "1.1", default-features = false, features = ["fs", "net", "std"] }
+
 [target.'cfg(windows)'.dependencies]
 # transom-view-win32: the helper's AppContainer, and cancelling a thread's pipe I/O
 # (ADR 0010).

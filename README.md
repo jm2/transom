@@ -49,7 +49,7 @@ GTK app runs on macOS, Windows and Android.
 | RemoteApp windows, camera redirection, MTP/PTP devices | 🚧 Planned |
 | Translations | 🚧 Planned |
 | Packages: Flatpak, AppImage, .deb, .rpm, Arch, macOS .dmg, Windows installer and .zip, Android .apk | ✅ Built by the release workflow, for x86_64 and arm64 where the platform has it |
-| The RDP engine (FreeRDP, FFmpeg) in a separate, sandboxed helper process | 🚧 Linux: a sandboxed helper process per connection with `TRANSOM_ENGINE=helper` (except connections that share USB devices), not yet the default; by default the engine runs inside Transom's process, and only the Flatpak sandbox contains it ([#18](https://github.com/jm2/transom/issues/18)) |
+| The RDP engine (FreeRDP, FFmpeg) in a separate, sandboxed helper process | 🚧 Linux and macOS: a sandboxed helper process per connection with `TRANSOM_ENGINE=helper` (on macOS, except connections that share USB devices or use the microphone or smart cards), not yet the default; by default the engine runs inside Transom's process, and only the Flatpak sandbox contains it ([#18](https://github.com/jm2/transom/issues/18)) |
 | A second, memory-safe engine ([IronRDP](https://github.com/Devolutions/IronRDP), in Rust), first for connections opened from `.rdp` files and `rdp://` links | 🚧 Planned, not yet implemented ([#20](https://github.com/jm2/transom/issues/20)) |
 | Linux, macOS, Windows | ✅ Linux daily; macOS (Apple silicon) and Windows 11 tested |
 | Android 12+: phones, tablets, Chromebooks, Googlebooks | ✅ New; uses GTK's Android backend, which GTK calls experimental ([what's missing](docs/packaging.md#feature-availability-by-platform)) |
@@ -68,9 +68,9 @@ Known limitations are listed in [docs/known-issues.md](docs/known-issues.md).
   run inside Transom's process. A bug a hostile server exploits there runs as you, except
   in the **Flatpak** and on **Android**, whose sandboxes keep it from your other files and
   apps (not from the network, or Transom's own connections and passwords:
-  [docs/security.md](docs/security.md)). For servers you don't trust, use the Flatpak. On Linux the engine can already run in a
-  sandboxed helper process of its own (`TRANSOM_ENGINE=helper`; not for connections that
-  share USB devices), not yet the default ([#18](https://github.com/jm2/transom/issues/18)); a second,
+  [docs/security.md](docs/security.md)). For servers you don't trust, use the Flatpak. On Linux and macOS the engine can already run in a
+  sandboxed helper process of its own (`TRANSOM_ENGINE=helper`), not yet the default
+  ([#18](https://github.com/jm2/transom/issues/18)); a second,
   memory-safe engine (IronRDP), first for connections from files and links
   ([#20](https://github.com/jm2/transom/issues/20)).
 - **Bundled libraries:** the AppImage, macOS, Windows and Android packages carry their own
@@ -109,10 +109,14 @@ Known limitations are listed in [docs/known-issues.md](docs/known-issues.md).
 └──────────────────────────────┴───────────────────────────────┘
 ```
 
-On Linux, `TRANSOM_ENGINE=helper` runs the FreeRDP engine in a `transom-engine` process
-per connection, behind the same engine trait (`transom-view-ipc`,
-[ADR 0009](docs/decisions/0009-engine-helper.md)). A connection that shares USB
-devices keeps its engine in Transom's process.
+On Linux and macOS, `TRANSOM_ENGINE=helper` runs the FreeRDP engine in a
+`transom-engine` process per connection, behind the same engine trait
+(`transom-view-ipc`, [ADR 0009](docs/decisions/0009-engine-helper.md); on macOS
+sandboxed with a Seatbelt profile, [ADR 0011](docs/decisions/0011-engine-helper-macos.md)).
+On Linux, hardware-decoded video crosses as dmabufs, without a copy, and USB devices are
+those attached when the connection starts
+([docs/usb.md](docs/usb.md#with-the-engine-helper)). On macOS a connection that shares
+USB devices, or uses the microphone or smart cards, keeps its engine in Transom's process.
 
 The widget asks the server for a desktop in device pixels, then shows it at exactly one
 device pixel per remote pixel, so text stays sharp at every scale. The design and the
@@ -343,11 +347,11 @@ transom 'rdp://full%20address=s:pc.example:3389'  # connect to a link
 transom office.rdp                                # open an .rdp file
 transom --password-file ~/.pw pc.rdp              # read the password from a file
 RUST_LOG=transom=debug transom                    # debug logging on stderr
-TRANSOM_ENGINE=helper transom                     # Linux: each connection's engine in its own, sandboxed process (not with USB devices)
+TRANSOM_ENGINE=helper transom                     # Linux, macOS: each connection's engine in its own, sandboxed process
 ```
 
 With the Flatpak, run `flatpak run io.github.jm2.Transom` in place of `transom` (the same
-arguments follow it). On Android, a computer with `adb` gets Transom's log with
+arguments follow it); on macOS, `/Applications/Transom.app/Contents/MacOS/Transom`. On Android, a computer with `adb` gets Transom's log with
 `adb logcat --pid="$(adb shell pidof io.github.jm2.transom)"`. Passwords are never accepted on the command line or in environment
 variables.
 
@@ -404,7 +408,7 @@ with `TARGET=grd|win11|server`.
 |---|---|
 | `crates/transom-view-core` | Pure Rust, no GTK: HiDPI geometry, engine trait, `.rdp` and `rdp://` parsing, profiles, certificate trust, devices |
 | `crates/transom-view-freerdp` | FreeRDP 3 engine (FFI), H.264 and VA-API decoding |
-| `crates/transom-view-sandbox` | The Linux sandbox the engine's helper process applies to itself (landlock, seccomp) |
+| `crates/transom-view-sandbox` | The sandbox the engine's helper process applies to itself (Linux: landlock, seccomp; macOS: Seatbelt) |
 | `crates/transom-view` | The `TransomView` GTK 4 widget |
 | `crates/transom-view-ipc` | The engine in a helper process: its protocol, and the engine that runs a session through it |
 | `crates/transom-engine` | The helper process: one FreeRDP session each |

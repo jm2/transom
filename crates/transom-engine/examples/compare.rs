@@ -150,7 +150,8 @@ mod linux {
             },
             monitors: Vec::new(),
             gateway: None,
-            // The same decoding both ways (the helper always decodes in software).
+            // The same decoding both ways, into the framebuffer this compares (frames
+            // decoded on the GPU go to the view as dmabufs instead).
             video_decode: transom_view_core::video::VideoDecode::Software,
             redirections: Default::default(),
         }
