@@ -92,7 +92,8 @@ reads without a lock: it must run before any engine thread exists. On Windows,
 check that every handle and every `LocalAlloc` buffer is freed exactly once, that the
 owner and DACL pointers are used only while their security descriptor lives, and that
 `read_aces` reads an ACE's mask only when the ACE is long enough, and its SID only for
-the two types laid out as `ACCESS_ALLOWED_ACE`.
+the two types laid out as `ACCESS_ALLOWED_ACE`. `in_app_container` reads one `DWORD`
+of token information, and closes the token.
 
 ## The Android crate
 
@@ -134,10 +135,11 @@ it runs once, before the session starts. Check:
 
 ## The Windows crate
 
-`crates/transom-view-win32` (about 20 sites, not reviewed by a person either) calls
-Win32 and ntdll for transom-view's clipboard bridge and for the app. No server data
-reaches its `unsafe` code, but the remote picks which of the files a copy offered it
-reads, and those are walked and opened through this crate. Check:
+`crates/transom-view-win32` (about 70 sites, not reviewed by a person either) calls
+Win32 and ntdll for transom-view's clipboard bridge, for the app, and for the engine
+helper's sandbox. No server data reaches its `unsafe` code, but the remote picks which
+of the files a copy offered it reads, and those are walked and opened through this
+crate. Check:
 - `fs.rs`: `open_in` builds its `UNICODE_STRING` from the name it was given (length in
   bytes, within `u16`), passes the folder's handle as `RootDirectory`, and takes
   ownership of the new handle only when `NtCreateFile` succeeds; `query` is called only
@@ -151,6 +153,23 @@ reads, and those are walked and opened through this crate. Check:
   never followed, and a file is read only while its `FileId` is the one offered.
 - `clipboard.rs` and `wer.rs`: plain calls; the format name passed to Windows is
   NUL-terminated.
+- `sandbox.rs` (the engine helper's AppContainer, ADR 0010), for memory safety: every
+  string passed is NUL-terminated (`wide`), and the environment block ends in two NULs
+  (`cmdline.rs`, safe code with its own tests); a SID is copied out of the buffer
+  Windows allocated (`Sid::copy_of`, into one of `SECURITY_MAX_SID_SIZE`) before that is
+  freed, with the function that allocated it (`FreeSid`, `LocalFree`, `CoTaskMemFree`);
+  the attribute list (`AttributeList`) borrows each value it is given for as long as it
+  lives, and is deleted once; handles from Windows are owned (`OwnedHandle`) only when
+  the call succeeded; `duplicate` takes a handle value from the command line and only
+  duplicates it, so a wrong one fails or names another of the helper's own handles,
+  never one it closes; `IoThread` is cancelled only while its thread is registered as
+  in a call (`pipe.rs` in `transom-view-ipc` holds that rule).
+- `sandbox.rs` again, for what it promises: the program inherits only the handles in
+  its handle list, which `spawn` makes inheritable just before `CreateProcessW` and
+  closes right after; the process is in its job before its first thread runs
+  (`CREATE_SUSPENDED`, `AssignProcessToJobObject`, then `ResumeThread`), and is killed
+  if that fails; the mitigation and child-process policies are set at creation.
+  `selftest.rs` checks these from inside an AppContainer (on Windows only).
 
 ## Tools
 

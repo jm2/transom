@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The UI's side: [`HelperEngine`], an [`RdpEngine`] that runs each session in a
-//! helper process (ADR 0009).
+//! helper process (ADR 0009; on Windows, in an AppContainer: ADR 0010, [`windows`]).
 //!
 //! The helper is untrusted. Everything it sends is bounded by the decoder and checked
 //! against the session's state here: desktop sizes, rectangles against the frame,
@@ -9,30 +9,51 @@
 //! waits on the helper from the caller's thread except the start-up handshake in
 //! `connect`, which has a deadline.
 
+#[cfg(unix)]
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::unix::net::{UnixStream, UnixStream as Stream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::ExitStatus;
+#[cfg(unix)]
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use transom_view_core::config::{AudioMode, SessionConfig};
+#[cfg(unix)]
+use transom_view_core::config::AudioMode;
+use transom_view_core::config::SessionConfig;
 use transom_view_core::engine::{
     AuthRequest, CertDecision, CertPrompt, DisconnectReason, EngineCommand, EngineError,
     EngineEvent, EngineHandle, EventSink, Finished, GatewayMessage, RdpEngine, SharedFrame, Waker,
 };
 use transom_view_core::geometry::remote_desktop_size_ok;
-use transom_view_core::video::{DmabufFrame, Region, VideoDecode, VideoUpdate};
+#[cfg(unix)]
+use transom_view_core::video::VideoDecode;
+use transom_view_core::video::{DmabufFrame, Region, VideoUpdate};
 use zeroize::Zeroize;
 
 use crate::io::{FrameReader, ReadError};
+#[cfg(windows)]
+use crate::pipe::Stream;
 use crate::wire::{self, BUILD, Direction, FromHelper, PROTOCOL, Start, ToHelper};
+#[cfg(windows)]
+use windows::HelperChild as Child;
+
+/// What comes with a message besides its bytes: file descriptors on Unix (only Linux
+/// passes any: video frames). On Windows nothing does, and this has no values: the
+/// pipes carry bytes alone.
+#[cfg(unix)]
+type Passed = OwnedFd;
+#[cfg(windows)]
+type Passed = std::convert::Infallible;
 
 /// The helper's file name, looked for next to the running executable.
 pub const HELPER_NAME: &str = "transom-engine";
@@ -53,11 +74,13 @@ pub const MAX_PROMPTS: usize = 4;
 /// video layer, the engine has at most four hardware decoders, and a frame is held a
 /// little longer while the GPU still reads it: more is a helper that floods the UI
 /// with layers, and ends the session.
+#[cfg_attr(windows, expect(dead_code, reason = "no video frames on Windows"))]
 pub const MAX_HELD_FRAMES: usize = 32;
 
 /// Environment variables the helper keeps; everything else is cleared, the session
 /// bus and the display among them. Not containment (a library can find the session
-/// bus without them): the sandbox is.
+/// bus without them): the sandbox is. (Windows: [`windows::helper_env`].)
+#[cfg(unix)]
 const KEEP_ENV: &[&str] = &[
     // Logging.
     "RUST_LOG",
@@ -91,6 +114,7 @@ const KEEP_ENV: &[&str] = &[
 
 /// What sessions with hardware video decoding also keep: the VA-API driver to load,
 /// and where (the Flatpak's GL extensions set this), and libva's logging.
+#[cfg(unix)]
 const VIDEO_ENV: &[&str] = &[
     "LIBVA_DRIVER_NAME",
     "LIBVA_DRIVERS_PATH",
@@ -100,12 +124,20 @@ const VIDEO_ENV: &[&str] = &[
 /// An [`RdpEngine`] that runs each session in its own `transom-engine` process.
 #[derive(Debug, Clone)]
 pub struct HelperEngine {
+    #[cfg_attr(
+        windows,
+        expect(
+            dead_code,
+            reason = "each helper has its AppContainer's FreeRDP folder"
+        )
+    )]
     config_dir: PathBuf,
     helper: Option<PathBuf>,
 }
 
 impl HelperEngine {
-    /// `config_dir` is FreeRDP's configuration folder, as for `FreeRdpEngine::new`.
+    /// `config_dir` is FreeRDP's configuration folder, as for `FreeRdpEngine::new`. (On
+    /// Windows each helper has its AppContainer's instead.)
     pub fn new(config_dir: impl Into<PathBuf>) -> Self {
         Self {
             config_dir: config_dir.into(),
@@ -120,16 +152,16 @@ impl HelperEngine {
     }
 
     /// The helper to run: the one given with [`with_helper`](Self::with_helper), else
-    /// `transom-engine` next to the running executable. Never one the environment
-    /// names: the helper gets the session's passwords, and whatever can set the app's
-    /// environment shouldn't pick a program for them.
+    /// `transom-engine` (`transom-engine.exe`) next to the running executable. Never one
+    /// the environment names: the helper gets the session's passwords, and whatever can
+    /// set the app's environment shouldn't pick a program for them.
     pub fn helper_path(&self) -> io::Result<PathBuf> {
         if let Some(p) = &self.helper {
             return Ok(p.clone());
         }
         let exe = std::env::current_exe()?;
         let dir = exe.parent().unwrap_or(Path::new("/"));
-        Ok(dir.join(HELPER_NAME))
+        Ok(dir.join(format!("{HELPER_NAME}{}", std::env::consts::EXE_SUFFIX)))
     }
 
     /// Whether a session can run in the helper ([`in_process_reason`]).
@@ -144,22 +176,31 @@ impl HelperEngine {
     ///   there (on Linux its sandbox lets FreeRDP open them: ADR 0009, Containment);
     /// - on macOS, it records from the microphone or shares smart cards: those go
     ///   through system services (privacy permissions, CryptoTokenKit) that the
-    ///   helper's sandbox refuses (ADR 0011).
+    ///   helper's sandbox refuses (ADR 0011);
+    /// - on Windows, it needs a device, a folder, a Kerberos ticket or an address that
+    ///   the helper's AppContainer doesn't give and Transom doesn't broker yet
+    ///   ([`windows::in_process_reason`], ADR 0010).
     pub fn in_process_reason(config: &SessionConfig) -> Option<&'static str> {
-        if !cfg!(target_os = "linux") && !config.redirections.usb.is_empty() {
-            return Some("it shares USB devices");
-        }
-        if cfg!(target_os = "macos") {
-            if config.microphone {
-                return Some("it records from the microphone, which the macOS helper can't");
+        #[cfg(windows)]
+        return windows::in_process_reason(config);
+        #[cfg(not(windows))]
+        {
+            if !cfg!(target_os = "linux") && !config.redirections.usb.is_empty() {
+                return Some("it shares USB devices");
             }
-            if config.redirections.smartcards {
-                return Some("it shares smart cards, which the macOS helper can't reach");
+            if cfg!(target_os = "macos") {
+                if config.microphone {
+                    return Some("it records from the microphone, which the macOS helper can't");
+                }
+                if config.redirections.smartcards {
+                    return Some("it shares smart cards, which the macOS helper can't reach");
+                }
             }
+            None
         }
-        None
     }
 
+    #[cfg(unix)]
     fn spawn(&self, config: &SessionConfig) -> Result<(UnixStream, Child), EngineError> {
         let path = self
             .helper_path()
@@ -189,12 +230,24 @@ impl HelperEngine {
 
 impl RdpEngine for HelperEngine {
     fn connect(&self, config: SessionConfig, sink: EventSink) -> Result<EngineHandle, EngineError> {
-        let (sock, child) = self.spawn(&config)?;
-        connect_over(sock, Some(child), &self.config_dir, config, sink)
+        #[cfg(unix)]
+        {
+            let (sock, child) = self.spawn(&config)?;
+            connect_over(sock, Some(child), &self.config_dir, config, sink)
+        }
+        #[cfg(windows)]
+        {
+            let path = self
+                .helper_path()
+                .map_err(|e| EngineError::Init(format!("finding the engine helper: {e}")))?;
+            let (sock, child, config_dir) = windows::spawn(&path)?;
+            connect_over(sock, Some(child), &config_dir, config, sink).map_err(windows::explain)
+        }
     }
 }
 
 /// The variables of `vars` the helper keeps for this session.
+#[cfg(unix)]
 fn helper_env(
     config: &SessionConfig,
     vars: impl Iterator<Item = (OsString, OsString)>,
@@ -220,7 +273,7 @@ fn helper_env(
 /// Start a session with a helper already running at the other end of `sock` (its
 /// process `child`, if there is one to wait for and kill).
 pub(crate) fn connect_over(
-    sock: UnixStream,
+    sock: Stream,
     child: Option<Child>,
     config_dir: &Path,
     config: SessionConfig,
@@ -297,7 +350,7 @@ pub(crate) fn connect_over(
 /// read in progress; the caller then kills the helper.
 fn handshake(
     shared: &Shared,
-    reader: &mut FrameReader<UnixStream>,
+    reader: &mut FrameReader<Stream>,
     config_dir: &Path,
     config: SessionConfig,
 ) -> Result<(), Option<EngineError>> {
@@ -338,7 +391,7 @@ fn handshake(
 /// [`handshake`]'s messages, without its deadline.
 fn exchange(
     shared: &Shared,
-    reader: &mut FrameReader<UnixStream>,
+    reader: &mut FrameReader<Stream>,
     config_dir: &Path,
     config: SessionConfig,
 ) -> Result<(), Option<EngineError>> {
@@ -404,8 +457,8 @@ fn exchange(
 /// The next frame from the helper, with the descriptors that came with it in `fds`.
 /// Only Linux passes any (video frames); elsewhere a frame comes without.
 fn next_frame<'r>(
-    reader: &'r mut FrameReader<UnixStream>,
-    fds: &mut Vec<OwnedFd>,
+    reader: &'r mut FrameReader<Stream>,
+    fds: &mut Vec<Passed>,
 ) -> Result<Option<&'r [u8]>, ReadError> {
     #[cfg(target_os = "linux")]
     return reader.read_frame_with_fds(fds);
@@ -420,7 +473,7 @@ fn next_frame<'r>(
 #[derive(Debug)]
 struct Shared {
     /// The socket's write side, for commands and answers.
-    out: Mutex<UnixStream>,
+    out: Mutex<Stream>,
     child: Mutex<Option<Child>>,
     /// Prompts waiting for the user.
     prompts: AtomicUsize,
@@ -430,7 +483,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn lock_out(&self) -> std::sync::MutexGuard<'_, UnixStream> {
+    fn lock_out(&self) -> std::sync::MutexGuard<'_, Stream> {
         self.out.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -516,7 +569,7 @@ impl Waker for HelperWaker {
 
 /// The receiving thread: read, check and pass on the helper's messages until the
 /// session ends; then reap the helper and set `Finished`.
-fn receive(mut reader: FrameReader<UnixStream>, shared: Arc<Shared>, sink: EventSink) {
+fn receive(mut reader: FrameReader<Stream>, shared: Arc<Shared>, sink: EventSink) {
     let _finished = shared.finished.guard(); // set last, even on panic
     let mut session = Session {
         sink,
@@ -594,9 +647,11 @@ struct Session {
     /// `Disconnected` was passed on.
     ended: bool,
     /// The video frames the UI holds ([`MAX_HELD_FRAMES`]).
+    #[cfg_attr(windows, expect(dead_code, reason = "no video frames on Windows"))]
     held: Arc<AtomicUsize>,
     /// Where a frame's release goes when the UI drops it, once there has been one
     /// ([`Session::releaser`]).
+    #[cfg_attr(windows, expect(dead_code, reason = "no video frames on Windows"))]
     releases: Option<mpsc::Sender<u64>>,
 }
 
@@ -607,7 +662,7 @@ impl Session {
 
     /// Check one message, and the descriptors that came with it (as many as it
     /// brings), and act on it. `Ok(false)`: the session is over.
-    fn handle(&mut self, msg: FromHelper<'_>, fds: Vec<OwnedFd>) -> Result<bool, String> {
+    fn handle(&mut self, msg: FromHelper<'_>, fds: Vec<Passed>) -> Result<bool, String> {
         let ev = match msg {
             FromHelper::Started { .. } => return Err("a second start message".into()),
             FromHelper::Progress(s) => EngineEvent::Progress(s),
@@ -767,7 +822,7 @@ impl Session {
     fn video(
         &mut self,
         layers: Vec<wire::VideoLayer>,
-        fds: Vec<OwnedFd>,
+        fds: Vec<Passed>,
     ) -> Result<Vec<VideoUpdate>, String> {
         let mut fds = fds.into_iter();
         let mut out = Vec::with_capacity(layers.len());
@@ -794,7 +849,8 @@ impl Session {
 
     /// A video frame the helper decoded, held for the UI: checked first, as
     /// [`dmabuf::check`] says.
-    fn import(&mut self, f: wire::VideoFrame, fds: Vec<OwnedFd>) -> Result<DmabufFrame, String> {
+    #[cfg(unix)]
+    fn import(&mut self, f: wire::VideoFrame, fds: Vec<Passed>) -> Result<DmabufFrame, String> {
         let planes = dmabuf::check(&f, fds)?;
         let tx = self.releaser()?;
         if self.held.fetch_add(1, Ordering::SeqCst) >= MAX_HELD_FRAMES {
@@ -818,10 +874,18 @@ impl Session {
         ))
     }
 
+    /// No video frame comes on Windows: none comes without its buffers' descriptors,
+    /// and none cross the pipes (see [`next_frame`]).
+    #[cfg(windows)]
+    fn import(&mut self, _: wire::VideoFrame, _: Vec<Passed>) -> Result<DmabufFrame, String> {
+        Err("a video frame, which this system can't take from the engine process".into())
+    }
+
     /// Where the UI's releases go: a thread that writes each to the helper, started
     /// with the first frame. The view drops frames on the main thread, which mustn't
     /// wait on the socket. The thread ends once the session and every frame it held
     /// are gone, which can be after the helper is.
+    #[cfg_attr(windows, expect(dead_code, reason = "no video frames on Windows"))]
     fn releaser(&mut self) -> Result<mpsc::Sender<u64>, String> {
         if let Some(tx) = &self.releases {
             return Ok(tx.clone());
@@ -874,6 +938,7 @@ impl Session {
 
 /// What keeps a video frame the UI holds: dropped, it counts the frame out and tells
 /// the helper.
+#[cfg_attr(windows, expect(dead_code, reason = "no video frames on Windows"))]
 struct Release {
     id: u64,
     tx: mpsc::Sender<u64>,
@@ -963,8 +1028,9 @@ mod dmabuf {
     }
 }
 
-/// Elsewhere no descriptors cross, so no frame gets this far (see [`next_frame`]).
-#[cfg(not(target_os = "linux"))]
+/// Elsewhere on Unix no descriptors cross, so no frame gets this far (see
+/// [`next_frame`]).
+#[cfg(all(unix, not(target_os = "linux")))]
 mod dmabuf {
     use std::os::fd::OwnedFd;
 
@@ -989,3 +1055,5 @@ fn check_size(size: transom_view_core::geometry::Size) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(any(windows, test))]
+mod windows;

@@ -1,6 +1,6 @@
 [package]
 name = "transom-view-win32"
-description = "Win32 calls for transom-view: the clipboard's sequence number and formats, file identity, handle-based folder walks, error reporting"
+description = "Win32 calls for transom-view: the clipboard's sequence number and formats, file identity, handle-based folder walks, error reporting, the engine helper's AppContainer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,17 +12,33 @@ authors.workspace = true
 # windows-sys: the clipboard's sequence number and formats, file IDs and directory
 # listings by handle, opening a file relative to its folder (NtCreateFile), and turning
 # off Windows Error Reporting. Already in the tree through transom-view-freerdp.
+# For the engine helper's sandbox (ADR 0010): AppContainer profiles and their folders
+# (Win32_Security_Isolation; the folder's path is freed with Win32_System_Com's
+# CoTaskMemFree), SID strings (Win32_Security_Authorization), jobs
+# (Win32_System_JobObjects), pipes (Win32_System_Pipes), and processes with attribute
+# lists (Win32_System_Threading).
 windows-sys = { version = "0.101", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_ErrorReporting",
     "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
 ] }
+
+# The sandbox's self-test, run in an AppContainer: its own main (it starts itself).
+[[test]]
+name = "appcontainer"
+harness = false
 
 [lints]
 workspace = true

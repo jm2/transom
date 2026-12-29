@@ -20,6 +20,7 @@ references in it are to `7e32f01`.
 | M3 | ADR 0008 (proposed); the view ends a session whose engine thread stops silently | Windows, Server 2025, gnome-remote-desktop reruns with the merged spike |
 | M4 | ADR 0009; `transom-engine`, a helper process per connection with `TRANSOM_ENGINE=helper` (opt-in), sandboxed with `transom-view-sandbox` (landlock, seccomp); `verify.sh` runs its self-test, and each Flatpak build runs it in Flatpak's sandbox. Since then: hardware-decoded video crosses as dmabufs, and USB devices run in the helper | Shared folders, devices and Kerberos under the sandbox; VA-API and a real USB device through the helper; the AppImage and distribution packages with the helper; the app on screen in helper mode |
 | M6, macOS helper | ADR 0011; the helper on macOS with `TRANSOM_ENGINE=helper`, sandboxed with a Seatbelt profile that needs no signing; in Transom.app; its self-test in `cargo test` and `check-macos-bundle.sh`. Microphone and smart-card sessions stay in process there | Everything on macOS (linted for macOS only; CI runs the tests): a session through the helper, sound, printers, serial ports and shared folders under the profile |
+| M6, Windows helper | ADR 0010; the helper on Windows with `TRANSOM_ENGINE=helper`, in an AppContainer of its own per running helper (a job, a handle list, mitigation policies, no child processes), over two pipes; in the bundle and the installer, which let AppContainers read the install and configuration folders; its self-test (`transom-engine --sandbox-check`) in `build-windows.ps1`, and two Windows-only tests. Sessions that share devices or folders, use the microphone or Kerberos sign-in, or connect to this computer stay in process | Everything on Windows (built and linted for Windows only; CI runs the tests): the AppContainer itself, a session through the helper (NTLM through Windows' SSPI, TLS, a gateway, H.264, sound), the pipes' shutdown, the installer's permissions, GitHub's runners with AppContainers |
 
 **Still needs the maintainer:**
 
@@ -42,6 +43,17 @@ references in it are to `7e32f01`.
   @@ jobs: build-macos (Clippy, build and test)
   -          cargo build --release --locked --target aarch64-apple-darwin -p transom
   +          cargo build --release --locked --target aarch64-apple-darwin -p transom -p transom-engine
+  ```
+
+- `.github/workflows/ci.yml` should build the Windows helper with the app, so that the
+  zip it bundles has the helper and `build-windows.ps1` checks its sandbox (without it,
+  the script warns that the bundle has none). The release workflow builds it already,
+  through the script:
+
+  ```diff
+  @@ jobs: build-windows (Clippy, build and test (whole workspace))
+  -          cargo build --release --locked --target ${{ matrix.rust_target }} -p transom
+  +          cargo build --release --locked --target ${{ matrix.rust_target }} -p transom -p transom-engine
   ```
 
 - ADR 0008's go or no-go; an advisory or point release for the drive-sharing bug; v0.2.2;
@@ -302,8 +314,10 @@ until IronRDP's gateway client passes `gateway-check.sh`.
   Azure's) or a certificate. Both need accounts, and Apple's costs money (§5).
 - **#18, phase 2.** On macOS, done without signing: the helper applies a Seatbelt profile
   to itself (ADR 0011), opt-in as on Linux. App Sandbox or an XPC service, which ADR 0011
-  compares, can follow once there is a Developer ID. On Windows, an AppContainer or
-  low-integrity helper, with device access brokered by the app.
+  compares, can follow once there is a Developer ID. On Windows, done as an AppContainer
+  per running helper (ADR 0010; low integrity was rejected: it still reads every file),
+  opt-in as elsewhere, not yet run on Windows. Left: brokering devices and folders to
+  it (sessions that share them stay in process), Kerberos sign-in, and win32k lockdown.
 
 ### Ongoing
 

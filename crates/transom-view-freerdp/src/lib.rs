@@ -30,6 +30,15 @@ mod sysconfig;
 pub use engine::{FreeRdpEngine, h264_available};
 pub use sysconfig::system_folders as system_config_folders;
 
+/// Check FreeRDP's and WinPR's system configuration folders, as [`FreeRdpEngine`] does
+/// before each connection: for an app whose engine runs where it can't check all of
+/// them. A Windows AppContainer (the engine's helper, ADR 0010) can't read the
+/// permissions of `C:\` and `C:\ProgramData`, so the app checks before it starts one.
+/// The error says which path is wrong and how to fix it.
+pub fn check_system_config() -> Result<(), String> {
+    sysconfig::check()
+}
+
 /// Load DLLs only from the application's folder and the system's (Windows; elsewhere
 /// it does nothing). Call it first thing in `main`.
 ///

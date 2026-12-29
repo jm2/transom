@@ -16,8 +16,10 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Stream;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -32,10 +34,13 @@ use transom_view_core::engine::{
 use transom_view_core::video::{DmabufFrame, MAX_LAYER_RECTS, VideoUpdate};
 
 use crate::io::{FrameReader, ReadError, write_all_parts};
+#[cfg(windows)]
+use crate::pipe::Stream;
+#[cfg(unix)]
+use crate::wire::VideoPlane;
 use crate::wire::{
     self, BUILD, DecodeError, Direction, FromHelper, MAX_CLIP_FORMATS, MAX_PIXEL_BYTES, MAX_PLANES,
     MAX_POINTER_SIDE, MAX_STR, MAX_VIDEO_LAYERS, PROTOCOL, Start, ToHelper, VideoFrame, VideoLayer,
-    VideoPlane,
 };
 
 /// The video frames the UI holds, by id, until it releases them.
@@ -68,12 +73,12 @@ pub enum StartError {
 /// The helper's end of the connection to the UI.
 #[derive(Debug)]
 pub struct Connection {
-    out: UnixStream,
-    reader: FrameReader<UnixStream>,
+    out: Stream,
+    reader: FrameReader<Stream>,
 }
 
 impl Connection {
-    pub fn new(sock: UnixStream) -> io::Result<Self> {
+    pub fn new(sock: Stream) -> io::Result<Self> {
         Ok(Self {
             out: sock.try_clone()?,
             reader: FrameReader::new(sock, Direction::ToHelper),
@@ -82,6 +87,7 @@ impl Connection {
 
     /// The descriptors of the connection (it holds the socket twice, to read and to
     /// write), for a sandbox that closes all others.
+    #[cfg(unix)]
     pub fn socket_fds(&self) -> [RawFd; 2] {
         [self.reader.get_ref().as_raw_fd(), self.out.as_raw_fd()]
     }
@@ -343,7 +349,7 @@ impl Pending {
 
 /// Writes the engine's events to the UI.
 struct Sender {
-    out: UnixStream,
+    out: Stream,
     pending: Arc<Mutex<Pending>>,
     /// The engine's framebuffer (from `Connected`), read when an update is sent.
     frame: Option<SharedFrame>,
@@ -573,11 +579,23 @@ impl Sender {
             }
             .encode(&mut self.buf)
             .map_err(io::Error::other)?;
-            let fds: Vec<BorrowedFd<'_>> = frames
-                .iter()
-                .flat_map(|f| f.planes.iter().map(|p| p.fd.as_fd()))
-                .collect();
-            send_with_fds(&mut self.out, &self.buf, &fds)?;
+            #[cfg(unix)]
+            {
+                let fds: Vec<BorrowedFd<'_>> = frames
+                    .iter()
+                    .flat_map(|f| f.planes.iter().map(|p| p.fd.as_fd()))
+                    .collect();
+                send_with_fds(&mut self.out, &self.buf, &fds)?;
+            }
+            // No video frames on Windows (`DmabufFrame` has no values there), so no
+            // descriptors to pass: the pipes carry bytes alone.
+            #[cfg(windows)]
+            {
+                if let Some(f) = frames.first() {
+                    match **f {}
+                }
+                self.out.write_all(&self.buf)?;
+            }
             if last {
                 return Ok(());
             }
@@ -589,7 +607,7 @@ impl Sender {
     /// make (its regions stay within [`MAX_LAYER_RECTS`], its frames have two planes),
     /// is removed instead.
     fn describe(&mut self, u: VideoUpdate) -> (VideoLayer, Option<Arc<DmabufFrame>>) {
-        let planes = u.frame.as_ref().map_or(1, |f| f.planes.len());
+        let planes = u.frame.as_deref().map_or(1, plane_count);
         if u.region.rects().len() > MAX_LAYER_RECTS || !(1..=MAX_PLANES).contains(&planes) {
             tracing::error!(
                 surface = u.surface,
@@ -613,22 +631,7 @@ impl Sender {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id, f.clone());
-            let described = VideoFrame {
-                id,
-                width: f.width,
-                height: f.height,
-                fourcc: f.fourcc,
-                modifier: f.modifier,
-                planes: f
-                    .planes
-                    .iter()
-                    .map(|p| VideoPlane {
-                        offset: p.offset,
-                        stride: p.stride,
-                    })
-                    .collect(),
-            };
-            (described, f)
+            (crossing(id, &f), f)
         });
         let (described, frame) = frame.unzip();
         let layer = VideoLayer {
@@ -641,9 +644,48 @@ impl Sender {
     }
 }
 
+/// How many planes (buffers) a video frame has.
+#[cfg(unix)]
+fn plane_count(f: &DmabufFrame) -> usize {
+    f.planes.len()
+}
+
+/// Video frame `f` as it crosses, as frame `id`: its size, format and planes' layout
+/// (their buffers go with the message, as descriptors).
+#[cfg(unix)]
+fn crossing(id: u64, f: &DmabufFrame) -> VideoFrame {
+    VideoFrame {
+        id,
+        width: f.width,
+        height: f.height,
+        fourcc: f.fourcc,
+        modifier: f.modifier,
+        planes: f
+            .planes
+            .iter()
+            .map(|p| VideoPlane {
+                offset: p.offset,
+                stride: p.stride,
+            })
+            .collect(),
+    }
+}
+
+// Windows has no video frames: `DmabufFrame` has no values there.
+#[cfg(windows)]
+fn plane_count(f: &DmabufFrame) -> usize {
+    match *f {}
+}
+
+#[cfg(windows)]
+fn crossing(_: u64, f: &DmabufFrame) -> VideoFrame {
+    match *f {}
+}
+
 /// Write `frame` with `fds` going with it: only Linux passes descriptors (and has
 /// video frames to pass).
-fn send_with_fds(out: &mut UnixStream, frame: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+#[cfg(unix)]
+fn send_with_fds(out: &mut Stream, frame: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     return crate::io::send_with_fds(out, frame, fds);
     #[cfg(not(target_os = "linux"))]
@@ -675,8 +717,9 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn the_connection_names_its_descriptors() {
-        let (a, _b) = UnixStream::pair().unwrap();
+        let (a, _b) = Stream::pair().unwrap();
         let raw = a.as_raw_fd();
         let conn = Connection::new(a).unwrap();
         let [read, write] = conn.socket_fds();
@@ -685,6 +728,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_frame_replaced_before_it_is_sent_is_released_at_once() {
         use std::sync::mpsc;
         use transom_view_core::video::{FOURCC_NV12, Region};
