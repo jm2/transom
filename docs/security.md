@@ -419,7 +419,9 @@ What an exploited engine still has:
 In the Flatpak, the helper applies the same sandbox on top of Flatpak's. Flatpak's
 seccomp filter refuses some calls itself (the kernel keyring, `ptrace`, new user
 namespaces) but not seccomp or landlock, bubblewrap has already set `no_new_privs`, and
-Flatpak's `/etc/resolv.conf` is a link into `/run/host/monitor`.
+Flatpak's `/etc/resolv.conf` is a link into `/run/host/monitor`. Each Flatpak build checks
+this: the manifest's tests run the helper's self-test (`scripts/sandbox-check.py`) in the
+build's own Flatpak sandbox.
 
 ## Bundled libraries
 
