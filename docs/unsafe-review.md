@@ -92,7 +92,8 @@ reads without a lock: it must run before any engine thread exists. On Windows,
 check that every handle and every `LocalAlloc` buffer is freed exactly once, that the
 owner and DACL pointers are used only while their security descriptor lives, and that
 `read_aces` reads an ACE's mask only when the ACE is long enough, and its SID only for
-the two types laid out as `ACCESS_ALLOWED_ACE`.
+the two types laid out as `ACCESS_ALLOWED_ACE`. `in_app_container` reads one `DWORD`
+of token information, and closes the token.
 
 ## The Android crate
 
@@ -108,24 +109,37 @@ and `.rdp` files from other apps, web pages among them. Check:
 
 ## The sandbox crate
 
-`crates/transom-view-sandbox` (about 25 sites, all in `src/linux/sys.rs`, not reviewed
-by a person either) makes the system calls neither std nor rustix wraps: landlock's
-three, closing inherited descriptors, and the self-test's probes. No server data
-reaches it; it runs once, before the session starts. Check:
+`crates/transom-view-sandbox` (about 40 sites, in `src/linux/sys.rs` and
+`src/macos/sys.rs`, not reviewed by a person either) makes the system calls neither
+std nor rustix wraps: on Linux landlock's three, on macOS `sandbox_init`, and on both
+closing inherited descriptors and the self-test's probes. No server data reaches it;
+it runs once, before the session starts. Check:
 - `RulesetAttr` and `PathBeneathAttr` match `include/uapi/linux/landlock.h` (the second
   is packed), and the size passed is the struct's;
+- the `extern "C"` block in `src/macos/sys.rs` matches the SDK's declarations:
+  `sandbox_init` and `sandbox_free_error` in `<sandbox.h>`, `_dyld_image_count` and
+  `_dyld_get_image_name` in `<mach-o/dyld.h>`, `bootstrap_port` and
+  `bootstrap_look_up` in `<servers/bootstrap.h>`, `mach_task_self_` and
+  `mach_port_deallocate` in `<mach/mach.h>`;
+- `sandbox_init`'s error string is freed once, with `sandbox_free_error`, and only when
+  it is set;
 - `close_inherited` closes only descriptors without close-on-exec, which no Rust
   object owns (std opens everything with close-on-exec), so no `OwnedFd` is left
-  dangling;
+  dangling; on macOS also only files, sockets, pipes and POSIX shared memory and
+  semaphores, not the kqueues the system's libraries open;
+- the buffer `proc_pidinfo(PROC_PIDLISTFDS)` fills is as long as the size passed, and
+  only the entries it reports writing are read;
 - each probe's pointers are valid for the call, or deliberately null or zero where the
-  kernel refuses before reading them.
+  kernel refuses before reading them, and the port `bootstrap_look_up` returns is
+  deallocated.
 
 ## The Windows crate
 
-`crates/transom-view-win32` (about 20 sites, not reviewed by a person either) calls
-Win32 and ntdll for transom-view's clipboard bridge and for the app. No server data
-reaches its `unsafe` code, but the remote picks which of the files a copy offered it
-reads, and those are walked and opened through this crate. Check:
+`crates/transom-view-win32` (about 70 sites, not reviewed by a person either) calls
+Win32 and ntdll for transom-view's clipboard bridge, for the app, and for the engine
+helper's sandbox. No server data reaches its `unsafe` code, but the remote picks which
+of the files a copy offered it reads, and those are walked and opened through this
+crate. Check:
 - `fs.rs`: `open_in` builds its `UNICODE_STRING` from the name it was given (length in
   bytes, within `u16`), passes the folder's handle as `RootDirectory`, and takes
   ownership of the new handle only when `NtCreateFile` succeeds; `query` is called only
@@ -139,6 +153,26 @@ reads, and those are walked and opened through this crate. Check:
   never followed, and a file is read only while its `FileId` is the one offered.
 - `clipboard.rs` and `wer.rs`: plain calls; the format name passed to Windows is
   NUL-terminated.
+- `sandbox.rs` (the engine helper's AppContainer, ADR 0010), for memory safety: every
+  string passed is NUL-terminated (`wide`), and the environment block ends in two NULs
+  (`cmdline.rs`, safe code with its own tests); a SID is copied out of the buffer
+  Windows allocated (`Sid::copy_of`, into one of `SECURITY_MAX_SID_SIZE`) before that is
+  freed, with the function that allocated it (`FreeSid`, `LocalFree`, `CoTaskMemFree`);
+  the attribute list (`AttributeList`) borrows each value it is given for as long as it
+  lives, and is deleted once; handles from Windows are owned (`OwnedHandle`) only when
+  the call succeeded; `duplicate` takes a handle value from the command line and only
+  duplicates it, so a wrong one fails or names another of the helper's own handles,
+  never one it closes; `IoThread` is cancelled only while its thread is registered as
+  in a call (`pipe.rs` in `transom-view-ipc` holds that rule).
+- `sandbox.rs` again, for what it promises: the program inherits only the handles in
+  its handle list, which `spawn` makes inheritable just before `CreateProcessW` and
+  closes right after; the process is in its job before its first thread runs
+  (`CREATE_SUSPENDED`, `AssignProcessToJobObject`, then `ResumeThread`), and is killed
+  if that fails; the mitigation and child-process policies are set at creation.
+  `selftest.rs` checks, from inside an AppContainer (on Windows only), that a handle
+  it wasn't given isn't there and that it can't start a program. Nothing tests the
+  job's assignment before the first thread runs, or the kill when assignment fails:
+  those rest on this review.
 
 ## Tools
 

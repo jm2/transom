@@ -4,7 +4,6 @@
 //! scripted "helper" that misbehaves.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -176,14 +175,14 @@ impl RdpEngine for FakeEngine {
 
 /// A helper running `engine` in a thread, and the UI side connected to it.
 fn start(
-    engine: FakeEngine,
+    engine: impl RdpEngine + Send + 'static,
     host: &str,
 ) -> (
     Result<EngineHandle, EngineError>,
     Receiver<EngineEvent>,
     thread::JoinHandle<()>,
 ) {
-    let (ui, helper) = UnixStream::pair().unwrap();
+    let (ui, helper) = Stream::pair().unwrap();
     let served = thread::spawn(move || {
         let mut conn = Connection::new(helper).unwrap();
         let start = conn.read_start().unwrap();
@@ -346,9 +345,9 @@ fn scripted(then: Vec<u8>) -> (Result<EngineHandle, EngineError>, Receiver<Engin
 }
 
 fn scripted_with(
-    then: impl FnOnce(&mut UnixStream) + Send + 'static,
+    then: impl FnOnce(&mut Stream) + Send + 'static,
 ) -> (Result<EngineHandle, EngineError>, Receiver<EngineEvent>) {
-    let (ui, mut helper) = UnixStream::pair().unwrap();
+    let (ui, mut helper) = Stream::pair().unwrap();
     thread::spawn(move || {
         let mut r = crate::io::FrameReader::new(helper.try_clone().unwrap(), Direction::ToHelper);
         let frame = r.read_frame().unwrap().unwrap();
@@ -483,6 +482,7 @@ fn damage_is_clipped_to_the_frame() {
                 Rect::new(200, 0, 5, 5),
                 Rect::new(0, 0, 1, 1),
             ],
+            video: Vec::new(),
         },
     ]));
     let _handle = handle.unwrap();
@@ -560,9 +560,9 @@ fn a_prompt_answer_goes_back_with_its_id() {
 /// its end of the socket.
 fn start_against(
     config: SessionConfig,
-    helper: impl FnOnce(UnixStream) + Send + 'static,
+    helper: impl FnOnce(Stream) + Send + 'static,
 ) -> (Result<EngineHandle, EngineError>, Duration) {
-    let (ui, theirs) = UnixStream::pair().unwrap();
+    let (ui, theirs) = Stream::pair().unwrap();
     thread::spawn(move || helper(theirs));
     let t = std::time::Instant::now();
     let r = connect_over(ui, None, Path::new("/x"), config, Box::new(|_| {}));
@@ -622,7 +622,7 @@ fn a_helper_that_answers_a_byte_at_a_time_times_out() {
 
 #[test]
 fn a_helper_of_another_version_is_refused() {
-    let (ui, mut helper) = UnixStream::pair().unwrap();
+    let (ui, mut helper) = Stream::pair().unwrap();
     thread::spawn(move || {
         let mut r = crate::io::FrameReader::new(helper.try_clone().unwrap(), Direction::ToHelper);
         let _ = r.read_frame();
@@ -644,6 +644,7 @@ fn a_helper_of_another_version_is_refused() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_helper_gets_only_the_environment_it_needs() {
     let vars = [
         ("HOME", "/home/ana"),
@@ -655,6 +656,7 @@ fn the_helper_gets_only_the_environment_it_needs() {
         ("PCSCLITE_CSOCK_NAME", "/run/pcscd/pcscd.comm"),
         ("RUST_LOG", "debug"),
         ("SSH_AUTH_SOCK", "/run/user/1000/ssh"),
+        ("LIBVA_DRIVER_NAME", "iHD"),
     ];
     let env = |c: &SessionConfig| -> Vec<String> {
         helper_env(
@@ -668,7 +670,11 @@ fn the_helper_gets_only_the_environment_it_needs() {
     };
     let mut c = config("fake");
     c.audio = transom_view_core::config::AudioMode::Off;
+    c.video_decode = VideoDecode::Software;
     assert_eq!(env(&c), ["HOME", "RUST_LOG"]);
+    c.video_decode = VideoDecode::Auto;
+    assert_eq!(env(&c), ["HOME", "RUST_LOG", "LIBVA_DRIVER_NAME"]);
+    c.video_decode = VideoDecode::Software;
     c.audio = transom_view_core::config::AudioMode::Local;
     c.kerberos = true;
     c.redirections.smartcards = true;
@@ -685,11 +691,446 @@ fn the_helper_gets_only_the_environment_it_needs() {
 }
 
 #[test]
-fn usb_sessions_stay_in_process() {
+fn usb_sessions_run_in_the_helper_on_linux() {
     let mut c = config("fake");
     assert!(HelperEngine::supports(&c));
     c.redirections
         .usb
         .push(transom_view_core::devices::UsbSelector::VidPid { vid: 1, pid: 2 });
-    assert!(!HelperEngine::supports(&c));
+    assert_eq!(HelperEngine::supports(&c), cfg!(target_os = "linux"));
+    assert_eq!(
+        HelperEngine::in_process_reason(&c),
+        (!cfg!(target_os = "linux")).then_some("it shares USB devices")
+    );
+}
+
+#[test]
+fn on_macos_and_windows_the_microphone_and_smart_cards_stay_in_process() {
+    for change in [
+        (|c: &mut SessionConfig| c.microphone = true) as fn(&mut SessionConfig),
+        |c| c.redirections.smartcards = true,
+    ] {
+        let mut c = config("fake");
+        change(&mut c);
+        // Linux's helper takes both; macOS's sandbox refuses their system services
+        // (ADR 0011), and Windows keeps both in process too (ADR 0010).
+        assert_eq!(
+            HelperEngine::supports(&c),
+            !cfg!(any(target_os = "macos", windows))
+        );
+    }
+}
+
+// ---- video frames --------------------------------------------------------------------
+
+#[cfg(target_os = "linux")]
+mod video {
+    use std::os::fd::{AsFd, OwnedFd};
+
+    use rustix::fs::MemfdFlags;
+    use transom_view_core::video::{DmabufPlane, FOURCC_NV12, MAX_LAYER_RECTS};
+
+    use super::*;
+    use crate::wire::{MAX_VIDEO_LAYERS, VideoFrame, VideoLayer, VideoPlane};
+
+    const W: u32 = 64;
+    const H: u32 = 48;
+
+    /// A buffer standing in for a dmabuf: `len` bytes, starting with `mark`.
+    fn buffer(len: u64, mark: u8) -> OwnedFd {
+        let fd = rustix::fs::memfd_create("transom-test-frame", MemfdFlags::CLOEXEC).unwrap();
+        rustix::fs::ftruncate(&fd, len).unwrap();
+        rustix::io::pwrite(&fd, &[mark], 0).unwrap();
+        fd
+    }
+
+    /// An NV12 frame's planes in one buffer (each plane has a descriptor of its own,
+    /// as the engine exports them).
+    fn nv12_planes(mark: u8) -> Vec<DmabufPlane> {
+        let fd = buffer(u64::from(W * H * 3 / 2), mark);
+        let second = fd.try_clone().unwrap();
+        vec![
+            DmabufPlane {
+                fd,
+                offset: 0,
+                stride: W,
+            },
+            DmabufPlane {
+                fd: second,
+                offset: W * H,
+                stride: W,
+            },
+        ]
+    }
+
+    fn whole() -> Region {
+        let mut r = Region::new();
+        r.union_rect(Rect::new(0, 0, W, H));
+        r
+    }
+
+    /// Says which of its frames the engine got back, as they are dropped.
+    struct Returned(u32, Mutex<mpsc::Sender<u32>>);
+
+    impl Drop for Returned {
+        fn drop(&mut self) {
+            let _ = self.1.lock().unwrap().send(self.0);
+        }
+    }
+
+    /// An engine that connects at once and shows two video layers, then waits.
+    #[derive(Debug, Clone)]
+    struct VideoEngine {
+        returned: Arc<Mutex<mpsc::Sender<u32>>>,
+    }
+
+    impl RdpEngine for VideoEngine {
+        fn connect(
+            &self,
+            _config: SessionConfig,
+            sink: EventSink,
+        ) -> Result<EngineHandle, EngineError> {
+            let (tx, rx) = mpsc::channel();
+            let finished = Finished::new();
+            let guard = finished.guard();
+            let returned = self.returned.lock().unwrap().clone();
+            thread::spawn(move || {
+                let _g = guard;
+                sink(EngineEvent::Connected {
+                    desktop: Size::new(W, H),
+                    scale: ScaleFactors::UNSCALED,
+                    frame: SharedFrame::new(Size::new(W, H)),
+                });
+                let frame = |n: u32| {
+                    Some(Arc::new(DmabufFrame::new(
+                        W,
+                        H,
+                        FOURCC_NV12,
+                        0,
+                        nv12_planes(n as u8),
+                        Box::new(Returned(n, Mutex::new(returned.clone()))),
+                    )))
+                };
+                sink(EngineEvent::FrameUpdate {
+                    damage: Vec::new(),
+                    video: vec![
+                        VideoUpdate {
+                            surface: 1,
+                            origin: (0, 0),
+                            frame: frame(1),
+                            region: whole(),
+                        },
+                        VideoUpdate {
+                            surface: 2,
+                            origin: (0, 0),
+                            frame: frame(2),
+                            region: whole(),
+                        },
+                    ],
+                });
+                for cmd in rx {
+                    if matches!(cmd, EngineCommand::Disconnect) {
+                        break;
+                    }
+                }
+                sink(EngineEvent::Disconnected(DisconnectReason::Local));
+            });
+            Ok(EngineHandle::new(tx, Arc::new(NoWaker), finished))
+        }
+    }
+
+    fn first_byte(fd: &OwnedFd) -> u8 {
+        let mut b = [0u8];
+        rustix::io::pread(fd, &mut b, 0).unwrap();
+        b[0]
+    }
+
+    #[test]
+    fn frames_cross_and_go_back_when_the_ui_drops_them() {
+        let (tx, returned) = mpsc::channel();
+        let engine = VideoEngine {
+            returned: Arc::new(Mutex::new(tx)),
+        };
+        let (handle, rx, served) = start(engine, "fake");
+        let handle = handle.unwrap();
+        let mut video = loop {
+            match rx.recv_timeout(WAIT).expect("an event") {
+                EngineEvent::FrameUpdate { video, .. } => break video,
+                EngineEvent::Disconnected(r) => panic!("disconnected: {r}"),
+                _ => {}
+            }
+        };
+        assert_eq!(video.len(), 2);
+        for (u, mark) in video.iter().zip([1, 2]) {
+            assert_eq!(u.region, whole());
+            let f = u.frame.as_ref().unwrap();
+            assert_eq!((f.width, f.height, f.fourcc), (W, H, FOURCC_NV12));
+            assert_eq!(f.planes[1].offset, W * H);
+            // The engine's buffer, not a copy.
+            assert_eq!(first_byte(&f.planes[0].fd), mark);
+        }
+        // Held while the UI has them.
+        assert!(returned.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(video.remove(0));
+        assert_eq!(returned.recv_timeout(WAIT).unwrap(), 1);
+        // The other goes back when the helper ends, though the UI still has its copy.
+        assert!(handle.shutdown(WAIT));
+        served.join().unwrap();
+        assert_eq!(returned.recv_timeout(WAIT).unwrap(), 2);
+        drop(video);
+    }
+
+    // ---- a misbehaving helper ----------------------------------------------------
+
+    fn connected() -> Vec<u8> {
+        frames(&[FromHelper::Connected {
+            desktop: Size::new(W, H),
+            scale: ScaleFactors::UNSCALED,
+        }])
+    }
+
+    fn described(id: u64) -> VideoFrame {
+        VideoFrame {
+            id,
+            width: W,
+            height: H,
+            fourcc: FOURCC_NV12,
+            modifier: 0,
+            planes: vec![
+                VideoPlane {
+                    offset: 0,
+                    stride: W,
+                },
+                VideoPlane {
+                    offset: W * H,
+                    stride: W,
+                },
+            ],
+        }
+    }
+
+    fn layer(surface: u16, frame: Option<VideoFrame>) -> VideoLayer {
+        VideoLayer {
+            surface,
+            origin: (0, 0),
+            frame,
+            region: vec![Rect::new(0, 0, W, H)],
+        }
+    }
+
+    fn update(video: Vec<VideoLayer>) -> Vec<u8> {
+        frames(&[FromHelper::FrameUpdate {
+            damage: Vec::new(),
+            video,
+        }])
+    }
+
+    /// A buffer of `len` bytes for each of a frame's two planes.
+    fn two(len: u64) -> Vec<OwnedFd> {
+        vec![buffer(len, 0), buffer(len, 0)]
+    }
+
+    const NV12_LEN: u64 = (W * H * 3 / 2) as u64;
+
+    /// A helper that connects, then sends each of `msgs` with its descriptors.
+    fn sending(
+        msgs: Vec<(Vec<u8>, Vec<OwnedFd>)>,
+    ) -> (Result<EngineHandle, EngineError>, Receiver<EngineEvent>) {
+        scripted_with(move |sock| {
+            crate::io::send_with_fds(sock, &connected(), &[]).unwrap();
+            for (msg, fds) in &msgs {
+                let fds: Vec<_> = fds.iter().map(|f| f.as_fd()).collect();
+                if crate::io::send_with_fds(sock, msg, &fds).is_err() {
+                    break; // the UI ended the session
+                }
+            }
+            let mut rest = Vec::new();
+            let _ = sock.read_to_end(&mut rest);
+        })
+    }
+
+    fn refused(msgs: Vec<(Vec<u8>, Vec<OwnedFd>)>) -> String {
+        let (handle, rx) = sending(msgs);
+        let _handle = handle.unwrap();
+        protocol_error(&rx)
+    }
+
+    #[test]
+    fn a_frame_without_its_descriptors_ends_the_session() {
+        let why = refused(vec![(
+            update(vec![layer(1, Some(described(1)))]),
+            Vec::new(),
+        )]);
+        assert!(
+            why.contains("brings 2 file descriptors came with 0"),
+            "{why}"
+        );
+        let why = refused(vec![(
+            update(vec![layer(1, Some(described(1)))]),
+            vec![buffer(NV12_LEN, 0)],
+        )]);
+        assert!(
+            why.contains("brings 2 file descriptors came with 1"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn descriptors_with_a_message_that_brings_none_end_the_session() {
+        let why = refused(vec![(
+            frames(&[FromHelper::Notice("hello".into())]),
+            vec![buffer(1, 0)],
+        )]);
+        assert!(
+            why.contains("brings 0 file descriptors came with 1"),
+            "{why}"
+        );
+        // One frame's worth too many.
+        let why = refused(vec![(
+            update(vec![layer(1, Some(described(1)))]),
+            two(NV12_LEN).into_iter().chain(two(NV12_LEN)).collect(),
+        )]);
+        assert!(
+            why.contains("brings 2 file descriptors came with 4"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_frame_in_another_format_ends_the_session() {
+        let mut f = described(1);
+        f.fourcc = u32::from_le_bytes(*b"XR24");
+        let why = refused(vec![(update(vec![layer(1, Some(f))]), two(NV12_LEN))]);
+        assert!(why.contains("format 0x34325258 with 2 planes"), "{why}");
+        let mut f = described(1);
+        f.planes.pop();
+        let why = refused(vec![(
+            update(vec![layer(1, Some(f))]),
+            vec![buffer(NV12_LEN, 0)],
+        )]);
+        assert!(why.contains("with 1 planes"), "{why}");
+    }
+
+    #[test]
+    fn a_frame_larger_than_a_desktop_ends_the_session() {
+        let mut f = described(1);
+        f.width = 32767;
+        let why = refused(vec![(update(vec![layer(1, Some(f))]), two(NV12_LEN))]);
+        assert!(why.contains("32767×48 video frame"), "{why}");
+    }
+
+    #[test]
+    fn a_plane_outside_its_buffer_ends_the_session() {
+        // The CbCr plane needs W × H/2 bytes after its offset.
+        let why = refused(vec![(
+            update(vec![layer(1, Some(described(1)))]),
+            two(NV12_LEN - 1),
+        )]);
+        assert!(why.contains("in a buffer of 4607"), "{why}");
+        // A stride shorter than a row.
+        let mut f = described(1);
+        f.planes[0].stride = W - 1;
+        let why = refused(vec![(update(vec![layer(1, Some(f))]), two(NV12_LEN))]);
+        assert!(why.contains("with stride 63"), "{why}");
+        // An offset past the end.
+        let mut f = described(1);
+        f.planes[1].offset = u32::MAX;
+        let why = refused(vec![(update(vec![layer(1, Some(f))]), two(NV12_LEN))]);
+        assert!(why.contains("video plane at 4294967295"), "{why}");
+    }
+
+    #[test]
+    fn a_buffer_that_isnt_a_dmabuf_ends_the_session() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let why = refused(vec![(
+            update(vec![layer(1, Some(described(1)))]),
+            vec![OwnedFd::from(a), OwnedFd::from(b)],
+        )]);
+        assert!(why.contains("isn't a dmabuf"), "{why}");
+    }
+
+    #[test]
+    fn an_overlapping_region_ends_the_session() {
+        let mut l = layer(1, None);
+        l.region.push(Rect::new(1, 1, 2, 2));
+        let why = refused(vec![(update(vec![l]), Vec::new())]);
+        assert!(why.contains("overlapping"), "{why}");
+        // Within the limit it is fine.
+        let mut l = layer(1, None);
+        l.region = (0..MAX_LAYER_RECTS as u32)
+            .map(|i| Rect::new(i, 0, 1, 1))
+            .collect();
+        let (handle, rx) = sending(vec![(update(vec![l]), Vec::new())]);
+        let _handle = handle.unwrap();
+        loop {
+            match rx.recv_timeout(WAIT).expect("an event") {
+                EngineEvent::FrameUpdate { video, .. } => {
+                    assert_eq!(video[0].region.rects().len(), MAX_LAYER_RECTS);
+                    break;
+                }
+                EngineEvent::Disconnected(r) => panic!("disconnected: {r}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn holding_too_many_frames_ends_the_session() {
+        // Each layer a surface of its own, each with a frame the UI keeps.
+        let mut id = 0;
+        let msgs = (0..MAX_HELD_FRAMES / MAX_VIDEO_LAYERS + 1)
+            .map(|_| {
+                let layers: Vec<_> = (0..MAX_VIDEO_LAYERS)
+                    .map(|_| {
+                        id += 1;
+                        layer(id as u16, Some(described(id)))
+                    })
+                    .collect();
+                let fds = (0..MAX_VIDEO_LAYERS).flat_map(|_| two(NV12_LEN)).collect();
+                (update(layers), fds)
+            })
+            .collect();
+        let (handle, rx) = sending(msgs);
+        let _handle = handle.unwrap();
+        let mut kept = Vec::new();
+        let why = loop {
+            match rx.recv_timeout(WAIT).expect("an event") {
+                EngineEvent::FrameUpdate { video, .. } => kept.extend(video),
+                EngineEvent::Disconnected(DisconnectReason::Protocol(m)) => break m,
+                EngineEvent::Disconnected(r) => panic!("disconnected: {r}"),
+                _ => {}
+            }
+        };
+        assert_eq!(kept.len(), MAX_HELD_FRAMES);
+        assert!(why.contains("more than 32 video frames held"), "{why}");
+    }
+
+    #[test]
+    fn a_dropped_frame_is_released_to_the_helper() {
+        let (released_tx, released) = mpsc::channel();
+        let (handle, rx) = scripted_with(move |sock| {
+            crate::io::send_with_fds(sock, &connected(), &[]).unwrap();
+            let fds = two(NV12_LEN);
+            let fds: Vec<_> = fds.iter().map(|f| f.as_fd()).collect();
+            let msg = update(vec![layer(1, Some(described(41)))]);
+            crate::io::send_with_fds(sock, &msg, &fds).unwrap();
+            let mut r = crate::io::FrameReader::new(sock.try_clone().unwrap(), Direction::ToHelper);
+            while let Ok(Some(frame)) = r.read_frame() {
+                if let Ok(ToHelper::VideoRelease { id }) = crate::wire::decode_to_helper(frame) {
+                    released_tx.send(id).unwrap();
+                }
+            }
+        });
+        let _handle = handle.unwrap();
+        let video = loop {
+            match rx.recv_timeout(WAIT).expect("an event") {
+                EngineEvent::FrameUpdate { video, .. } => break video,
+                EngineEvent::Disconnected(r) => panic!("disconnected: {r}"),
+                _ => {}
+            }
+        };
+        assert!(released.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(video);
+        assert_eq!(released.recv_timeout(WAIT).unwrap(), 41);
+    }
 }

@@ -7,12 +7,19 @@
 //! an [`EventQueue`] (frame updates merge there while the socket is full) and writes
 //! them out. The socket's buffer is the only queue between the processes, so a slow UI
 //! gets the latest pixels, not a backlog.
+//!
+//! Video frames go to the UI as dmabufs, by file descriptor, and the helper keeps each
+//! one (the decoder's surface stays reserved) until the UI releases it. A frame that a
+//! newer one replaces in the queue before it is sent is dropped there, which releases
+//! its surface at once.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::net::Shutdown;
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Stream;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -24,12 +31,20 @@ use transom_view_core::engine::{
     CertDecision, Credentials, DisconnectReason, EngineError, EngineEvent, EventQueue, Finished,
     PointerEvent, RdpEngine, Rect, SharedFrame, coalesce_damage,
 };
+use transom_view_core::video::{DmabufFrame, MAX_LAYER_RECTS, VideoUpdate};
 
 use crate::io::{FrameReader, ReadError, write_all_parts};
+#[cfg(windows)]
+use crate::pipe::Stream;
+#[cfg(unix)]
+use crate::wire::VideoPlane;
 use crate::wire::{
-    self, BUILD, DecodeError, Direction, FromHelper, MAX_CLIP_FORMATS, MAX_PIXEL_BYTES,
-    MAX_POINTER_SIDE, MAX_STR, PROTOCOL, Start, ToHelper,
+    self, BUILD, DecodeError, Direction, FromHelper, MAX_CLIP_FORMATS, MAX_PIXEL_BYTES, MAX_PLANES,
+    MAX_POINTER_SIDE, MAX_STR, MAX_VIDEO_LAYERS, PROTOCOL, Start, ToHelper, VideoFrame, VideoLayer,
 };
+
+/// The video frames the UI holds, by id, until it releases them.
+type Held = Arc<Mutex<HashMap<u64, Arc<DmabufFrame>>>>;
 
 /// How long the engine gets to stop after the UI is gone.
 const ENGINE_STOP: Duration = Duration::from_secs(30);
@@ -58,12 +73,12 @@ pub enum StartError {
 /// The helper's end of the connection to the UI.
 #[derive(Debug)]
 pub struct Connection {
-    out: UnixStream,
-    reader: FrameReader<UnixStream>,
+    out: Stream,
+    reader: FrameReader<Stream>,
 }
 
 impl Connection {
-    pub fn new(sock: UnixStream) -> io::Result<Self> {
+    pub fn new(sock: Stream) -> io::Result<Self> {
         Ok(Self {
             out: sock.try_clone()?,
             reader: FrameReader::new(sock, Direction::ToHelper),
@@ -72,6 +87,7 @@ impl Connection {
 
     /// The descriptors of the connection (it holds the socket twice, to read and to
     /// write), for a sandbox that closes all others.
+    #[cfg(unix)]
     pub fn socket_fds(&self) -> [RawFd; 2] {
         [self.reader.get_ref().as_raw_fd(), self.out.as_raw_fd()]
     }
@@ -137,12 +153,15 @@ impl Connection {
         self.started(Ok(()))?;
 
         let pending = Arc::new(Mutex::new(Pending::default()));
+        let held = Held::default();
         let mut sender = Sender {
             out: self.out.try_clone()?,
             pending: pending.clone(),
             frame: None,
             buf: Vec::new(),
             pixels: Vec::new(),
+            held: held.clone(),
+            last_frame: 0,
         };
         // An engine thread can end without a Disconnected (a panic): the sender then
         // ends the session once it has sent what was queued.
@@ -196,6 +215,11 @@ impl Connection {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .gateway(id, accept),
+                Ok(ToHelper::VideoRelease { id }) => {
+                    // An id the UI doesn't hold (released already) changes nothing.
+                    let frame = held.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                    drop(frame);
+                }
                 Ok(ToHelper::Start(_)) => {
                     tracing::warn!("a second session start from the UI; ending");
                     break;
@@ -325,12 +349,15 @@ impl Pending {
 
 /// Writes the engine's events to the UI.
 struct Sender {
-    out: UnixStream,
+    out: Stream,
     pending: Arc<Mutex<Pending>>,
     /// The engine's framebuffer (from `Connected`), read when an update is sent.
     frame: Option<SharedFrame>,
     buf: Vec<u8>,
     pixels: Vec<u8>,
+    held: Held,
+    /// The id of the last video frame sent.
+    last_frame: u64,
 }
 
 impl Sender {
@@ -378,8 +405,7 @@ impl Sender {
                 self.frame = Some(frame);
                 FromHelper::Connected { desktop, scale }
             }
-            // Video layers can't cross yet: the UI asks for software decoding.
-            EngineEvent::FrameUpdate { damage, video: _ } => return self.send_frame(damage),
+            EngineEvent::FrameUpdate { damage, video } => return self.send_frame(damage, video),
             EngineEvent::VideoReset => FromHelper::VideoReset,
             EngineEvent::DesktopResized(s) => FromHelper::DesktopResized(s),
             EngineEvent::Pointer(PointerEvent::Image(p))
@@ -495,9 +521,10 @@ impl Sender {
     }
 
     /// Send the current pixels of `damage` (clipped to the frame), in bands of at most
-    /// [`MAX_PIXEL_BYTES`], then the update itself. The frame is locked only to copy
-    /// the pixels out, never while writing.
-    fn send_frame(&mut self, damage: Vec<Rect>) -> io::Result<()> {
+    /// [`MAX_PIXEL_BYTES`], then the update itself: with `video`, as several updates
+    /// of at most [`MAX_VIDEO_LAYERS`] layers each if it has more, the damage in the
+    /// last. The frame is locked only to copy the pixels out, never while writing.
+    fn send_frame(&mut self, damage: Vec<Rect>, video: Vec<VideoUpdate>) -> io::Result<()> {
         let Some(frame) = &self.frame else {
             return Ok(()); // no framebuffer yet: nothing to show
         };
@@ -532,11 +559,144 @@ impl Sender {
                 y += h;
             }
         }
-        self.buf.clear();
-        FromHelper::FrameUpdate { damage: rects }
+        let mut damage = rects;
+        let mut layers: Vec<(VideoLayer, Option<Arc<DmabufFrame>>)> =
+            video.into_iter().map(|u| self.describe(u)).collect();
+        loop {
+            let rest = layers.split_off(layers.len().min(MAX_VIDEO_LAYERS));
+            let (video, frames): (Vec<_>, Vec<_>) =
+                std::mem::replace(&mut layers, rest).into_iter().unzip();
+            let frames: Vec<Arc<DmabufFrame>> = frames.into_iter().flatten().collect();
+            let last = layers.is_empty();
+            self.buf.clear();
+            FromHelper::FrameUpdate {
+                damage: if last {
+                    std::mem::take(&mut damage)
+                } else {
+                    Vec::new()
+                },
+                video,
+            }
             .encode(&mut self.buf)
             .map_err(io::Error::other)?;
-        self.out.write_all(&self.buf)
+            #[cfg(unix)]
+            {
+                let fds: Vec<BorrowedFd<'_>> = frames
+                    .iter()
+                    .flat_map(|f| f.planes.iter().map(|p| p.fd.as_fd()))
+                    .collect();
+                send_with_fds(&mut self.out, &self.buf, &fds)?;
+            }
+            // No video frames on Windows (`DmabufFrame` has no values there), so no
+            // descriptors to pass: the pipes carry bytes alone.
+            #[cfg(windows)]
+            {
+                if let Some(f) = frames.first() {
+                    match **f {}
+                }
+                self.out.write_all(&self.buf)?;
+            }
+            if last {
+                return Ok(());
+            }
+        }
+    }
+
+    /// A video layer's change as it crosses, with its frame (now held for the UI,
+    /// under a new id). A layer the protocol can't carry, which the engine doesn't
+    /// make (its regions stay within [`MAX_LAYER_RECTS`], its frames have two planes),
+    /// is removed instead.
+    fn describe(&mut self, u: VideoUpdate) -> (VideoLayer, Option<Arc<DmabufFrame>>) {
+        let planes = u.frame.as_deref().map_or(1, plane_count);
+        if u.region.rects().len() > MAX_LAYER_RECTS || !(1..=MAX_PLANES).contains(&planes) {
+            tracing::error!(
+                surface = u.surface,
+                rects = u.region.rects().len(),
+                planes,
+                "a video layer the UI can't be sent; removing it"
+            );
+            let removed = VideoLayer {
+                surface: u.surface,
+                origin: u.origin,
+                frame: None,
+                region: Vec::new(),
+            };
+            return (removed, None);
+        }
+        let frame = u.frame.map(|f| {
+            self.last_frame += 1;
+            let id = self.last_frame;
+            // Held before it goes: the UI can release it as soon as it has it.
+            self.held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, f.clone());
+            (crossing(id, &f), f)
+        });
+        let (described, frame) = frame.unzip();
+        let layer = VideoLayer {
+            surface: u.surface,
+            origin: u.origin,
+            frame: described,
+            region: u.region.rects().to_vec(),
+        };
+        (layer, frame)
+    }
+}
+
+/// How many planes (buffers) a video frame has.
+#[cfg(unix)]
+fn plane_count(f: &DmabufFrame) -> usize {
+    f.planes.len()
+}
+
+/// Video frame `f` as it crosses, as frame `id`: its size, format and planes' layout
+/// (their buffers go with the message, as descriptors).
+#[cfg(unix)]
+fn crossing(id: u64, f: &DmabufFrame) -> VideoFrame {
+    VideoFrame {
+        id,
+        width: f.width,
+        height: f.height,
+        fourcc: f.fourcc,
+        modifier: f.modifier,
+        planes: f
+            .planes
+            .iter()
+            .map(|p| VideoPlane {
+                offset: p.offset,
+                stride: p.stride,
+            })
+            .collect(),
+    }
+}
+
+// Windows has no video frames: `DmabufFrame` has no values there.
+#[cfg(windows)]
+fn plane_count(f: &DmabufFrame) -> usize {
+    match *f {}
+}
+
+#[cfg(windows)]
+fn crossing(_: u64, f: &DmabufFrame) -> VideoFrame {
+    match *f {}
+}
+
+/// Write `frame` with `fds` going with it: only Linux passes descriptors (and has
+/// video frames to pass).
+#[cfg(unix)]
+fn send_with_fds(out: &mut Stream, frame: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    return crate::io::send_with_fds(out, frame, fds);
+    #[cfg(not(target_os = "linux"))]
+    {
+        if !fds.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "video frames can't be passed on this system",
+            ));
+        }
+        out.write_all(frame)
     }
 }
 
@@ -557,13 +717,65 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn the_connection_names_its_descriptors() {
-        let (a, _b) = UnixStream::pair().unwrap();
+        let (a, _b) = Stream::pair().unwrap();
         let raw = a.as_raw_fd();
         let conn = Connection::new(a).unwrap();
         let [read, write] = conn.socket_fds();
         assert_eq!(read, raw);
         assert_ne!(write, read);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_frame_replaced_before_it_is_sent_is_released_at_once() {
+        use std::sync::mpsc;
+        use transom_view_core::video::{FOURCC_NV12, Region};
+
+        struct Returned(u32, Mutex<mpsc::Sender<u32>>);
+        impl Drop for Returned {
+            fn drop(&mut self) {
+                let _ = self.1.lock().unwrap().send(self.0);
+            }
+        }
+        let (tx, returned) = mpsc::channel();
+        let update = |n: u32| {
+            let frame = DmabufFrame::new(
+                16,
+                16,
+                FOURCC_NV12,
+                0,
+                Vec::new(),
+                Box::new(Returned(n, Mutex::new(tx.clone()))),
+            );
+            let mut region = Region::new();
+            region.union_rect(Rect::new(0, 0, 16, 16));
+            EngineEvent::FrameUpdate {
+                damage: Vec::new(),
+                video: vec![VideoUpdate {
+                    surface: 1,
+                    origin: (0, 0),
+                    frame: Some(Arc::new(frame)),
+                    region,
+                }],
+            }
+        };
+        // The socket is busy: two updates of one layer wait in the queue.
+        let outbox = Outbox::default();
+        outbox.push(update(1));
+        outbox.push(update(2));
+        assert_eq!(returned.try_recv(), Ok(1));
+        let mut queued = outbox.take().unwrap();
+        assert_eq!(queued.len(), 1);
+        match queued.pop_front() {
+            Some(EngineEvent::FrameUpdate { video, .. }) => {
+                assert_eq!(video.len(), 1);
+                drop(video);
+                assert_eq!(returned.try_recv(), Ok(2));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

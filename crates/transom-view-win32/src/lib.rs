@@ -12,6 +12,12 @@
 //!   isn't followed.
 //! - [`disable_error_reporting`]: no Windows Error Reporting crash dumps, which would
 //!   hold the session's password.
+//! - [`sandbox`]: programs in an AppContainer, for the engine's helper process (ADR
+//!   0010): the container, starting a program there with only the handles it is given,
+//!   in a job of its own, and what the helper needs at its end (the pipes it inherited,
+//!   whether it is in a container); and cancelling another thread's pipe I/O.
+//! - [`selftest`]: the sandbox's self-test, which tries what the helper must not be
+//!   able to do.
 //!
 //! On other systems this crate is empty.
 #![cfg_attr(windows, allow(unsafe_code))] // Win32 FFI
@@ -21,9 +27,17 @@
 #[cfg(windows)]
 pub mod clipboard;
 #[cfg(any(windows, test))]
+mod cmdline;
+#[cfg(any(windows, test))]
 mod dirinfo;
 #[cfg(windows)]
 pub mod fs;
+#[cfg(any(windows, test))]
+mod pe;
+#[cfg(windows)]
+pub mod sandbox;
+#[cfg(windows)]
+pub mod selftest;
 #[cfg(windows)]
 mod wer;
 

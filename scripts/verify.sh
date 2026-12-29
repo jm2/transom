@@ -59,7 +59,8 @@ echo "$summary"
 
 if [[ "${1:-}" != "--core" ]]; then
     # The helper applies its sandbox, then tries what it must refuse, against a fake
-    # home folder and session bus. It fails on a kernel without landlock.
+    # home folder and session bus (Linux and macOS). On Linux it fails on a kernel
+    # without landlock.
     step "the engine helper's sandbox (scripts/sandbox-check.py)"
     cargo build -p transom-engine --locked
     python3 -I scripts/sandbox-check.py target/debug/transom-engine --sandbox-selftest

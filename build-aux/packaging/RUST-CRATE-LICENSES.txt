@@ -1360,7 +1360,7 @@ SOFTWARE.
 MIT License
 
 Used by:
-  libc 0.2.191 <https://github.com/rust-lang/libc>
+  libc 0.2.192 <https://github.com/rust-lang/libc>
 
 Copyright (c) The Rust Project Developers
 

@@ -50,6 +50,18 @@ const MAX_REDIRECTIONS: u32 = 5;
 #[derive(Debug, Clone)]
 pub struct FreeRdpEngine {
     config_dir: PathBuf,
+    usb: UsbSharing,
+}
+
+/// Which USB devices FreeRDP opens for a session's selectors.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum UsbSharing {
+    /// By vendor and product ID: the matching devices attached when the channel
+    /// opens, and those plugged in during the session.
+    #[default]
+    ById,
+    /// These devices (bus, address), and no other.
+    Addresses(Vec<(u8, u8)>),
 }
 
 impl FreeRdpEngine {
@@ -59,7 +71,20 @@ impl FreeRdpEngine {
     pub fn new(config_dir: impl Into<PathBuf>) -> Self {
         Self {
             config_dir: config_dir.into(),
+            usb: UsbSharing::default(),
         }
+    }
+
+    /// Share these USB devices (bus number, device address) when a session names any,
+    /// by address: the engine helper's (ADR 0009), whose sandbox opens only the nodes
+    /// of the devices it found attached. By vendor and product ID instead, a matching
+    /// device plugged in during the session would be one FreeRDP can't open, and
+    /// FreeRDP 3 crashes then (`udev_free` on `udev_init`'s failure path); by address,
+    /// it ignores devices plugged in later, and one unplugged and plugged in again
+    /// (which gets a new address) stays local until the next connection.
+    pub fn with_usb_addresses(mut self, devices: impl IntoIterator<Item = (u8, u8)>) -> Self {
+        self.usb = UsbSharing::Addresses(devices.into_iter().collect());
+        self
     }
 
     /// The FreeRDP library version in use at runtime.
@@ -143,11 +168,12 @@ impl RdpEngine for FreeRdpEngine {
         let thread_waker = waker.clone();
         let finished = Finished::new();
         let guard = finished.guard();
+        let usb = self.usb.clone();
         thread::Builder::new()
             .name("transom-freerdp".into())
             .spawn(move || {
                 let _finished = guard; // set last, even on panic
-                run(config, sink, rx, thread_waker, config_dir)
+                run(config, sink, rx, thread_waker, config_dir, usb)
             })
             .map_err(|e| EngineError::Init(format!("spawning engine thread: {e}")))?;
         Ok(EngineHandle::new(tx, waker, finished))
@@ -242,6 +268,8 @@ pub(crate) struct State {
     /// The static channels this connection attempt asks the server for (see
     /// `load_channels`), to tell them from dynamic ones in the channel events.
     static_channels: Mutex<Vec<String>>,
+    /// Which USB devices the session's selectors share.
+    usb: UsbSharing,
 }
 
 impl State {
@@ -356,6 +384,7 @@ fn run(
     rx: mpsc::Receiver<EngineCommand>,
     waker: Arc<FreeRdpWaker>,
     config_dir: String,
+    usb: UsbSharing,
 ) {
     let credentials = config.password.clone().map(|password| Credentials {
         username: config.username.clone().unwrap_or_default(),
@@ -383,6 +412,7 @@ fn run(
         stage: AtomicU8::new(u8::MAX),
         redirections: AtomicU32::new(0),
         static_channels: Mutex::new(Vec::new()),
+        usb,
     });
     // SAFETY: `session` upholds FreeRDP's lifecycle; `state` outlives the context.
     let reason = unsafe { session(&state, &rx, &waker, &config_dir) };
@@ -418,7 +448,7 @@ unsafe fn session(
     waker.ctx.lock().unwrap_or_else(|e| e.into_inner()).0 = ctx;
 
     // SAFETY: ctx is valid; settings belong to it.
-    let reason = match unsafe { apply_settings(ctx, &state.config, config_dir) } {
+    let reason = match unsafe { apply_settings(ctx, &state.config, &state.usb, config_dir) } {
         Err(e) => DisconnectReason::Protocol(e),
         // SAFETY: ctx is valid and configured.
         Ok(()) => unsafe { connect_and_loop(ctx, state, rx, waker) },
@@ -709,6 +739,7 @@ unsafe fn classify_error(ctx: *mut ffi::rdpContext, state: &State) -> Disconnect
 unsafe fn apply_settings(
     ctx: *mut ffi::rdpContext,
     cfg: &SessionConfig,
+    usb: &UsbSharing,
     config_dir: &str,
 ) -> Result<(), String> {
     // SAFETY: valid context, per the contract.
@@ -896,7 +927,7 @@ unsafe fn apply_settings(
         cfg.clipboard != transom_view_core::config::ClipboardMode::Off,
     )?;
     // SAFETY: `s` is valid and not yet connected.
-    unsafe { add_devices(s, &cfg.redirections)? };
+    unsafe { add_devices(s, &cfg.redirections, usb)? };
     // Features FreeRDP turns on by default that Transom doesn't use (#27; what each kind
     // of profile loads and opens is in scripts/channels-check.sh):
     // - Heartbeat PDUs. FreeRDP's client reads them and does nothing with them (only its
@@ -1785,8 +1816,9 @@ unsafe fn send_layout(disp: *mut ffi::DispClientContext, layout: &[RemoteMonitor
 unsafe fn add_devices(
     s: *mut ffi::rdpSettings,
     r: &transom_view_core::devices::Redirections,
+    usb: &UsbSharing,
 ) -> Result<(), String> {
-    use transom_view_core::devices::{UsbSelector, usable};
+    use transom_view_core::devices::usable;
     let (r, problems) = usable(r);
     for p in problems {
         tracing::warn!("not redirecting: {p}");
@@ -1846,19 +1878,70 @@ unsafe fn add_devices(
     if any {
         set(ffi::FreeRDP_DeviceRedirection, true)?;
     }
-    if !r.usb.is_empty() {
-        // One URBDRC channel; devices by vendor:product (hex, '#'-separated), which
-        // also picks up matching devices plugged in during the session.
-        let ids: Vec<String> = r
-            .usb
-            .iter()
-            .map(|u| match u {
-                UsbSelector::VidPid { vid, pid } => format!("{vid:04x}:{pid:04x}"),
-            })
-            .collect();
-        add(true, &["urbdrc", &format!("id:{}", ids.join("#"))])?;
+    if let Some(arg) = urbdrc_devices(&r.usb, usb, &usb_node_exists) {
+        add(true, &["urbdrc", &arg])?;
     }
     Ok(())
+}
+
+/// Whether the usbfs node of the USB device at (bus, address) is there: the device is
+/// still attached.
+fn usb_node_exists(bus: u8, address: u8) -> bool {
+    std::path::Path::new(&format!("/dev/bus/usb/{bus:03}/{address:03}")).exists()
+}
+
+/// The URBDRC channel's device argument for `selectors`, shared as `usb` says; `None`
+/// for no channel. By address, only the devices `attached` says are still there: FreeRDP
+/// 3.33.1, at least, aborts when one it is given is gone (`udev_init`'s cleanup counts a
+/// request queue it hasn't made yet), ending the session. One unplugged between this
+/// check and FreeRDP opening it still does.
+fn urbdrc_devices(
+    selectors: &[transom_view_core::devices::UsbSelector],
+    usb: &UsbSharing,
+    attached: &dyn Fn(u8, u8) -> bool,
+) -> Option<String> {
+    use transom_view_core::devices::UsbSelector;
+    if selectors.is_empty() {
+        return None;
+    }
+    // Hex, '#'-separated, as FreeRDP parses them (strtoul, base 16).
+    let list = |items: Vec<String>| items.join("#");
+    match usb {
+        // Which also picks up matching devices plugged in during the session.
+        UsbSharing::ById => Some(format!(
+            "id:{}",
+            list(
+                selectors
+                    .iter()
+                    .map(|u| match u {
+                        UsbSelector::VidPid { vid, pid } => format!("{vid:04x}:{pid:04x}"),
+                    })
+                    .collect()
+            )
+        )),
+        UsbSharing::Addresses(a) => {
+            let there: Vec<String> = a
+                .iter()
+                .filter(|&&(bus, dev)| {
+                    let there = attached(bus, dev);
+                    if !there {
+                        tracing::info!(
+                            bus,
+                            dev,
+                            "a USB device of the session's is gone: not shared"
+                        );
+                    }
+                    there
+                })
+                .map(|(bus, dev)| format!("{bus:x}:{dev:x}"))
+                .collect();
+            if there.is_empty() {
+                tracing::info!("none of the session's USB devices is attached: none is shared");
+                return None;
+            }
+            Some(format!("addr:{}", list(there)))
+        }
+    }
 }
 
 /// Whether FreeRDP has the MS-RDPEAR (authentication redirection) client channel,
@@ -2730,6 +2813,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn usb_devices_go_by_id_or_by_address() {
+        use transom_view_core::devices::UsbSelector;
+        let selectors = [
+            UsbSelector::VidPid {
+                vid: 0x0bda,
+                pid: 0x8153,
+            },
+            UsbSelector::VidPid { vid: 1, pid: 0xabc },
+        ];
+        let all = |_, _| true;
+        assert_eq!(
+            urbdrc_devices(&selectors, &UsbSharing::ById, &all).as_deref(),
+            Some("id:0bda:8153#0001:0abc")
+        );
+        // Addresses in hex, as FreeRDP reads them.
+        let attached = FreeRdpEngine::new("/cfg").with_usb_addresses([(1, 10), (3, 127)]);
+        assert_eq!(
+            urbdrc_devices(&selectors, &attached.usb, &all).as_deref(),
+            Some("addr:1:a#3:7f")
+        );
+        // One unplugged since: left out; all of them: no channel.
+        let gone = |bus, _| bus != 1;
+        assert_eq!(
+            urbdrc_devices(&selectors, &attached.usb, &gone).as_deref(),
+            Some("addr:3:7f")
+        );
+        assert_eq!(
+            urbdrc_devices(&selectors, &attached.usb, &|_, _| false),
+            None
+        );
+        // None attached: no channel; no selectors: none either way.
+        let none = FreeRdpEngine::new("/cfg").with_usb_addresses([]);
+        assert_eq!(urbdrc_devices(&selectors, &none.usb, &all), None);
+        assert_eq!(urbdrc_devices(&[], &UsbSharing::ById, &all), None);
+        assert_eq!(urbdrc_devices(&[], &attached.usb, &all), None);
+    }
+
+    #[test]
     fn redirections_past_the_limit_are_refused() {
         let count = AtomicU32::new(0);
         for _ in 0..MAX_REDIRECTIONS {
@@ -3072,7 +3193,15 @@ mod tests {
                 assert_ne!(ok, 0);
             }
             // SAFETY: a live context of our own.
-            unsafe { apply_settings(c.ctx(), &config(mode), dir.to_str().unwrap()) }.unwrap();
+            unsafe {
+                apply_settings(
+                    c.ctx(),
+                    &config(mode),
+                    &UsbSharing::default(),
+                    dir.to_str().unwrap(),
+                )
+            }
+            .unwrap();
             let got = [
                 ffi::FreeRDP_NlaSecurity,
                 ffi::FreeRDP_TlsSecurity,

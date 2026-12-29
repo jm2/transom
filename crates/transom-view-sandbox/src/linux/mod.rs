@@ -33,10 +33,16 @@ pub struct Policy {
     /// socket the user can: the session bus, the display, the systemd user instance.
     /// Only ABI 9 restricts connecting to the listed ones ([`Report::unix_sockets`]).
     pub unix_sockets: Vec<PathBuf>,
-    /// Device nodes the session opens for reading and writing, with ioctls (a GPU's
-    /// render node for VA-API decoding). Listing any also allows reading `/sys/devices`
-    /// and `/sys/dev/char`, where libdrm identifies the device.
+    /// Device nodes the session opens for reading and writing, with ioctls: a serial
+    /// port, a GPU's render node for VA-API decoding, a USB device's usbfs node. What
+    /// the libraries read about a device (its folder in sysfs) goes in
+    /// [`read_only`](Self::read_only).
     pub devices: Vec<PathBuf>,
+    /// Folders whose entries the session may list, here and in the folders beneath,
+    /// without reading their files: where libdrm and libudev look for devices
+    /// (`/dev/dri`, `/sys/bus`, `/sys/class`). Names only; what a device's files say
+    /// needs [`read_only`](Self::read_only).
+    pub list_only: Vec<PathBuf>,
     /// Inherited file descriptors to keep open besides standard input, output and error
     /// (which stay open: the helper's IPC socket can be its standard input). Descriptors
     /// the process opened itself with close-on-exec stay open whether listed or not.
@@ -205,11 +211,11 @@ pub fn landlock_abi() -> io::Result<u32> {
 ///    without close-on-exec: a file, a socket or the session bus connection of the
 ///    process that started it) and that [`Policy::keep_fds`] doesn't list.
 /// 3. Landlock: read [`system_read_only`] and [`Policy::read_only`], read and write
-///    [`Policy::read_write`], use [`Policy::devices`]; nothing else on the filesystem,
-///    no program to run, no TCP port to bind (ABI 4), no abstract UNIX socket or
-///    signal outside the sandbox (ABI 6), no path-named UNIX socket but the listed ones
-///    (ABI 9). Best effort: an older kernel enforces what its ABI has, and one without
-///    landlock nothing; the report says which.
+///    [`Policy::read_write`], use [`Policy::devices`], list [`Policy::list_only`];
+///    nothing else on the filesystem, no program to run, no TCP port to bind (ABI 4),
+///    no abstract UNIX socket or signal outside the sandbox (ABI 6), no path-named
+///    UNIX socket but the listed ones (ABI 9). Best effort: an older kernel enforces
+///    what its ABI has, and one without landlock nothing; the report says which.
 /// 4. Seccomp: refuse the system calls in [`denied_system_calls`] (`listen` among
 ///    them), namespaces, typing into a terminal, changing the personality, and
 ///    creating UNIX sockets unless a device needs them.

@@ -128,20 +128,11 @@ pub(super) fn rules(policy: &Policy) -> Vec<Rule> {
                 required: false,
             }),
     );
-    if !policy.devices.is_empty() {
-        // libdrm identifies a GPU from sysfs (drmGetDevice2: /sys/dev/char/M:m/device).
-        for path in ["/sys/dev/char", "/sys/devices"] {
-            rules.push(Rule {
-                path: path.into(),
-                rights: READ,
-                required: false,
-            });
-        }
-    }
     let listed = [
         (&policy.read_only, READ),
         (&policy.read_write, READ_WRITE),
         (&policy.devices, DEVICE),
+        (&policy.list_only, READ_DIR),
         (&policy.unix_sockets, RESOLVE_UNIX),
     ];
     for (paths, rights) in listed {
@@ -257,7 +248,7 @@ mod tests {
 
     #[test]
     fn nothing_grants_execution_links_or_special_files() {
-        for rights in [READ, READ_WRITE, DEVICE, RESOLVE_UNIX] {
+        for rights in [READ, READ_WRITE, DEVICE, READ_DIR, RESOLVE_UNIX] {
             assert_eq!(
                 rights & (EXECUTE | MAKE_SYM | MAKE_SOCK | MAKE_FIFO | MAKE_CHAR | MAKE_BLOCK),
                 0
@@ -292,7 +283,32 @@ mod tests {
                 .filter(|r| !r.required)
                 .all(|r| r.rights & WRITE_FILE == 0 || r.path == Path::new("/dev/null"))
         );
-        // No GPU, no sysfs device tree.
+        // No sysfs device tree, with devices or without: the policy lists what of it
+        // a device needs.
         assert!(!rules.iter().any(|r| r.path == Path::new("/sys/devices")));
+        let gpu = Policy {
+            devices: vec!["/dev/dri/renderD128".into()],
+            list_only: vec!["/dev/dri".into()],
+            read_only: vec!["/sys/devices/pci0000:00/0000:00:02.0".into()],
+            ..Policy::default()
+        };
+        let gpu_rules = super::rules(&gpu);
+        let rights = |p: &str| {
+            let r: Vec<_> = gpu_rules
+                .iter()
+                .filter(|r| r.path == Path::new(p))
+                .collect();
+            assert_eq!(r.len(), 1, "{p}");
+            assert!(r[0].required, "{p}");
+            r[0].rights
+        };
+        assert_eq!(rights("/dev/dri/renderD128"), DEVICE);
+        assert_eq!(rights("/dev/dri"), READ_DIR);
+        assert_eq!(rights("/sys/devices/pci0000:00/0000:00:02.0"), READ);
+        assert!(
+            !gpu_rules
+                .iter()
+                .any(|r| r.path.starts_with("/sys/dev/char"))
+        );
     }
 }

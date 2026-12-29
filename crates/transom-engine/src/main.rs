@@ -4,14 +4,17 @@
 //! Transom starts it with one end of a socketpair as standard input, sends the
 //! session (credentials included) as the first message, and talks the
 //! `transom-view-ipc` protocol over it. The helper exits when the session ends or
-//! the socket closes. It isn't meant to be run by hand.
+//! the socket closes. It isn't meant to be run by hand. On Windows, it runs in an
+//! AppContainer and talks over two pipes (ADR 0010, `windows`).
 
 #[cfg(unix)]
 mod krb5_conf;
 #[cfg(unix)]
 mod policy;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod sandbox;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
@@ -20,8 +23,9 @@ fn main() -> std::process::ExitCode {
 
     // `transom-engine --sandbox-selftest [TARGETS…]`: apply the sandbox a session that
     // shares nothing gets, then try what it must refuse (scripts/sandbox-check.py, which
-    // scripts/verify.sh runs on the helper).
-    #[cfg(target_os = "linux")]
+    // scripts/verify.sh runs on the helper, and scripts/check-macos-bundle.sh on the
+    // app bundle's).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let mut args = std::env::args_os().skip(1);
         if args.next().is_some_and(|a| a == "--sandbox-selftest") {
@@ -73,7 +77,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut conn = Connection::new(UnixStream::from(sock))?;
 
     let start = conn.read_start()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     sandbox::create_config_dir(&start.config_dir);
     let policy = policy::SandboxPolicy::for_session(
         &start.config,
@@ -92,6 +96,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let engine = FreeRdpEngine::new(start.config_dir);
+    // FreeRDP opens the USB devices the sandbox lets it open, and no other.
+    #[cfg(target_os = "linux")]
+    let engine = engine.with_usb_addresses(policy.usb.iter().map(|d| (d.bus, d.address)));
     if !conn.run(&engine, start.config)? {
         // The engine thread didn't stop; exiting takes it down.
         return Err("the engine didn't stop".into());
@@ -101,7 +108,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Confine the process to what `policy` needs, keeping the connection's descriptors
 /// `keep_fds` ([`sandbox::apply`]).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn apply_sandbox(
     policy: &policy::SandboxPolicy,
     keep_fds: &[std::os::fd::RawFd],
@@ -111,7 +118,7 @@ fn apply_sandbox(
 
 /// There is no sandbox for other systems yet, nor a helper in their packages: the
 /// engine runs with the user's full rights.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn apply_sandbox(
     policy: &policy::SandboxPolicy,
     _keep_fds: &[std::os::fd::RawFd],
@@ -123,8 +130,13 @@ fn apply_sandbox(
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    eprintln!("transom-engine runs only on Linux for now.");
+    windows::main()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn main() -> std::process::ExitCode {
+    eprintln!("transom-engine runs only on Linux, macOS and Windows for now.");
     std::process::ExitCode::FAILURE
 }

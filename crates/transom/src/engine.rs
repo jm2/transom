@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Which engine runs a session: FreeRDP in this process, or, on Linux with
-//! `TRANSOM_ENGINE=helper`, FreeRDP in a `transom-engine` process per session
-//! (ADR 0009).
+//! Which engine runs a session: FreeRDP in this process, or, on Linux, macOS and
+//! Windows with `TRANSOM_ENGINE=helper`, FreeRDP in a `transom-engine` process per
+//! session (ADR 0009; macOS: ADR 0011; Windows, in an AppContainer: ADR 0010).
 
 use std::path::PathBuf;
 
@@ -11,14 +11,14 @@ use transom_view_freerdp::FreeRdpEngine;
 
 pub struct Engine {
     in_process: FreeRdpEngine,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     helper: Option<transom_view_ipc::HelperEngine>,
 }
 
 impl Engine {
     /// `config_dir`: FreeRDP's configuration folder.
     pub fn new(config_dir: PathBuf) -> Self {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let helper = match std::env::var("TRANSOM_ENGINE").ok().as_deref() {
             Some("helper") => {
                 let h = transom_view_ipc::HelperEngine::new(config_dir.clone());
@@ -40,7 +40,7 @@ impl Engine {
         };
         Self {
             in_process: FreeRdpEngine::new(config_dir),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             helper,
         }
     }
@@ -48,12 +48,18 @@ impl Engine {
 
 impl RdpEngine for Engine {
     fn connect(&self, config: SessionConfig, sink: EventSink) -> Result<EngineHandle, EngineError> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(h) = &self.helper {
-            if transom_view_ipc::HelperEngine::supports(&config) {
-                return h.connect(config, sink);
+            match transom_view_ipc::HelperEngine::in_process_reason(&config) {
+                None => {
+                    // The helper's AppContainer can't read the permissions of all the
+                    // folders FreeRDP's system configuration is in (ADR 0010).
+                    #[cfg(windows)]
+                    transom_view_freerdp::check_system_config().map_err(EngineError::Init)?;
+                    return h.connect(config, sink);
+                }
+                Some(why) => tracing::warn!("this session's engine runs in-process: {why}"),
             }
-            tracing::warn!("this session redirects USB devices: its engine runs in-process");
         }
         self.in_process.connect(config, sink)
     }

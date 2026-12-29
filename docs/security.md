@@ -217,11 +217,17 @@ another folder, Transom checks FreeRDP's own folders instead.)
   administrator's unless the `FreeRDP` folder in it exists and is locked down too.
   Installing Transom for all users creates `C:\ProgramData\Transom` and its
   `FreeRDP` and `WinPR` folders, owned by Administrators and changeable only by them
-  and SYSTEM; if they already exist, it resets their owner and permissions, but not
-  those of what is in them, which Transom still refuses if another account put it
-  there. Uninstalling leaves the folders. An install for the current user only, or the
-  zip, can't do this: there, another account can create `C:\ProgramData\Transom` or the
-  folders in it, and Transom then refuses to connect until it's deleted.
+  and SYSTEM, and readable by Users and by ALL APPLICATION PACKAGES (so that the engine's
+  helper, in its AppContainer, reads the same settings); if they already exist, it
+  resets their owner and permissions, but not those of what is in them, which Transom
+  still refuses if another account put it there. Uninstalling leaves the folders. An
+  install for the current user only, or the zip, can't do this: there, another account
+  can create `C:\ProgramData\Transom` or the folders in it, and Transom then refuses to
+  connect until it's deleted. The helper can't read the permissions of `C:\` and
+  `C:\ProgramData` from its AppContainer, so it takes those two as they are and Transom
+  checks the whole way before it starts the helper; it checks the folders themselves
+  again, so with folders an install from before the helper existed made (not readable
+  by AppContainers), its connections fail until setup is run again.
 - On macOS, Homebrew's prefix belongs to whoever installed Homebrew, and its installer
   lets every administrator change what is in its `Cellar` folder. So where Homebrew is
   installed, Transom refuses the folder if it exists, and whoever installed Homebrew
@@ -271,15 +277,16 @@ creates: at most once for each of the four hardware decoders a session can have.
 |---|---|
 | Flatpak | The sandbox: no home directory or host files (folders only through the file chooser), only Transom's own secrets (the Secret portal), device sockets only when you grant them; but see [its limits](#what-the-flatpak-sandbox-doesnt-contain): in an X11 session your other windows, and always the microphone |
 | Android | Android's app sandbox: no other app's data and no files of yours, only what you open in Transom; but the network (and what a VPN reaches), Transom's own saved connections, passwords and trusted certificates (which it could change, to send your next login elsewhere), your clipboard while its window has focus, and the microphone once you allow it |
-| AppImage, .deb, .rpm, Arch, macOS, Windows | Nothing: it runs as you, with your keyring and files |
+| AppImage, .deb, .rpm, Arch, macOS, Windows | Nothing: it runs as you, with your keyring and files (unless you choose [the helper](#the-helpers-sandbox), below) |
 
 This is how other Linux RDP clients (Remmina, GNOME Connections) work too. For servers
 you don't control or don't trust, use the Flatpak, in a Wayland session, or Android.
 
-**In progress: the engine in a helper process.** On Linux, with `TRANSOM_ENGINE=helper`
-in its environment, Transom runs each connection's engine in its own process,
-`transom-engine`, installed next to `transom` in every Linux package ([ADR
-0009](decisions/0009-engine-helper.md)). It isn't the default yet. Before it connects,
+**In progress: the engine in a helper process.** On Linux and macOS, with
+`TRANSOM_ENGINE=helper` in its environment, Transom runs each connection's engine in its
+own process, `transom-engine`, installed next to `transom` in every Linux package and
+in Transom.app ([ADR 0009](decisions/0009-engine-helper.md), [ADR
+0011](decisions/0011-engine-helper-macos.md) for macOS). It isn't the default yet. Before it connects,
 the helper applies the sandbox described [below](#the-helpers-sandbox), with what that
 connection needs: an exploit in it can't read your home folder or `$XDG_RUNTIME_DIR`,
 reach the session bus, the display or your keyring through them, run programs, or trace,
@@ -292,13 +299,23 @@ sandbox don't, from ABI 6). On a kernel without landlock (before Linux 5.13) the
 for files don't apply, and the helper logs a warning; if the sandbox can't be applied at
 all, the connection fails. The helper also means that a crash in the engine ends that
 connection with an error instead of closing Transom, and that everything the helper
-sends is size-checked before Transom acts on it. In this mode H.264 is decoded in
-software where FreeRDP was built with FFmpeg's decoder (not in the Flatpak or the
-AppImage, which get RemoteFX and progressive in this mode instead), and connections that
-share USB devices keep their engine in Transom's process.
+sends is size-checked before Transom acts on it. H.264 is decoded as without the
+helper, on the GPU where VA-API works, and the decoded frames reach Transom without a
+copy. A connection that shares USB devices shares those attached when it connects: one
+plugged in, or unplugged and plugged back in, during the session is shared from the
+next connection on ([usb.md](usb.md#with-the-engine-helper)). On macOS the helper applies
+a Seatbelt profile instead ([below](#the-helpers-sandbox-on-macos)), and connections that
+share USB devices, record from the microphone or share smart cards keep their engine in
+Transom's process. On Windows the helper, `transom-engine.exe` next to `transom.exe`,
+runs in an AppContainer of its own ([below](#the-helpers-sandbox-on-windows), [ADR
+0010](decisions/0010-engine-helper-windows.md)), which hasn't yet run a session on
+Windows itself; connections that share USB devices, folders, smart cards, printers or
+serial ports, record from the microphone, sign in with your Kerberos tickets, or connect
+to this computer (`localhost` or a loopback address) keep their engine in Transom's
+process.
 
-Next: making the helper the default on Linux, then the same on macOS and Windows: an
-exploited engine would hold one session, not your account.
+Next: making the helper the default on Linux, macOS and Windows: an exploited engine
+would hold one session, not your account.
 [#18](https://github.com/jm2/transom/issues/18) tracks the work.
 
 Until then the Flatpak and the AppImage have no software H.264 decoder (FreeRDP's
@@ -342,10 +359,18 @@ nothing can undo it. An exploited engine in the helper then:
 
 - **Can't read your files.** Landlock lets it read the system's libraries and the
   configuration FreeRDP's libraries read (name resolution, OpenSSL and the CA
-  certificates, Kerberos, time zones, its own `/proc` entry), and read and write only
-  FreeRDP's folder and the folders the connection shares. Not your home folder,
+  certificates, Kerberos, time zones, its own `/proc` entry) and FreeRDP's folder, and
+  write only FreeRDP's licence cache (and its printers' settings, when the connection
+  shares printers) and the folders the connection shares: not where FreeRDP keeps the
+  certificates it would trust without asking. Not your home folder,
   `$XDG_RUNTIME_DIR`, `/tmp` or other processes' `/proc` entries, and it can't run a
   program.
+- **Has only the devices its connection uses.** The serial ports it shares; the USB
+  devices it shares that were attached when it connected (each one's node, its folder
+  in sysfs and udev's record of it); with hardware decoding, the GPU's render node and
+  the GPU's folder in sysfs. Other devices' nodes and sysfs folders stay closed; the
+  folders libraries look for devices in (`/dev/dri`, `/sys/bus`, `/sys/class`,
+  `/dev/bus/usb`) can be listed, not read.
 - **Can't reach the session bus or the display.** A connection that uses no device
   socket and no KCM ticket cache (below) can't create a UNIX socket that could reach
   another (seccomp refuses them all
@@ -388,6 +413,9 @@ What an exploited engine still has:
   user instance can then be reached, and through them programs can be started outside
   the sandbox. From ABI 9 only the connection's own device sockets connect.
 - **The microphone,** with sound: the sound server is shared whole, as in the Flatpak.
+- **The GPU's kernel driver,** with hardware decoding: a render node has no display or
+  mode setting, but the driver's ioctls are a large part of the kernel to reach. The
+  shared USB devices take whatever it sends them, as they would from the server.
 - **The kernel keyring,** when the Kerberos ticket may be kept there: `keyctl`,
   `add_key` and `request_key` are then allowed for any keyring, so the helper reaches
   the session keyring, its user's user and persistent keyrings, and any key whose
@@ -419,7 +447,92 @@ What an exploited engine still has:
 In the Flatpak, the helper applies the same sandbox on top of Flatpak's. Flatpak's
 seccomp filter refuses some calls itself (the kernel keyring, `ptrace`, new user
 namespaces) but not seccomp or landlock, bubblewrap has already set `no_new_privs`, and
-Flatpak's `/etc/resolv.conf` is a link into `/run/host/monitor`.
+Flatpak's `/etc/resolv.conf` is a link into `/run/host/monitor`. Each Flatpak build checks
+this: the manifest's tests run the helper's self-test (`scripts/sandbox-check.py`) in the
+build's own Flatpak sandbox.
+
+### The helper's sandbox on macOS
+
+On macOS the helper applies a Seatbelt profile to itself at the same point, with
+`sandbox_init` ([ADR 0011](decisions/0011-engine-helper-macos.md)): the mechanism under
+App Sandbox, without App Sandbox's entitlements, so it works with Transom.app's ad hoc
+signature. The profile refuses everything it doesn't allow, and is written for each
+connection from what it shares. An exploited engine in the helper then:
+
+- **Can't read your files.** It can read the system's libraries, frameworks and
+  configuration (name resolution, Kerberos, time zones), the bundle's libraries, CA
+  certificates and OpenSSL configuration, FreeRDP's machine-wide folders and its own
+  folder, and write only FreeRDP's licence cache (and its printers' settings, when the
+  connection shares printers) and the folders the connection shares, as on Linux. Not
+  your home
+  folder or the temporary folders, and it can't run a program. It can see any file's
+  metadata (that a path exists, its size and owner), as on Linux, but not list a
+  folder or read a file.
+- **Can't reach your other programs' services.** It may look up only the services name
+  resolution and the C library need (mDNSResponder, the DNS configuration, user and
+  group names, notifications), and for a connection with sound, Core Audio's. Not the
+  keychain, the pasteboard, the window server, Launch Services, preferences or privacy
+  permissions. The only UNIX sockets it can connect to are mDNSResponder's and those
+  of the connection's devices (CUPS, for printers).
+- **Can't touch your other processes.** Signalling them and reading their arguments
+  and environment are refused. It can't accept connections, and it has none of the
+  descriptors it inherited except its connection to Transom.
+
+What it still has: the network and everything of its session, as on Linux; reading the
+system's world-readable configuration; and, for a connection with sound, Core Audio.
+Connections that record from the microphone or share smart cards don't run in the
+helper on macOS: the microphone's privacy permission and CryptoTokenKit are services
+the sandbox refuses. `sandbox_init` is deprecated, and Apple documents neither it nor
+the profile language for other developers: if a macOS release stops accepting the
+profile, the helper can't start a session and says so, and the connection fails rather
+than running unconfined. The same self-test runs on macOS (`cargo test` and
+`scripts/check-macos-bundle.sh` in CI).
+
+### The helper's sandbox on Windows
+
+On Windows Transom starts the helper in an AppContainer
+([ADR 0010](decisions/0010-engine-helper-windows.md)): Windows' sandbox for apps, which
+needs no signing. Its process runs as you, but every access check also needs a grant to
+its container, and nothing of yours grants one. Each running helper has a container of
+its own, so two connections' helpers can't reach each other. An exploited engine in the
+helper then:
+
+- **Can't read or change your files.** It can read Windows' own folders and the
+  install folder (Program Files, or a folder the installer opened to AppContainers),
+  and read and write only its container's folder, which holds its FreeRDP folder and
+  its temporary files. Not your profile, your documents or other programs' data.
+- **Can't touch your other processes or programs.** It can't open Transom's process or
+  any other, start a program (directly or through a service, WMI or COM), or open the
+  session's named objects. It is in a job that holds no other process and that Windows
+  ends when Transom exits, however Transom exits.
+- **Can't reach your desktop.** The job keeps it from other windows, the clipboard,
+  the desktop and the system's settings, and the helper has no window.
+- **Inherits nothing but its connection.** It gets the two pipes to Transom, and the
+  null device and Transom's log as its standard handles, and no other handle of
+  Transom's. Its environment is a short list, without `PATH`.
+- **Can't load what it wrote.** It loads no DLL from a network share and none that
+  its container could write, no font but the system's, and none of Windows' legacy
+  extension DLLs; these are set when it starts, so it can't turn them off.
+
+What it still has: the network (the internet, and home, work and domain networks: not
+this computer's loopback address); everything of its session, as on Linux; reading
+Windows' own folders and settings that every app may read; and, for a connection with
+sound, playing it. Before each connection Transom removes what a previous helper could
+have left in the container's FreeRDP folder for the next one to trust without asking (a
+stored server certificate, CA certificates), and its temporary files; FreeRDP's licence
+store stays.
+
+An AppContainer can read only folders that let ALL APPLICATION PACKAGES read them. Program
+Files does, and the installer lets them read Transom's folders in the install folder
+elsewhere (and, installing for all users, FreeRDP's machine-wide configuration folders).
+The zip keeps no permissions, and its files aren't in a folder of their own: unpack it
+into a new folder (Extract All does), since every AppContainer can read what is in the
+folder once the helper can. Unpacked outside Program Files, the folder needs
+`icacls "<folder>" /grant "*S-1-15-2-1:(OI)(CI)RX" /T` (the quotes keep
+PowerShell from reading the parentheses) before the helper can start, or each
+connection fails with an error that says so. `transom-engine --sandbox-check` starts
+the helper as Transom does and tries what it must refuse; the Windows build runs it on
+the bundle.
 
 ## Bundled libraries
 

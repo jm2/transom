@@ -52,8 +52,8 @@ Cargo workspace, Rust 2024 edition:
 |---|---|---|
 | `transom-view-core` | lib, no GTK | Engine trait, session state machine, config model, geometry/scale math, `.rdp` file + `rdp://` URI parsing, cert-trust store (TOFU + system CA). Pure, heavily unit-tested. |
 | `transom-view-freerdp` | lib | FreeRDP 3 backend implementing the engine trait via FFI. Owns the FreeRDP event thread. |
-| `transom-view-sandbox` | lib, Linux | The sandbox the engine's helper process applies to itself before it connects: landlock, seccomp, no inherited descriptors (#18). |
-| `transom-view-win32` | lib, Windows | Win32 calls behind a safe API: what the system clipboard holds now, files by handle for the clipboard's folder walk, no Windows Error Reporting dumps (#21). |
+| `transom-view-sandbox` | lib, Linux, macOS | The sandbox the engine's helper process applies to itself before it connects: landlock and seccomp on Linux, a Seatbelt profile on macOS, no inherited descriptors (#18). |
+| `transom-view-win32` | lib, Windows | Win32 calls behind a safe API: what the system clipboard holds now, files by handle for the clipboard's folder walk, no Windows Error Reporting dumps (#21), and the engine helper's AppContainer (#18, ADR 0010). |
 | `transom-view` | lib | `TransomView` GTK4 widget (subclass of `gtk::Widget`): rendering, input, cursor, clipboard bridge, resize/scale negotiation. |
 | `transom-view-capi` | cdylib | C ABI + GIR + VAPI (librsvg is the precedent for Rust→C→GIR). Phase 5. |
 | `transom` | bin | libadwaita app: connection list, profiles, credentials, tabs/windows, preferences. |
@@ -299,7 +299,8 @@ Integration tests against a headless grd in a VM are optional, behind `--feature
   create it in Phase 0.
 - `unsafe` lives **only** in `transom-view-freerdp` (FFI), `transom-view-capi`,
   `transom-macos` (Objective-C: Apple Events for links), `transom-android` (JNI),
-  `transom-view-sandbox` (system calls std and rustix don't wrap, in `src/linux/sys.rs`)
+  `transom-view-sandbox` (system calls std and rustix don't wrap, in `src/linux/sys.rs`
+  and `src/macos/sys.rs`)
   and `transom-view-win32` (Win32: the clipboard, files by handle, error reporting).
   Every `unsafe` block gets a `// SAFETY:` comment.
 - No new dependencies without a one-line justification in the commit message. Prefer

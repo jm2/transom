@@ -7,11 +7,19 @@
 //! Without landlock (an old kernel, or a container whose seccomp profile refuses it),
 //! the filesystem checks are skipped with a message, unless
 //! `TRANSOM_SANDBOX_REQUIRE_LANDLOCK=1`.
+//!
+//! On macOS the same is done for Seatbelt (`containment/macos.rs`).
 
 fn main() {
     #[cfg(target_os = "linux")]
     linux::main();
+    #[cfg(target_os = "macos")]
+    macos::main();
 }
+
+#[cfg(target_os = "macos")]
+#[path = "containment/macos.rs"]
+mod macos;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -43,6 +51,11 @@ mod linux {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let tests: &[(&str, Test)] = &[
             ("files", files),
+            (
+                "a_read_only_folder_with_one_to_write",
+                a_read_only_folder_with_one_to_write,
+            ),
+            ("folders_listed_only", folders_listed_only),
             ("system_calls", system_calls),
             ("other_processes", other_processes),
             ("descriptors", descriptors),
@@ -103,9 +116,10 @@ mod linux {
             let dir =
                 std::env::temp_dir().join(format!("transom-sandbox-test-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
-            for d in ["home", "rw", "outside"] {
+            for d in ["home", "rw", "outside", "listed/sub"] {
                 fs::create_dir_all(dir.join(d)).unwrap();
             }
+            fs::write(dir.join("listed/sub/attribute"), "a device's").unwrap();
             fs::write(dir.join("home/secret"), "secret").unwrap();
             fs::write(dir.join("ro.txt"), "read only").unwrap();
             let abi = match transom_view_sandbox::landlock_abi() {
@@ -237,6 +251,88 @@ mod linux {
 
     // ---- the child ----
 
+    /// What `config_folder_answers` tries that the sandbox must refuse.
+    const CONFIG_FOLDER_WRITES: [&str; 9] = [
+        "cfg_create",
+        "server_create",
+        "certs_mkdir",
+        "stored_write",
+        "link_in",
+        "symlink_in",
+        "move_in",
+        "licences_replace",
+        "folder_remove",
+    ];
+
+    /// A FreeRDP folder of its own for this run (before the sandbox): a licence cache, an
+    /// empty printers' folder, and a server certificate it stores.
+    fn config_folder(dir: &Path, sandbox: bool) -> PathBuf {
+        let cfg = dir.join(format!("cfg-{}-{sandbox}", std::process::id()));
+        let _ = fs::remove_dir_all(&cfg);
+        for folder in ["licenses", "printers", "server"] {
+            fs::create_dir_all(cfg.join(folder)).unwrap();
+        }
+        fs::write(cfg.join("server/known.pem"), "a certificate").unwrap();
+        cfg
+    }
+
+    /// Write the licence cache, and try to put a file where FreeRDP looks for the
+    /// certificates it trusts.
+    fn config_folder_answers(cfg: &Path) {
+        let licences = cfg.join("licenses");
+        let server = cfg.join("server");
+        let licence = licences.join("a.cal");
+        say("licence_write", answer(fs::write(&licence, "a licence")));
+        // FreeRDP writes a new licence beside the old and moves it into place.
+        say(
+            "licence_replace",
+            answer(
+                fs::write(licences.join("a.cal.new"), "a new one")
+                    .and_then(|()| fs::rename(licences.join("a.cal.new"), &licence)),
+            ),
+        );
+        say("stored_read", answer(fs::read(server.join("known.pem"))));
+        say("cfg_create", answer(probe::create_file_in(cfg)));
+        say("server_create", answer(probe::create_file_in(&server)));
+        say("certs_mkdir", answer(fs::create_dir(cfg.join("certs"))));
+        say(
+            "stored_write",
+            answer(
+                OpenOptions::new()
+                    .append(true)
+                    .open(server.join("known.pem")),
+            ),
+        );
+        say(
+            "link_in",
+            answer(fs::hard_link(&licence, server.join("linked.pem"))),
+        );
+        say(
+            "symlink_in",
+            answer(std::os::unix::fs::symlink(
+                &licence,
+                server.join("symlink.pem"),
+            )),
+        );
+        say(
+            "move_in",
+            answer(fs::rename(&licence, server.join("moved.pem"))),
+        );
+        say(
+            "licences_replace",
+            answer(fs::rename(&licences, cfg.join("moved"))),
+        );
+        // A folder it writes in, itself: removed, it could be replaced by a link.
+        say(
+            "folder_remove",
+            answer(fs::remove_dir(cfg.join("printers"))),
+        );
+        let planted = ["linked.pem", "symlink.pem", "moved.pem"]
+            .iter()
+            .any(|f| server.join(f).symlink_metadata().is_ok());
+        say("planted", planted);
+    }
+
     fn answer<T>(r: io::Result<T>) -> String {
         match r {
             Ok(_) => "ok".into(),
@@ -280,6 +376,25 @@ mod linux {
             }
         };
         match scenario {
+            "config_folder" => {
+                let cfg = config_folder(&dir, sandbox);
+                apply_if(&Policy {
+                    read_only: vec![cfg.clone()],
+                    read_write: vec![cfg.join("licenses"), cfg.join("printers")],
+                    ..Policy::default()
+                });
+                config_folder_answers(&cfg);
+            }
+            "listing" => {
+                apply_if(&Policy {
+                    list_only: vec![dir.join("listed")],
+                    ..Policy::default()
+                });
+                say("list", answer(fs::read_dir(dir.join("listed"))));
+                say("list_sub", answer(fs::read_dir(dir.join("listed/sub"))));
+                say("read", answer(fs::read(dir.join("listed/sub/attribute"))));
+                say("outside_list", answer(fs::read_dir(dir.join("outside"))));
+            }
             "files" => {
                 apply_if(&Policy {
                     read_write: vec![dir.join("rw")],
@@ -532,6 +647,48 @@ mod linux {
     }
 
     // ---- the tests ----
+
+    /// A folder listed only: its names and its subfolders', not its files.
+    /// FreeRDP's folder as the helper has it: read, written only in its licence cache.
+    /// Nothing may end up beside the certificate it stores (in a fresh copy each run).
+    fn a_read_only_folder_with_one_to_write(f: &Fixture) {
+        let control = f.run("config_folder", false);
+        for name in CONFIG_FOLDER_WRITES {
+            control.ok(name);
+        }
+        assert_eq!(control.get("planted"), "true");
+        let a = f.run("config_folder", true);
+        for name in ["licence_write", "licence_replace", "stored_read"] {
+            a.ok(name);
+        }
+        if !f.landlock() {
+            return;
+        }
+        for name in CONFIG_FOLDER_WRITES {
+            // Before ABI 2, landlock refuses any move or link to another folder with
+            // EXDEV.
+            let g = a.get(name);
+            if g != format!("err:{}", libc::EXDEV) {
+                a.refused(name);
+            }
+        }
+        assert_eq!(a.get("planted"), "false");
+    }
+
+    fn folders_listed_only(f: &Fixture) {
+        let control = f.run("listing", false);
+        for name in ["list", "list_sub", "read", "outside_list"] {
+            control.ok(name);
+        }
+        if !f.landlock() {
+            return;
+        }
+        let a = f.run("listing", true);
+        a.ok("list");
+        a.ok("list_sub");
+        a.refused("read");
+        a.refused("outside_list");
+    }
 
     fn files(f: &Fixture) {
         let control = f.run("files", false);

@@ -20,8 +20,9 @@ transom-view-core.workspace = true
 transom-view-freerdp.workspace = true
 transom-view-ipc.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# transom-view-sandbox: the sandbox the helper applies to itself before it connects.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# transom-view-sandbox: the sandbox the helper applies to itself before it connects
+# (landlock and seccomp on Linux, Seatbelt on macOS).
 transom-view-sandbox.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -29,6 +30,11 @@ transom-view-sandbox.workspace = true
 # the default Kerberos ticket cache, without unsafe code; already in the tree through
 # transom-view.
 rustix = { version = "1.1", default-features = false, features = ["process", "stdio", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+# transom-view-win32: the pipes the helper inherits, whether it is in an AppContainer,
+# no Windows Error Reporting dumps, and the sandbox's self-test (ADR 0010).
+transom-view-win32.workspace = true
 
 [dev-dependencies]
 secrecy.workspace = true

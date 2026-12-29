@@ -5,10 +5,11 @@
 
 .DESCRIPTION
     Builds with MSYS2's CLANG64 / CLANGARM64 GTK stack, like Tributary and Balun. With
-    no mode, it checks the build dependencies, builds the release transom.exe with
-    Cargo's locked dependency graph, stages dist\transom-windows\ (bin\transom.exe and
-    its DLLs, share\, lib\, and the licence files at the top) and writes
-    dist\transom-windows.zip.
+    no mode, it checks the build dependencies, builds the release transom.exe and
+    transom-engine.exe (the engine's helper process) with Cargo's locked dependency
+    graph, stages dist\transom-windows\ (bin\transom.exe, bin\transom-engine.exe and
+    their DLLs, share\, lib\, and the licence files at the top), checks the helper's
+    sandbox there (transom-engine --sandbox-check) and writes dist\transom-windows.zip.
 
     Dependencies, in an MSYS2 shell (on arm64: CLANGARM64 and mingw-w64-clang-aarch64-...):
       pacman -S --needed mingw-w64-clang-x86_64-{toolchain,gtk4,libadwaita,freerdp,ffmpeg,adwaita-icon-theme,pkg-config,clang}
@@ -52,7 +53,9 @@
 
 .PARAMETER Run
     Build the release transom.exe, then run it from target\ with MSYS2's DLLs, showing
-    its log in this terminal until it exits. Cannot be combined with another mode.
+    its log in this terminal until it exits. Cannot be combined with another mode. The
+    engine's helper (TRANSOM_ENGINE=helper) doesn't run from there: its AppContainer
+    can't read target\ or MSYS2's DLLs.
 
 .PARAMETER InnoSetup
     After the zip, compile dist\transom-setup.exe with Inno Setup 6 (choco install
@@ -65,8 +68,9 @@
     dist\transom-windows\ (from an earlier full run).
 
 .PARAMETER NoCargoBuild
-    Bundle the transom.exe already built for the target (CI builds it in an earlier
-    step).
+    Bundle the transom.exe and transom-engine.exe already built for the target (CI
+    builds them in an earlier step). Without transom-engine.exe, the bundle has no
+    engine helper (a warning).
 
 .PARAMETER Help
     Show this help and exit. --help and -h work too.
@@ -158,6 +162,7 @@ $prefixBin = Join-Path $prefix 'bin'
 $pkgConfig = Join-Path $prefixBin 'pkg-config.exe'
 $dist = Join-Path $repo 'dist\transom-windows'
 $exe = Join-Path $repo "target\$target\release\transom.exe"
+$engineExe = Join-Path $repo "target\$target\release\transom-engine.exe"
 $version = (Select-String -Path (Join-Path $repo 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
 $msrv = (Select-String -Path (Join-Path $repo 'Cargo.toml') -Pattern '^rust-version\s*=\s*"([^"]+)"' |
@@ -379,8 +384,8 @@ if ($installerOnly) {
 
 # ---- build -----------------------------------------------------------------------
 if ($compile) {
-    Info "cargo build --release --target $target -p transom"
-    cargo build --release --locked --target $target -p transom
+    Info "cargo build --release --target $target -p transom -p transom-engine"
+    cargo build --release --locked --target $target -p transom -p transom-engine
     if ($LASTEXITCODE -ne 0) { Fail 'cargo build failed' }
 }
 if (-not (Test-Path $exe)) { Fail "missing $exe" }
@@ -414,6 +419,10 @@ $bin = Join-Path $dist 'bin'
 New-Item -ItemType Directory -Force $bin | Out-Null
 Copy-Item $exe $bin
 Copy-Item (Join-Path $prefixBin 'gdbus.exe') $bin   # GApplication's D-Bus helper
+# The engine's helper process (TRANSOM_ENGINE=helper; docs/decisions/0010-engine-helper-windows.md).
+if (Test-Path $engineExe) { Copy-Item $engineExe $bin }
+elseif ($compile) { Fail "missing $engineExe" }
+else { Write-Warning "no $engineExe (cargo build -p transom-engine): the bundle has no engine helper" }
 
 # GDK-Pixbuf loaders (PNG/SVG icons); the cache uses paths relative to the prefix,
 # which GDK-Pixbuf resolves from its own DLL on Windows.
@@ -461,6 +470,22 @@ while ($queue.Count -gt 0) {
     }
 }
 Info "bundled $((Get-ChildItem $bin -Filter *.dll).Count) DLLs"
+
+# The engine helper's sandbox (docs/decisions/0010-engine-helper-windows.md): the staged
+# helper, started in an AppContainer as Transom starts it, must load its DLLs there and
+# be refused what it must not do (transom-engine --sandbox-check says what it tried).
+# An AppContainer reads only what lets ALL APPLICATION PACKAGES read it, as Program
+# Files does and the installer arranges elsewhere: so must the staged bundle. (The zip
+# keeps no permissions: one unpacked outside Program Files needs the same, as
+# docs/security.md says.)
+$stagedEngine = Join-Path $bin 'transom-engine.exe'
+if (Test-Path $stagedEngine) {
+    & (Join-Path $env:SystemRoot 'System32\icacls.exe') $dist /grant '*S-1-15-2-1:(OI)(CI)RX' /T /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "icacls couldn't let AppContainers read $dist" }
+    Info 'checking the engine helper''s sandbox'
+    & $stagedEngine --sandbox-check
+    if ($LASTEXITCODE -ne 0) { Fail 'the engine helper''s sandbox let through or refused something it must not (above)' }
+}
 # MSYS2's loaders.cache (copied with the loaders) uses prefix-relative paths, which
 # GDK-Pixbuf resolves from its own DLL location: valid wherever the bundle is.
 if (-not (Test-Path (Join-Path $loadersDst '2.10.0\loaders.cache'))) { Fail 'loaders.cache missing' }
@@ -493,12 +518,13 @@ function Write-BundledPackages([string]$Root, [string]$Msys2Root, [string]$MsysE
     if (-not (Test-Path $db -PathType Container)) { Fail "MSYS2 package database not found: $db" }
     $rootFull = (Get-Item -LiteralPath $Root).FullName.TrimEnd('\', '/')
     # Bundled files by the path pacman records (clang64/bin/x.dll), since the bundle
-    # keeps the prefix layout. Transom's own exe and the top-level licence files aren't
+    # keeps the prefix layout. Transom's own exes and the top-level licence files aren't
     # MSYS2's; the app icons in share\icons\hicolor simply match no package.
     $wanted = @{}
     foreach ($f in Get-ChildItem -LiteralPath $rootFull -Recurse -File) {
         $rel = $f.FullName.Substring($rootFull.Length + 1).Replace('\', '/')
-        if ($rel -notlike '*/*' -or $rel -ieq 'bin/transom.exe' -or $rel -like 'licenses/*') { continue }
+        if ($rel -notlike '*/*' -or $rel -ieq 'bin/transom.exe' -or $rel -ieq 'bin/transom-engine.exe' -or
+            $rel -like 'licenses/*') { continue }
         $wanted["$MsysEnv/$rel".ToLowerInvariant()] = $rel
     }
     $owned = [System.Collections.Generic.HashSet[string]]::new()

@@ -322,7 +322,7 @@ fn main() -> ExitCode {
         }
         #[cfg(not(unix))]
         {
-            eprintln!("--helper: only on Linux for now");
+            eprintln!("--helper: only on Linux and macOS for now");
             return ExitCode::FAILURE;
         }
     } else {
