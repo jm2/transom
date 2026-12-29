@@ -705,14 +705,19 @@ fn usb_sessions_run_in_the_helper_on_linux() {
 }
 
 #[test]
-fn on_macos_the_microphone_and_smart_cards_stay_in_process() {
+fn on_macos_and_windows_the_microphone_and_smart_cards_stay_in_process() {
     for change in [
         (|c: &mut SessionConfig| c.microphone = true) as fn(&mut SessionConfig),
         |c| c.redirections.smartcards = true,
     ] {
         let mut c = config("fake");
         change(&mut c);
-        assert_eq!(HelperEngine::supports(&c), !cfg!(target_os = "macos"));
+        // Linux's helper takes both; macOS's sandbox refuses their system services
+        // (ADR 0011), and Windows keeps both in process too (ADR 0010).
+        assert_eq!(
+            HelperEngine::supports(&c),
+            !cfg!(any(target_os = "macos", windows))
+        );
     }
 }
 
