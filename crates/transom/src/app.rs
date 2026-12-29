@@ -39,8 +39,13 @@ pub fn app_shortcuts() -> &'static [(&'static str, &'static [&'static str])] {
             ("win.search", &["<Meta>f"]),
             // Mac equivalents of the Ctrl+Alt session chords (window.rs), which need
             // keys most Mac keyboards lack (Home, End, Break) and clash with
-            // VoiceOver's own Ctrl+Option.
-            ("win.fullscreen", &["<Meta><Control>f"]),
+            // VoiceOver's own Ctrl+Option. ⌘↩ stands in for Ctrl+Alt+Enter, next to
+            // the Mac's own ⌃⌘F; with Send ⌘ as Ctrl on, the remote's Ctrl+Enter is
+            // then ⌃↩.
+            (
+                "win.fullscreen",
+                &["<Meta>Return", "<Meta>KP_Enter", "<Meta><Control>f"],
+            ),
             ("win.send-cad", &["<Meta><Alt>BackSpace"]),
             ("win.focus-chrome", &["<Meta>Escape"]),
         ]

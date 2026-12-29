@@ -236,7 +236,7 @@ impl MainWindow {
         session_menu_button.update_property(&[gtk::accessible::Property::Label("Session Menu")]);
         let fullscreen = gtk::Button::from_icon_name("view-fullscreen-symbolic");
         fullscreen.set_tooltip_text(Some(if cfg!(target_os = "macos") {
-            "Fullscreen (⌃⌘F)"
+            "Fullscreen (⌘↩)"
         } else {
             "Fullscreen (Ctrl+Alt+Enter)"
         }));
@@ -651,7 +651,7 @@ impl MainWindow {
     /// sees them: Ctrl+Alt+Enter / Ctrl+Alt+Break toggle fullscreen, Ctrl+Alt+End sends
     /// Ctrl+Alt+Del, Ctrl+Alt+Home moves keyboard focus out of the session to the
     /// window controls (the only keyboard way out, since the session takes Tab).
-    /// macOS adds ⌘ equivalents (⌃⌘F, ⌥⌘⌫, ⌘Esc) in `app_shortcuts`.
+    /// macOS adds ⌘ equivalents (⌘↩ or ⌃⌘F, ⌥⌘⌫, ⌘Esc) in `app_shortcuts`.
     fn setup_keyboard(self: &Rc<Self>) {
         let controller = gtk::ShortcutController::new();
         controller.set_propagation_phase(gtk::PropagationPhase::Capture);

@@ -48,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Transom no longer asks servers for heartbeats, which FreeRDP received and did nothing
   with, and declines a server's offer of the UDP transport even when the system's
   FreeRDP was built with its experimental UDP support. Network auto-detection stays on.
+- **macOS:** ⌘↩ also toggles fullscreen, as Ctrl+Alt+Enter does elsewhere (⌃⌘F still
+  works). With Send ⌘ as Ctrl on, ⌘↩ no longer reaches the remote computer as
+  Ctrl+Enter: press ⌃↩ for that.
 
 ### Fixed
 
