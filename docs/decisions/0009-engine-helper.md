@@ -348,15 +348,17 @@ the helper added 0.6 to 3.1 points of a core while the screen changed, and at mo
 helper and the UI's import of its dmabufs haven't run, nor has
 `scripts/hwdec-check.sh` in helper mode); a real USB device, URBDRC under the sandbox
 past registering a device, and `scripts/usb-check.sh` in helper mode (no USB here, and
-neither xrdp nor GNOME Remote Desktop offers the channel); macOS and Windows (no helper there); the
+neither xrdp nor GNOME Remote Desktop offers the channel); macOS and Windows (ADRs 0011
+and 0010 say what was checked there); the
 packages' builds (Flatpak, AppImage, .deb, .rpm, Arch); and the app itself with
 `TRANSOM_ENGINE=helper` on screen.
 
 ## Deferred
 
-- **Windows** (an AppContainer or low-integrity process, with devices brokered by the
-  app). macOS is ADR 0011: a Seatbelt profile the helper applies itself, which needs no
-  signing; App Sandbox and an XPC service wait for a Developer ID.
+- **Other systems.** macOS is ADR 0011: a Seatbelt profile the helper applies itself,
+  which needs no signing; App Sandbox and an XPC service wait for a Developer ID.
+  Windows is [ADR 0010](0010-engine-helper-windows.md): an AppContainer per running
+  helper, over two pipes; brokering devices for it is still to do.
 - **USB devices plugged in during a session**, in helper mode. The sandbox can only
   grant devices that are there when it is applied. Taking new ones needs the UI to open
   them and pass the descriptors, and FreeRDP's URBDRC to take a descriptor

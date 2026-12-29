@@ -7,7 +7,8 @@
 
 [ADR 0009](0009-engine-helper.md) moved each session's engine into a `transom-engine`
 process on Linux, behind `HelperEngine` (crate `transom-view-ipc`), sandboxed with
-landlock and seccomp. On Windows the engine still ran inside Transom's process, with
+landlock and seccomp; [ADR 0011](0011-engine-helper-macos.md) did the same on macOS,
+with a Seatbelt profile. On Windows the engine still ran inside Transom's process, with
 everything the user can reach: their files, their other processes, the Credential
 Manager entries Transom saved. #18 asks for the same split on Windows, "an AppContainer
 or low-integrity process, with device access brokered by the app".
@@ -140,7 +141,7 @@ it needs:
 
 | The session | Why |
 |---|---|
-| shares USB devices | FreeRDP opens them itself (as on Linux: ADR 0009, Deferred) |
+| shares USB devices | FreeRDP opens them itself, through libusb: the Linux helper's sandbox lets it (ADR 0009), an AppContainer can't |
 | shares folders as drives | the helper can't open the user's folders; brokering means FreeRDP's drive channel taking handles from the app |
 | uses smart cards, shares printers or serial ports | devices and the print spooler, which the AppContainer is given no capability for |
 | uses the microphone | the microphone capability, and the consent Windows ties to it |
@@ -150,6 +151,11 @@ it needs:
 A host name that merely resolves to a loopback address isn't caught: its session fails
 to connect in the helper. Remote audio playback stays in the helper; whether it plays
 from an AppContainer is not yet verified.
+
+No video frames cross the pipes: hardware-decoded frames as dmabufs, with their
+descriptors, are Linux's (ADR 0009). FreeRDP decodes in the helper as it would
+in-process and sends pixels; whether its H.264 decoder works from an AppContainer is not
+yet verified either.
 
 ### FreeRDP's machine-wide settings
 
