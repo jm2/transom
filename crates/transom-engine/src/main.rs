@@ -126,6 +126,6 @@ fn apply_sandbox(
 
 #[cfg(not(unix))]
 fn main() -> std::process::ExitCode {
-    eprintln!("transom-engine runs only on Linux for now.");
+    eprintln!("transom-engine runs only on Linux and macOS for now.");
     std::process::ExitCode::FAILURE
 }
