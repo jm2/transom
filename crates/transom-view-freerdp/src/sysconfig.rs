@@ -148,6 +148,14 @@ fn use_own_folders() {
     });
 }
 
+/// The folders FreeRDP and WinPR read machine-wide settings from, once they are
+/// Transom's (`use_own_folders`), whether or not they exist; empty if WinPR doesn't
+/// say. For a sandbox that must let the engine read them: on macOS they are in
+/// Homebrew's prefix (WinPR's compiled-in `etc`), which no sandbox rule covers.
+pub fn system_folders() -> Vec<PathBuf> {
+    folders().map(|(_, dirs)| dirs).unwrap_or_default()
+}
+
 /// The system configuration folder (`/etc`, `C:\ProgramData`), if WinPR knows it.
 fn system_base() -> Option<PathBuf> {
     // SAFETY: GetKnownPath takes a path ID and returns a NUL-terminated string allocated

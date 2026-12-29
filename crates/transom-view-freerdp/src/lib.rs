@@ -28,6 +28,7 @@ mod hwdec;
 mod sysconfig;
 
 pub use engine::{FreeRdpEngine, h264_available};
+pub use sysconfig::system_folders as system_config_folders;
 
 /// Load DLLs only from the application's folder and the system's (Windows; elsewhere
 /// it does nothing). Call it first thing in `main`.
