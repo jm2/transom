@@ -47,6 +47,9 @@ windows-native-keyring-store = "1.1"
 # transom-view-win32: turn off Windows Error Reporting dumps at startup (the Win32
 # calls stay in that crate); already in the tree through transom-view.
 transom-view-win32.workspace = true
+# transom-view-ipc: sessions in a transom-engine process in an AppContainer with
+# TRANSOM_ENGINE=helper (ADR 0010).
+transom-view-ipc.workspace = true
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 # Windows icon and version resource on transom.exe (as Tributary/Balun).
