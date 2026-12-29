@@ -113,7 +113,24 @@ type Inspect<'a> = &'a dyn Fn(&Path) -> io::Result<Option<Inspected>>;
 pub(crate) fn check() -> Result<(), String> {
     let (base, dirs) = folders()?;
     let me = platform::Me::current();
-    let inspect = |path: &Path| platform::inspect(path, &me);
+    #[cfg(windows)]
+    let contained = platform::in_app_container();
+    #[cfg(not(windows))]
+    let contained = false;
+    let inspect = |path: &Path| match platform::inspect(path, &me) {
+        // An AppContainer (the engine's helper on Windows, ADR 0010) may not read the
+        // permissions of the system's own folders the configuration folder is in
+        // (`C:\`, `C:\ProgramData`): taken as plain folders. The app checks them before
+        // it starts the helper (`crate::check_system_config`).
+        Err(e)
+            if contained
+                && e.kind() == io::ErrorKind::PermissionDenied
+                && base.as_deref().is_some_and(|b| b.starts_with(path)) =>
+        {
+            Ok(Some(Inspected::default()))
+        }
+        r => r,
+    };
     for dir in &dirs {
         check_folder(dir, base.as_deref(), &inspect)
             .map_err(|f| message(dir, base.as_deref(), &f))?;
@@ -660,7 +677,7 @@ mod platform {
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
         GetTokenInformation, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        PSID, TOKEN_QUERY, TOKEN_USER, TokenIsAppContainer, TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
@@ -885,6 +902,33 @@ mod platform {
         // SAFETY: `len` UTF-16 units precede the terminator.
         let units = unsafe { std::slice::from_raw_parts(s, len) };
         Ok(String::from_utf16_lossy(units))
+    }
+
+    /// Whether this process runs in an AppContainer (the engine's helper, ADR 0010).
+    /// If that can't be read, no: then nothing is let off.
+    pub(super) fn in_app_container() -> bool {
+        static CONTAINED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CONTAINED.get_or_init(|| {
+            let mut token: HANDLE = ptr::null_mut();
+            // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing;
+            // `token` is a valid out-pointer.
+            if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+                return false;
+            }
+            let token = Handle(token);
+            let (mut value, mut len) = (0u32, 0u32);
+            // SAFETY: TokenIsAppContainer is a DWORD, and `value` has room for one.
+            let ok = unsafe {
+                GetTokenInformation(
+                    token.0,
+                    TokenIsAppContainer,
+                    (&raw mut value).cast(),
+                    size_of::<u32>() as u32,
+                    &mut len,
+                )
+            };
+            ok != 0 && value != 0
+        })
     }
 
     fn current_user() -> io::Result<String> {
