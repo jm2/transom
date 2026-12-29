@@ -279,7 +279,8 @@ Run IronRDP inside M4's helper. A connection's engine is chosen in `SessionConfi
 profile. `.rdp` files and `rdp://` links default to IronRDP, the UI shows which engine a
 session uses, and every check script runs against both engines. Review IronRDP's `unsafe` and
 dependencies the way Transom's own are reviewed. Decide what a file with gateway settings
-does: fall back to FreeRDP in the helper, and say so in the confirmation dialog?
+does: ADR 0008 proposes refusing it from the confirmation dialog and offering to import it,
+until IronRDP's gateway client passes `gateway-check.sh`.
 
 ### M6: signing on macOS and Windows, then the helper there
 

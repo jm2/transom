@@ -103,7 +103,8 @@ decision. This ADR doesn't make it.**
 - **Windows Server 2025:** NTLM, view, input and clipboard. Not run yet.
 - **RD Gateway:** the engine refuses gateway profiles. IronRDP has a gateway client
   (`ironrdp-mstsgu`). Either the engine uses it and passes against a gateway, or the gateway
-  is recorded as a gap. Step 2 has to decide what a file or link with gateway settings does.
+  is recorded as a gap. Step 2 has to decide what a file or link with gateway settings does
+  ([below](#files-and-links-with-rd-gateway-settings) proposes an answer).
 - **Windows 11 on the current versions:** those checks ran on connector 0.12 and session
   0.13. Rerun them on connector 0.13, session 0.14 and sspi 0.24.
 - **The unexplained failures:** `input-check` failed once in 5 runs, and the clipboard focus
@@ -179,13 +180,61 @@ IronRDP's framing as it changes.
 4. **Merge the crate, but leave it out of the app.** This only saves merging `main` into
    the branch. The supply-chain costs apply from now on, and no user gains anything.
 
+## Files and links with RD Gateway settings
+
+Step 2 has to decide this before files and links switch engines, because company `.rdp`
+files often name a gateway.
+
+A file or link carries only a few settings (`Profile::from_rdp`):
+- the address, the user and the domain;
+- the clipboard, audio and the microphone;
+- multiple monitors;
+- an RD Gateway.
+
+Saved passwords, the authentication level, drives and devices aren't imported. Of what is
+imported, the gateway is the only setting the engine refuses. Audio and multiple monitors
+weren't part of step 1: they're step-2 work, not a fallback question.
+
+The choices:
+
+1. **Fall back to FreeRDP.** It's simple, and nothing that works today stops working. But
+   the file then decides which engine parses the server's bytes. A hostile file adds
+   `gatewayhostname` and gets FreeRDP back, along with FreeRDP's gateway client talking
+   to a gateway the file also chose. Step 2's guarantee, that files and links never
+   reach the C engine, would no longer hold. Saying so in the confirmation dialog
+   ("RD Gateway: opens with the FreeRDP engine") makes this visible, not safer, since the
+   dialog already asks the user to trust the file.
+2. **Refuse, and offer to import it.** A file or link with a gateway doesn't connect from
+   the confirmation dialog. The dialog says that connections through an RD Gateway must
+   be saved first, and offers the existing *Import .rdp File…* path, which saves the
+   file's settings as a connection the user can review. A saved connection runs with
+   FreeRDP, like every other saved one. The user can still choose FreeRDP, with two more
+   steps, but the file can't choose it for them. The only thing lost is connecting from
+   a gateway file in one click.
+3. **Use IronRDP's gateway client.** `ironrdp-mstsgu` covers WebSocket and legacy HTTP;
+   its RPC-over-HTTP support was tested against one gateway, and it has no reconnection
+   or UDP. The engine would need it wired in, and it would have to pass
+   `scripts/gateway-check.sh` against the Windows Server test gateway. Until then it's
+   unverified code facing a server the file chose.
+4. **Ignore the gateway and connect directly.** This isn't really an option. The direct
+   route usually doesn't exist, which is why there's a gateway, and when it does exist,
+   it skips whatever policy the gateway enforces.
+
+**Proposed: 2 for step 2, then 3 once it passes.** Refusing keeps step 2's guarantee whole,
+at the cost of a few clicks for people who use gateways, and it's reversible: when
+IronRDP's gateway client passes `gateway-check.sh`, gateway files open with it and the
+refusal goes. Option 1 becomes reasonable once FreeRDP runs in the #18 helper by default.
+The fallback then lands in the same sandbox every saved connection has, and what's left
+of the case for 2 is the narrower principle that a file shouldn't pick the C engine at
+all. Like the go or no-go, this is the maintainer's choice.
+
 ## Recommendation
 
 Option 2. Decide go or no-go for step 2 only after the remaining step-1 checks:
 - Windows Server 2025;
 - the Windows 11 rerun on the current versions;
 - 20 runs each of the two flaky checks, with both engines;
-- a decision on RD Gateway.
+- a decision on RD Gateway ([proposed above](#files-and-links-with-rd-gateway-settings)).
 
 The results so far are good enough to keep going. They aren't yet the evidence #20 asked
 for.
@@ -194,9 +243,9 @@ Keep the crate on its branch until then. Merging it now grows the lockfile, the 
 sources and `deny.toml`'s exceptions for every build, for an engine the app doesn't use.
 
 If it goes ahead, run IronRDP inside the #18 helper process (burndown M4, then M5). The
-helper contains what remains in C and `unsafe` Rust under IronRDP. A connection that
-IronRDP can't serve, such as one through a gateway, could then fall back to FreeRDP in the
-same sandbox.
+helper contains what remains in C and `unsafe` Rust under IronRDP. A saved connection
+that IronRDP can't serve could then fall back to FreeRDP in the same sandbox. A file or link
+shouldn't choose that fallback itself ([RD Gateway settings](#files-and-links-with-rd-gateway-settings)).
 
 ## Consequences
 
