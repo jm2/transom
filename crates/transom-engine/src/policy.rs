@@ -88,7 +88,11 @@ const KCM: &str = "/run/.heim_org.h5l.kcm-socket";
 const PCSCD: &str = "/run/pcscd/pcscd.comm";
 /// CUPS' local socket (FreeRDP's printer backend talks IPP to it) when `CUPS_SERVER`
 /// doesn't name one (a Flatpak with `--socket=cups` sets it).
+#[cfg(not(target_os = "macos"))]
 const CUPS: &str = "/run/cups/cups.sock";
+/// macOS's: cupsd's domain socket.
+#[cfg(target_os = "macos")]
+const CUPS: &str = "/private/var/run/cupsd";
 
 impl SandboxPolicy {
     /// What `config` needs, for redirections as [`devices::usable`] leaves them (the

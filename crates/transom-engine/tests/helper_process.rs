@@ -6,9 +6,10 @@
 
 mod common;
 
-use std::io::Write;
-use std::net::TcpListener;
+use std::io::{self, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
 
 use common::*;
 use transom_view_core::engine::{DisconnectReason, EngineError, RdpEngine};
@@ -43,9 +44,29 @@ fn closing_the_session_stops_the_helper() {
     let handle = helper(&dir)
         .connect(config(port), sink)
         .expect("the helper started");
-    let (_conn, _) = server.accept().unwrap();
+    let _conn = accept(&server);
     assert!(handle.shutdown(WAIT), "the helper stopped");
     assert_eq!(disconnected(&rx), DisconnectReason::Local);
+}
+
+/// The first connection to `server`, within [`WAIT`]: a helper that can't connect fails
+/// the test rather than hanging it.
+fn accept(server: &TcpListener) -> TcpStream {
+    server.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match server.accept() {
+            Ok((conn, _)) => return conn,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => panic!(
+                "the helper didn't connect to the test's server within {WAIT:?} ({e}). If its \
+                 sandbox refused the connection, the system log says so: on macOS, \
+                 log show --last 5m --predicate 'sender == \"Sandbox\"'"
+            ),
+        }
+    }
 }
 
 /// A "helper" that is a shell script, given what it does.

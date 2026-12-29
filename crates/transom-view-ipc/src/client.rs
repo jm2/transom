@@ -117,10 +117,31 @@ impl HelperEngine {
         Ok(dir.join(HELPER_NAME))
     }
 
-    /// Whether a session can run in the helper. Sessions that share USB devices can't
-    /// yet: FreeRDP opens them itself (ADR 0009, Deferred).
+    /// Whether a session can run in the helper ([`in_process_reason`]).
+    ///
+    /// [`in_process_reason`]: Self::in_process_reason
     pub fn supports(config: &SessionConfig) -> bool {
-        config.redirections.usb.is_empty()
+        Self::in_process_reason(config).is_none()
+    }
+
+    /// Why a session can't run in the helper yet, if it can't, as "it …":
+    /// - it shares USB devices: FreeRDP opens them itself (ADR 0009, Deferred);
+    /// - on macOS, it records from the microphone or shares smart cards: those go
+    ///   through system services (privacy permissions, CryptoTokenKit) that the
+    ///   helper's sandbox refuses (ADR 0011).
+    pub fn in_process_reason(config: &SessionConfig) -> Option<&'static str> {
+        if !config.redirections.usb.is_empty() {
+            return Some("it shares USB devices");
+        }
+        if cfg!(target_os = "macos") {
+            if config.microphone {
+                return Some("it records from the microphone, which the macOS helper can't");
+            }
+            if config.redirections.smartcards {
+                return Some("it shares smart cards, which the macOS helper can't reach");
+            }
+        }
+        None
     }
 
     fn spawn(&self, config: &SessionConfig) -> Result<(UnixStream, Child), EngineError> {

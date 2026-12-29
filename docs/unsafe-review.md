@@ -108,17 +108,29 @@ and `.rdp` files from other apps, web pages among them. Check:
 
 ## The sandbox crate
 
-`crates/transom-view-sandbox` (about 25 sites, all in `src/linux/sys.rs`, not reviewed
-by a person either) makes the system calls neither std nor rustix wraps: landlock's
-three, closing inherited descriptors, and the self-test's probes. No server data
-reaches it; it runs once, before the session starts. Check:
+`crates/transom-view-sandbox` (about 40 sites, in `src/linux/sys.rs` and
+`src/macos/sys.rs`, not reviewed by a person either) makes the system calls neither
+std nor rustix wraps: on Linux landlock's three, on macOS `sandbox_init`, and on both
+closing inherited descriptors and the self-test's probes. No server data reaches it;
+it runs once, before the session starts. Check:
 - `RulesetAttr` and `PathBeneathAttr` match `include/uapi/linux/landlock.h` (the second
   is packed), and the size passed is the struct's;
+- the `extern "C"` block in `src/macos/sys.rs` matches the SDK's declarations:
+  `sandbox_init` and `sandbox_free_error` in `<sandbox.h>`, `_dyld_image_count` and
+  `_dyld_get_image_name` in `<mach-o/dyld.h>`, `bootstrap_port` and
+  `bootstrap_look_up` in `<servers/bootstrap.h>`, `mach_task_self_` and
+  `mach_port_deallocate` in `<mach/mach.h>`;
+- `sandbox_init`'s error string is freed once, with `sandbox_free_error`, and only when
+  it is set;
 - `close_inherited` closes only descriptors without close-on-exec, which no Rust
   object owns (std opens everything with close-on-exec), so no `OwnedFd` is left
-  dangling;
+  dangling; on macOS also only files, sockets, pipes and POSIX shared memory and
+  semaphores, not the kqueues the system's libraries open;
+- the buffer `proc_pidinfo(PROC_PIDLISTFDS)` fills is as long as the size passed, and
+  only the entries it reports writing are read;
 - each probe's pointers are valid for the call, or deliberately null or zero where the
-  kernel refuses before reading them.
+  kernel refuses before reading them, and the port `bootstrap_look_up` returns is
+  deallocated.
 
 ## The Windows crate
 

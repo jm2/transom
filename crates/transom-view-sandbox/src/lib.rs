@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The sandbox Transom's RDP engine helper applies to itself on Linux before it
-//! connects ([#18](https://github.com/jm2/transom/issues/18)): what an exploited
-//! FreeRDP, FFmpeg or OpenSSL in the helper can still reach.
+//! The sandbox Transom's RDP engine helper applies to itself before it connects
+//! ([#18](https://github.com/jm2/transom/issues/18)): what an exploited FreeRDP, FFmpeg
+//! or OpenSSL in the helper can still reach. On Linux it is landlock and seccomp
+//! (below); on macOS, a Seatbelt profile ([macOS](#macos)).
 //!
 //! [`apply`] takes a [`Policy`], the folders a connection shares and the sockets its
-//! devices use, and changes the calling process for good:
+//! devices use, and changes the calling process for good. On Linux:
 //!
 //! 1. **Privileges.** `no_new_privs` (no program it runs gains privileges), not
 //!    dumpable (processes of the same user can't trace it or read its memory, as that
@@ -78,6 +79,20 @@
 //! that applies the sandbox can expose it (the engine helper's `--sandbox-selftest`),
 //! and `scripts/sandbox-check.py` runs it against a fake home directory and session bus.
 //!
+//! # macOS
+//!
+//! [`apply`] closes the descriptors the process inherited, then applies a Seatbelt
+//! profile with `sandbox_init` (ADR 0011), which needs no signature or entitlement:
+//! everything is refused but what the policy and the system's libraries need. Reading
+//! the system's libraries, frameworks and configuration; reading and writing the
+//! shared folders; any host over TCP and UDP, and the DNS resolver (mDNSResponder);
+//! the UNIX sockets and devices the policy lists; and, for sound, Core Audio's
+//! services. Not the home folder, the temporary folders, running a program,
+//! listening, other processes (their arguments and environment, signals), or the
+//! system's other services: the keychain, the pasteboard, the display, preferences,
+//! launching apps. The profile itself is `profile`, and the self-test is
+//! [`selftest::main`], as on Linux.
+//!
 //! On other systems the crate is empty.
 
 #[cfg(target_os = "linux")]
@@ -85,3 +100,13 @@ mod linux;
 
 #[cfg(target_os = "linux")]
 pub use linux::*;
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+pub use macos::*;
+
+// Tested on Unix systems: its paths are Unix paths, which aren't absolute on Windows.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod sbpl;

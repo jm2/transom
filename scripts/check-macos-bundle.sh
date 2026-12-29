@@ -2,13 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Check that the macOS bundle uses its own OpenSSL configuration, CA certificates and
 # legacy provider, and its own GIO modules, never what Homebrew's prefix holds (the
-# paths are compiled into Homebrew's libraries; the launcher redirects them), and that
-# it loads no library from outside the bundle. CI runs it after scripts/build-macos.sh.
+# paths are compiled into Homebrew's libraries; the launcher redirects them), that it
+# loads no library from outside the bundle, and that its engine helper confines itself.
+# CI runs it after scripts/build-macos.sh.
 #
 #   scripts/check-macos-bundle.sh [--hide-homebrew] [APP]   (default dist/Transom.app)
 #
 # It builds build-aux/macos/bundle-check.c, runs it in a copy of the bundle in place of
-# transom-bin, through the bundle's launcher, then runs the real app's --help.
+# transom-bin, through the bundle's launcher, then runs the real app's --help. Last, in
+# the copy, the launcher runs the helper's sandbox self-test (scripts/sandbox-check.py),
+# with the environment the app would give it: the bundle's libraries and OpenSSL files
+# must stay readable, Homebrew's OpenSSL configuration and the rest of the disk not.
 # --hide-homebrew (CI; asks for sudo): first moves /opt/homebrew aside, and puts decoys
 # where Homebrew's libraries look (an OpenSSL configuration that makes loading it fail,
 # a GIO module that can't load), so that using any of them fails the check; puts
@@ -23,7 +27,14 @@ if [[ ${1:-} == --hide-homebrew ]]; then hide=1; shift; fi
 APP=${1:-dist/Transom.app}
 [[ $(uname -s) == Darwin ]] || fail "macOS only"
 [[ -x $APP/Contents/MacOS/Transom ]] || fail "no $APP: run scripts/build-macos.sh first"
+[[ -x $APP/Contents/MacOS/transom-engine ]] \
+    || fail "no engine helper in $APP (Contents/MacOS/transom-engine): scripts/build-macos.sh bundles it"
 F=$APP/Contents/Frameworks
+# The helper, like the app, links only the bundle's libraries and the system's.
+if otool -L "$APP/Contents/MacOS/transom-engine" | tail -n +2 | awk '{ print $1 }' |
+    grep -vE '^(@executable_path/\.\./Frameworks/|/usr/lib/|/System/Library/)'; then
+    fail "the engine helper links a library from outside the bundle (above)"
+fi
 one() { # GLOB → the one file in Frameworks matching it
     local m=("$F"/$1)
     [[ ${#m[@]} == 1 && -f ${m[0]} ]] || fail "expected one $1 in $F"
@@ -93,4 +104,23 @@ status=0
 HOME=$work/home "$APP/Contents/MacOS/Transom" --help > "$work/out" 2>&1 || status=$?
 cat "$work/out"
 (( status == 0 )) && grep -q -- '--password-file' "$work/out" || fail "Transom --help failed (exit $status)"
+
+# The helper's sandbox, through the launcher: in the copy, transom-bin becomes a script
+# that runs the helper, which then has the environment the app passes on (OPENSSL_CONF,
+# OPENSSL_MODULES, SSL_CERT_FILE…; the app keeps those) and finds its libraries in the
+# copy. The system's Python: Homebrew's may be hidden.
+echo "check-macos-bundle: the engine helper's sandbox"
+W=$work/Transom.app/Contents
+cat > "$W/MacOS/transom-bin" <<'SH'
+#!/bin/sh
+exec "$(dirname "$0")/transom-engine" "$@"
+SH
+chmod +x "$W/MacOS/transom-bin"
+targets=(--allow-read "$W/Resources/etc/ssl/cert.pem" --allow-read "$W/Resources/etc/ssl/openssl.cnf"
+    --allow-read "$W/Resources/lib/ossl-modules/legacy.dylib" --allow-read "$W/Frameworks/$crypto"
+    --allow-read "$W/Frameworks/$winpr")
+# Homebrew's OpenSSL configuration (or the decoy in its place) must stay unreadable.
+[[ -f $openssldir/openssl.cnf ]] && targets+=(--deny-read "$openssldir/openssl.cnf")
+/usr/bin/python3 -I scripts/sandbox-check.py "$W/MacOS/Transom" --sandbox-selftest "${targets[@]}" \
+    || fail "the engine helper's sandbox self-test failed (above)"
 echo "check-macos-bundle: ok"

@@ -692,4 +692,20 @@ fn usb_sessions_stay_in_process() {
         .usb
         .push(transom_view_core::devices::UsbSelector::VidPid { vid: 1, pid: 2 });
     assert!(!HelperEngine::supports(&c));
+    assert_eq!(
+        HelperEngine::in_process_reason(&c),
+        Some("it shares USB devices")
+    );
+}
+
+#[test]
+fn on_macos_the_microphone_and_smart_cards_stay_in_process() {
+    for change in [
+        (|c: &mut SessionConfig| c.microphone = true) as fn(&mut SessionConfig),
+        |c| c.redirections.smartcards = true,
+    ] {
+        let mut c = config("fake");
+        change(&mut c);
+        assert_eq!(HelperEngine::supports(&c), !cfg!(target_os = "macos"));
+    }
 }

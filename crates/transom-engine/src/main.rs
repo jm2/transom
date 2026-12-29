@@ -10,7 +10,7 @@
 mod krb5_conf;
 #[cfg(unix)]
 mod policy;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod sandbox;
 
 #[cfg(unix)]
@@ -20,8 +20,9 @@ fn main() -> std::process::ExitCode {
 
     // `transom-engine --sandbox-selftest [TARGETS…]`: apply the sandbox a session that
     // shares nothing gets, then try what it must refuse (scripts/sandbox-check.py, which
-    // scripts/verify.sh runs on the helper).
-    #[cfg(target_os = "linux")]
+    // scripts/verify.sh runs on the helper, and scripts/check-macos-bundle.sh on the
+    // app bundle's).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let mut args = std::env::args_os().skip(1);
         if args.next().is_some_and(|a| a == "--sandbox-selftest") {
@@ -73,7 +74,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut conn = Connection::new(UnixStream::from(sock))?;
 
     let start = conn.read_start()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     sandbox::create_config_dir(&start.config_dir);
     let policy = policy::SandboxPolicy::for_session(
         &start.config,
@@ -101,7 +102,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Confine the process to what `policy` needs, keeping the connection's descriptors
 /// `keep_fds` ([`sandbox::apply`]).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn apply_sandbox(
     policy: &policy::SandboxPolicy,
     keep_fds: &[std::os::fd::RawFd],
@@ -111,7 +112,7 @@ fn apply_sandbox(
 
 /// There is no sandbox for other systems yet, nor a helper in their packages: the
 /// engine runs with the user's full rights.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn apply_sandbox(
     policy: &policy::SandboxPolicy,
     _keep_fds: &[std::os::fd::RawFd],
@@ -125,6 +126,6 @@ fn apply_sandbox(
 
 #[cfg(not(unix))]
 fn main() -> std::process::ExitCode {
-    eprintln!("transom-engine runs only on Linux for now.");
+    eprintln!("transom-engine runs only on Linux and macOS for now.");
     std::process::ExitCode::FAILURE
 }

@@ -48,7 +48,8 @@ reply channels inside prompts, the waker, and passwords.
   examples take `TRANSOM_ENGINE_HELPER=/path`).
 - **During the transition, in-process stays the default.** `TRANSOM_ENGINE=helper`
   makes the app use the helper; the examples take `--helper`. Connections that share
-  USB devices stay in-process (see Deferred). Linux only.
+  USB devices stay in-process (see Deferred). Linux, and since ADR 0011 macOS, where
+  the helper applies a Seatbelt profile instead.
 
 ### The protocol
 
@@ -252,8 +253,9 @@ Arch), and the app itself with `TRANSOM_ENGINE=helper` on screen.
 
 ## Deferred
 
-- **macOS** (an XPC service under App Sandbox, which needs signing) and **Windows** (an
-  AppContainer or low-integrity process, with devices brokered by the app).
+- **Windows** (an AppContainer or low-integrity process, with devices brokered by the
+  app). macOS is ADR 0011: a Seatbelt profile the helper applies itself, which needs no
+  signing; App Sandbox and an XPC service wait for a Developer ID.
 - **Zero-copy video** in helper mode: dmabufs over `SCM_RIGHTS` with a release message.
 - **USB devices.** FreeRDP's URBDRC opens devices itself through libusb. To run in a
   sandbox, it must accept file descriptors the UI opened (`libusb_wrap_sys_device`),
