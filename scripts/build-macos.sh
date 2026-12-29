@@ -8,8 +8,10 @@
 # Contents/Frameworks and referenced as @executable_path/../Frameworks/…; a small
 # launcher (Contents/MacOS/Transom) points GTK, OpenSSL and GIO at Contents/Resources
 # and writes the GDK-Pixbuf loader cache for wherever the app is, then execs
-# transom-bin. Code signing is ad hoc (no Developer ID or notarisation yet, as in the
-# sibling apps). scripts/check-macos-bundle.sh checks the result runs without Homebrew.
+# transom-bin. The engine helper, Contents/MacOS/transom-engine, sits next to it
+# (TRANSOM_ENGINE=helper; ADR 0011). Code signing is ad hoc (no Developer ID or
+# notarisation yet, as in the sibling apps): the helper's sandbox needs no entitlements.
+# scripts/check-macos-bundle.sh checks the result runs without Homebrew.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/lib/build.sh
@@ -22,9 +24,9 @@ Transom — macOS build helper (.app bundle, optional .dmg).
 Usage:
   scripts/build-macos.sh [options]
 
-With no options, checks the build dependencies, builds the release binary with
-Cargo's locked dependency graph, and assembles the relocatable, ad-hoc-signed
-dist/Transom.app. Uses Homebrew's GTK stack (Apple silicon):
+With no options, checks the build dependencies, builds the release binaries (the
+app and its engine helper) with Cargo's locked dependency graph, and assembles the
+relocatable, ad-hoc-signed dist/Transom.app. Uses Homebrew's GTK stack (Apple silicon):
   brew install $FORMULAE
 
 Launch:
@@ -42,8 +44,9 @@ Quick-exit modes (choose at most one):
 
 Packaging:
   --dmg         After the bundle, create dist/Transom.dmg with create-dmg.
-  --no-build    Bundle the binary already built for the target (CI builds it
-                in an earlier step).
+  --no-build    Bundle the binaries already built for the target (CI builds
+                them in an earlier step: cargo build --release --target TARGET
+                -p transom -p transom-engine).
 
 Other:
   -h, --help    Show this help and exit.
@@ -145,10 +148,11 @@ trap 'rm -rf "$work"' EXIT
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 if (( BUILD )); then
-    info "cargo build --release --target $TARGET -p transom"
-    cargo build --release --locked --target "$TARGET" -p transom
+    info "cargo build --release --target $TARGET -p transom -p transom-engine"
+    cargo build --release --locked --target "$TARGET" -p transom -p transom-engine
 fi
 BIN_SRC="target/$TARGET/release/transom"
+HELPER_SRC="target/$TARGET/release/transom-engine"
 [[ -x $BIN_SRC ]] || fail "missing $BIN_SRC"
 if (( RUN )); then
     # Linked against Homebrew's libraries, which find their own data: runs as is.
@@ -157,10 +161,14 @@ if (( RUN )); then
     exec "$BIN_SRC"
 fi
 
+[[ -x $HELPER_SRC ]] \
+    || fail "missing $HELPER_SRC, the engine helper (cargo build --release --locked --target $TARGET -p transom-engine)"
 APP=dist/Transom.app
 C=$APP/Contents
 rm -rf "$APP"; mkdir -p "$C/MacOS" "$C/Frameworks" "$C/Resources/share" "$C/Resources/lib"
 cp "$BIN_SRC" "$C/MacOS/transom-bin"
+# The app runs only the helper next to it (transom-view-ipc).
+cp "$HELPER_SRC" "$C/MacOS/transom-engine"
 cp "$BREW/bin/gdk-pixbuf-query-loaders" "$C/MacOS/"
 printf '%s\t%s\n' "$BREW/bin/gdk-pixbuf-query-loaders" MacOS/gdk-pixbuf-query-loaders >> "$work/binaries"
 
@@ -250,7 +258,7 @@ process() { # BIN: copy its non-system dependencies, rewrite references; echo ne
         install_name_tool -change "$ref" "$fw/$base" "$bin" 2>/dev/null
     done < <(otool -L "$bin" | tail -n +2 | awk '{print $1}')
 }
-queue=("$C/MacOS/transom-bin" "$C/MacOS/gdk-pixbuf-query-loaders")
+queue=("$C/MacOS/transom-bin" "$C/MacOS/transom-engine" "$C/MacOS/gdk-pixbuf-query-loaders")
 while IFS= read -r -d '' l; do
     chmod u+w "$l"; queue+=("$l")
     # A binary like the dylibs: its source must resolve into a Cellar keg (checked in
@@ -407,7 +415,7 @@ SH
 chmod +x "$C/MacOS/Transom"
 
 # Homebrew bottles target the macOS they were built for: declare the newest minimum.
-minos=$(for f in "$C/MacOS/transom-bin" "$C"/Frameworks/*.dylib; do
+minos=$(for f in "$C/MacOS/transom-bin" "$C/MacOS/transom-engine" "$C"/Frameworks/*.dylib; do
             otool -l "$f" | awk '/LC_BUILD_VERSION/{b=1} b&&/minos/{print $2; b=0}'
         done | sort -V | tail -1)
 cat > "$C/Info.plist" <<PLIST
@@ -447,11 +455,11 @@ PLIST
 info "signing (ad hoc)"
 find "$C/Frameworks" "$C/Resources/lib" \( -name '*.dylib' -o -name '*.so' \) -print0 |
     xargs -0 codesign --force --sign -
-codesign --force --sign - "$C/MacOS/gdk-pixbuf-query-loaders" "$C/MacOS/transom-bin"
+codesign --force --sign - "$C/MacOS/gdk-pixbuf-query-loaders" "$C/MacOS/transom-engine" "$C/MacOS/transom-bin"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 # No reference may point outside the bundle (or at Homebrew).
-machos=("$C/MacOS/transom-bin" "$C/MacOS/gdk-pixbuf-query-loaders")
+machos=("$C/MacOS/transom-bin" "$C/MacOS/transom-engine" "$C/MacOS/gdk-pixbuf-query-loaders")
 while IFS= read -r -d '' f; do machos+=("$f"); done \
     < <(find "$C/Frameworks" "$C/Resources/lib" -type f \( -name '*.dylib' -o -name '*.so' \) -print0)
 if otool -L "${machos[@]}" | grep -E "^\s+($BREW|/usr/local|/opt/homebrew|@rpath/)"; then
