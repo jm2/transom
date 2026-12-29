@@ -271,15 +271,16 @@ creates: at most once for each of the four hardware decoders a session can have.
 |---|---|
 | Flatpak | The sandbox: no home directory or host files (folders only through the file chooser), only Transom's own secrets (the Secret portal), device sockets only when you grant them; but see [its limits](#what-the-flatpak-sandbox-doesnt-contain): in an X11 session your other windows, and always the microphone |
 | Android | Android's app sandbox: no other app's data and no files of yours, only what you open in Transom; but the network (and what a VPN reaches), Transom's own saved connections, passwords and trusted certificates (which it could change, to send your next login elsewhere), your clipboard while its window has focus, and the microphone once you allow it |
-| AppImage, .deb, .rpm, Arch, macOS, Windows | Nothing: it runs as you, with your keyring and files |
+| AppImage, .deb, .rpm, Arch, macOS, Windows | Nothing: it runs as you, with your keyring and files (on Linux and macOS, unless you choose [the helper](#the-helpers-sandbox), below) |
 
 This is how other Linux RDP clients (Remmina, GNOME Connections) work too. For servers
 you don't control or don't trust, use the Flatpak, in a Wayland session, or Android.
 
-**In progress: the engine in a helper process.** On Linux, with `TRANSOM_ENGINE=helper`
-in its environment, Transom runs each connection's engine in its own process,
-`transom-engine`, installed next to `transom` in every Linux package ([ADR
-0009](decisions/0009-engine-helper.md)). It isn't the default yet. Before it connects,
+**In progress: the engine in a helper process.** On Linux and macOS, with
+`TRANSOM_ENGINE=helper` in its environment, Transom runs each connection's engine in its
+own process, `transom-engine`, installed next to `transom` in every Linux package and
+in Transom.app ([ADR 0009](decisions/0009-engine-helper.md), [ADR
+0011](decisions/0011-engine-helper-macos.md) for macOS). It isn't the default yet. Before it connects,
 the helper applies the sandbox described [below](#the-helpers-sandbox), with what that
 connection needs: an exploit in it can't read your home folder or `$XDG_RUNTIME_DIR`,
 reach the session bus, the display or your keyring through them, run programs, or trace,
@@ -295,9 +296,12 @@ connection with an error instead of closing Transom, and that everything the hel
 sends is size-checked before Transom acts on it. In this mode H.264 is decoded in
 software where FreeRDP was built with FFmpeg's decoder (not in the Flatpak or the
 AppImage, which get RemoteFX and progressive in this mode instead), and connections that
-share USB devices keep their engine in Transom's process.
+share USB devices keep their engine in Transom's process. On macOS the helper applies a
+Seatbelt profile instead ([below](#the-helpers-sandbox-on-macos)), and connections that
+record from the microphone or share smart cards keep their engine in Transom's process
+too.
 
-Next: making the helper the default on Linux, then the same on macOS and Windows: an
+Next: making the helper the default on Linux and macOS, then the same on Windows: an
 exploited engine would hold one session, not your account.
 [#18](https://github.com/jm2/transom/issues/18) tracks the work.
 
@@ -420,6 +424,41 @@ In the Flatpak, the helper applies the same sandbox on top of Flatpak's. Flatpak
 seccomp filter refuses some calls itself (the kernel keyring, `ptrace`, new user
 namespaces) but not seccomp or landlock, bubblewrap has already set `no_new_privs`, and
 Flatpak's `/etc/resolv.conf` is a link into `/run/host/monitor`.
+
+### The helper's sandbox on macOS
+
+On macOS the helper applies a Seatbelt profile to itself at the same point, with
+`sandbox_init` ([ADR 0011](decisions/0011-engine-helper-macos.md)): the mechanism under
+App Sandbox, without App Sandbox's entitlements, so it works with Transom.app's ad hoc
+signature. The profile refuses everything it doesn't allow, and is written for each
+connection from what it shares. An exploited engine in the helper then:
+
+- **Can't read your files.** It can read the system's libraries, frameworks and
+  configuration (name resolution, Kerberos, time zones), the bundle's libraries, CA
+  certificates and OpenSSL configuration, and FreeRDP's machine-wide folders, and read
+  and write only FreeRDP's folder and the folders the connection shares. Not your home
+  folder or the temporary folders, and it can't run a program. It can see any file's
+  metadata (that a path exists, its size and owner), as on Linux, but not list a
+  folder or read a file.
+- **Can't reach your other programs' services.** It may look up only the services name
+  resolution and the C library need (mDNSResponder, the DNS configuration, user and
+  group names, notifications), and for a connection with sound, Core Audio's. Not the
+  keychain, the pasteboard, the window server, Launch Services, preferences or privacy
+  permissions. The only UNIX sockets it can connect to are mDNSResponder's and those
+  of the connection's devices (CUPS, for printers).
+- **Can't touch your other processes.** Signalling them and reading their arguments
+  and environment are refused. It can't accept connections, and it has none of the
+  descriptors it inherited except its connection to Transom.
+
+What it still has: the network and everything of its session, as on Linux; reading the
+system's world-readable configuration; and, for a connection with sound, Core Audio.
+Connections that record from the microphone or share smart cards don't run in the
+helper on macOS: the microphone's privacy permission and CryptoTokenKit are services
+the sandbox refuses. `sandbox_init` is deprecated, and Apple documents neither it nor
+the profile language for other developers: if a macOS release stops accepting the
+profile, the helper can't start a session and says so, and the connection fails rather
+than running unconfined. The same self-test runs on macOS (`cargo test` and
+`scripts/check-macos-bundle.sh` in CI).
 
 ## Bundled libraries
 

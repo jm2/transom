@@ -19,6 +19,7 @@ references in it are to `7e32f01`.
 | M2 | RD Gateway messages (a dialog); **sharing a folder no longer shares every mounted volume** (a bug since 2026-11-23); the same channels on every attempt; no heartbeats or UDP transport; why the Flatpak and AppImage have no software H.264 | A gateway; Windows servers (auto-detect without rdpdr) |
 | M3 | ADR 0008 (proposed); the view ends a session whose engine thread stops silently | Windows, Server 2025, gnome-remote-desktop reruns with the merged spike |
 | M4 | ADR 0009; `transom-engine`, a helper process per connection with `TRANSOM_ENGINE=helper` (opt-in), sandboxed with `transom-view-sandbox` (landlock, seccomp); `verify.sh` runs its self-test | Shared folders, devices and Kerberos under the sandbox; the AppImage, Flatpak and distribution packages with the helper; the app on screen in helper mode |
+| M6, macOS helper | ADR 0011; the helper on macOS with `TRANSOM_ENGINE=helper`, sandboxed with a Seatbelt profile that needs no signing; in Transom.app; its self-test in `cargo test` and `check-macos-bundle.sh`. Microphone and smart-card sessions stay in process there | Everything on macOS (linted for macOS only; CI runs the tests): a session through the helper, sound, printers, serial ports and shared folders under the profile |
 
 **Still needs the maintainer:**
 
@@ -32,6 +33,15 @@ references in it are to `7e32f01`.
   @@ jobs: (Build .rpm)
   -          cargo build --release --locked -p transom
   +          cargo build --release --locked -p transom -p transom-engine
+  ```
+
+- `.github/workflows/ci.yml` must build the helper for the macOS bundle, which now
+  includes it (`build-macos.sh --no-build` stops without it):
+
+  ```diff
+  @@ jobs: build-macos (Clippy, build and test)
+  -          cargo build --release --locked --target aarch64-apple-darwin -p transom
+  +          cargo build --release --locked --target aarch64-apple-darwin -p transom -p transom-engine
   ```
 
 - ADR 0008's go or no-go; an advisory or point release for the drive-sharing bug; v0.2.2;
@@ -286,9 +296,10 @@ does: fall back to FreeRDP in the helper, and say so in the confirmation dialog?
 - **Signing (#27).** Apple Developer ID, with notarisation and the hardened runtime. Windows
   Authenticode, through a signing service (SignPath's free plan for open-source projects, or
   Azure's) or a certificate. Both need accounts, and Apple's costs money (§5).
-- **#18, phase 2.** On macOS, an XPC service under App Sandbox (it needs the entitlements that
-  signing brings). On Windows, an AppContainer or low-integrity helper, with device access
-  brokered by the app.
+- **#18, phase 2.** On macOS, done without signing: the helper applies a Seatbelt profile
+  to itself (ADR 0011), opt-in as on Linux. App Sandbox or an XPC service, which ADR 0011
+  compares, can follow once there is a Developer ID. On Windows, an AppContainer or
+  low-integrity helper, with device access brokered by the app.
 
 ### Ongoing
 
