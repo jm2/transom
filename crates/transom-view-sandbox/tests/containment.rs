@@ -7,11 +7,19 @@
 //! Without landlock (an old kernel, or a container whose seccomp profile refuses it),
 //! the filesystem checks are skipped with a message, unless
 //! `TRANSOM_SANDBOX_REQUIRE_LANDLOCK=1`.
+//!
+//! On macOS the same is done for Seatbelt (`containment/macos.rs`).
 
 fn main() {
     #[cfg(target_os = "linux")]
     linux::main();
+    #[cfg(target_os = "macos")]
+    macos::main();
 }
+
+#[cfg(target_os = "macos")]
+#[path = "containment/macos.rs"]
+mod macos;
 
 #[cfg(target_os = "linux")]
 mod linux {

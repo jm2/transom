@@ -1,6 +1,6 @@
 [package]
 name = "transom-view-sandbox"
-description = "The Linux sandbox transom-view's RDP engine helper applies to itself: landlock, seccomp, no inherited descriptors"
+description = "The sandbox transom-view's RDP engine helper applies to itself: landlock and seccomp on Linux, Seatbelt on macOS"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,13 @@ rustix = { version = "1.1", default-features = false, features = ["fs", "process
 # seccompiler: compiles the seccomp filter to BPF and installs it (rust-vmm, as used by
 # Firecracker); pure Rust, its only dependency is libc, no build script.
 seccompiler = "0.5"
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# libc: listing and closing inherited descriptors (proc_pidinfo, fcntl) and the
+# self-test's probes (kill, sysctl), with macOS's types and constants; the same crate as
+# on Linux, already in the tree.
+libc = "0.2"
 thiserror.workspace = true
 
 [[test]]
