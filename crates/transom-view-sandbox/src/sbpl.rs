@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The macOS sandbox's profile: the text `sandbox_init` compiles, in SBPL (Seatbelt's
 //! profile language, a Scheme dialect that Apple doesn't document). Everything here is
-//! plain text, so it builds and is tested on every system; `macos` applies it.
+//! plain text, so it builds and is tested on Linux too; `macos` applies it.
 //!
 //! The profile refuses everything (`deny default`) and then allows, by path, by service
 //! name and by kind of network address, what [`Rules`] lists: nothing else is allowed.

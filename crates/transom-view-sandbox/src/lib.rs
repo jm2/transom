@@ -107,5 +107,6 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
-#[cfg(any(target_os = "macos", test))]
+// Tested on Unix systems: its paths are Unix paths, which aren't absolute on Windows.
+#[cfg(any(target_os = "macos", all(test, unix)))]
 mod sbpl;
