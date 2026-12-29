@@ -646,7 +646,7 @@ impl MainWindow {
 
     /// While a remote session has keyboard focus, application and tab shortcuts and
     /// F10 go to the remote (Ctrl+Q, Ctrl+N, Ctrl+Tab… are common there; macOS keeps
-    /// its ⌘ app shortcuts, which the remote doesn't need). A few
+    /// its ⌘ app shortcuts, and the remote gets those keys from ⌃). A few
     /// mstsc-style chords stay local, caught in the capture phase before the session
     /// sees them: Ctrl+Alt+Enter / Ctrl+Alt+Break toggle fullscreen, Ctrl+Alt+End sends
     /// Ctrl+Alt+Del, Ctrl+Alt+Home moves keyboard focus out of the session to the
@@ -673,7 +673,7 @@ impl MainWindow {
                 .and_then(|v| v.get::<bool>())
                 .unwrap_or(true);
             let to_remote = in_session && pass;
-            // macOS shortcuts use ⌘, which the remote doesn't need: keep them.
+            // macOS keeps its ⌘ shortcuts; the remote gets those keys from ⌃.
             let app_off = to_remote && !crate::app::SHORTCUTS_STAY_LOCAL;
             if let Some(app) = win.application() {
                 for (action, accels) in app_shortcuts() {
