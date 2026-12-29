@@ -332,12 +332,22 @@ the helper added 0.6 to 3.1 points of a core while the screen changed, and at mo
   Without a udev record it worked the same; without `/dev/bus/usb`, and in the plain
   container with no USB at all, libusb started and found nothing, under the sandbox as
   without it.
+- **FreeRDP's URBDRC in the sandboxed helper**, with the same fake device (its node a
+  regular file) and a throwaway xrdp: the real helper gave FreeRDP `addr:1:2`, and
+  URBDRC, loaded once the session was up, found the device through libusb and
+  registered it; the session ran 15 s and closed normally, as in-process. xrdp never
+  opens the channel, so nothing was transferred. When libusb couldn't find the device
+  (libudev refusing the fake sysfs, which isn't one), FreeRDP crashed in both: the
+  in-process test program died of `SIGSEGV`, while in the helper the session ended
+  with "the engine process stopped unexpectedly (signal: 11 (SIGSEGV))". A session
+  whose USB selector matches no attached device runs in the helper without the
+  channel (`a_session_that_shares_usb_devices_runs_in_the_helper`).
 
 **Not verified here:** hardware video decoding itself (no GPU: VA-API in the sandboxed
 helper and the UI's import of its dmabufs haven't run, nor has
-`scripts/hwdec-check.sh` in helper mode); a real USB device, FreeRDP's URBDRC under the
-sandbox, and `scripts/usb-check.sh` in helper mode (no USB here, and neither xrdp nor
-GNOME Remote Desktop offers the channel); macOS and Windows (no helper there); the
+`scripts/hwdec-check.sh` in helper mode); a real USB device, URBDRC under the sandbox
+past registering a device, and `scripts/usb-check.sh` in helper mode (no USB here, and
+neither xrdp nor GNOME Remote Desktop offers the channel); macOS and Windows (no helper there); the
 packages' builds (Flatpak, AppImage, .deb, .rpm, Arch); and the app itself with
 `TRANSOM_ENGINE=helper` on screen.
 

@@ -34,6 +34,31 @@ fn a_session_runs_in_the_helper_and_ends_with_the_engines_reason() {
 }
 
 #[test]
+fn a_session_that_shares_usb_devices_runs_in_the_helper() {
+    let dir = Dir::new("usb");
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut c = config(port);
+    // A device that isn't attached: the sandbox opens no node, FreeRDP no channel.
+    c.redirections
+        .usb
+        .push(transom_view_core::devices::UsbSelector::VidPid {
+            vid: 0xfff0,
+            pid: 0xfff0,
+        });
+    let (sink, rx) = sink();
+    let handle = helper(&dir).connect(c, sink).expect("the helper started");
+    match disconnected(&rx) {
+        DisconnectReason::Network(_) => {}
+        other => panic!("not a network error: {other:?}"),
+    }
+    assert!(handle.finished().wait(WAIT), "the helper exited");
+}
+
+#[test]
 fn closing_the_session_stops_the_helper() {
     let dir = Dir::new("close");
     // A server that accepts and never answers: the engine waits in the connection.
