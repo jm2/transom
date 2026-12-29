@@ -103,7 +103,9 @@ fn run_check(
         .env("TMP", &folder)
         .stdin(OwnedHandle::from(File::open("NUL")?))
         .stdout(out_w);
-    for name in ["SystemRoot", "SystemDrive", "windir"] {
+    // LOCALAPPDATA: CreateProcessW needs it to start an AppContainer process
+    // (ERROR_ENVVAR_NOT_FOUND otherwise), and points it at the profile's folder.
+    for name in ["SystemRoot", "SystemDrive", "windir", "LOCALAPPDATA"] {
         if let Some(v) = std::env::var_os(name) {
             cmd.env(name, v);
         }

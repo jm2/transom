@@ -94,6 +94,9 @@ const KEEP_ENV: &[&str] = &[
     "SystemRoot",
     "SystemDrive",
     "windir",
+    // CreateProcessW needs it in the block to start an AppContainer process (it fails
+    // with ERROR_ENVVAR_NOT_FOUND otherwise), and points it at the profile's folder.
+    "LOCALAPPDATA",
     // FreeRDP doesn't start without a home folder, though the helper can't open it.
     "USERPROFILE",
     // Locale and time zone.

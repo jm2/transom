@@ -72,6 +72,9 @@ list:
   parameters, and from logging off or shutting down (the `JOB_OBJECT_UILIMIT_*` limits).
 - **An environment of a short list** (`client/windows.rs`, `KEEP_ENV`): logging,
   `SystemRoot`, `SystemDrive` and `windir` (Windows' own DLLs look for them),
+  `LOCALAPPDATA` (`CreateProcessW` fails with `ERROR_ENVVAR_NOT_FOUND` without it when
+  it starts an AppContainer process, and points it at the profile's folder; Chromium's
+  sandbox keeps it for the same reason),
   `USERPROFILE` (FreeRDP won't create its settings without a home folder, though the
   helper can't open it), the locale and time zone, and a CA bundle and OpenSSL
   configuration the user chose. `TEMP` and `TMP` point into its own folder. Not `PATH`:
