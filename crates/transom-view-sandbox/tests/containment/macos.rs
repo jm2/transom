@@ -37,6 +37,10 @@ pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: &[(&str, Test)] = &[
         ("files", files),
+        (
+            "a_read_only_folder_with_one_to_write",
+            a_read_only_folder_with_one_to_write,
+        ),
         ("network", network),
         ("unix_sockets_when_listed", unix_sockets_when_listed),
         ("mach_services", mach_services),
@@ -239,6 +243,15 @@ fn child(scenario: &str) {
         }
     };
     match scenario {
+        "config_folder" => {
+            let cfg = config_folder(&dir, sandbox);
+            apply_if(&Policy {
+                read_only: vec![cfg.clone()],
+                read_write: vec![cfg.join("licenses")],
+                ..Policy::default()
+            });
+            config_folder_answers(&cfg);
+        }
         "files" => {
             apply_if(&Policy {
                 read_write: vec![dir.join("rw")],
@@ -486,6 +499,99 @@ fn files(f: &Fixture) {
     if control.get("sys_zoneinfo") == "ok" {
         a.ok("sys_zoneinfo");
     }
+}
+
+/// FreeRDP's folder as the helper has it: read, written only in its licence cache.
+/// Nothing may end up beside the certificate it stores (in a fresh copy each run).
+fn a_read_only_folder_with_one_to_write(f: &Fixture) {
+    let control = f.run("config_folder", false);
+    for name in CONFIG_FOLDER_WRITES {
+        control.ok(name);
+    }
+    assert_eq!(control.get("planted"), "true");
+    let a = f.run("config_folder", true);
+    for name in ["licence_write", "licence_replace", "stored_read"] {
+        a.ok(name);
+    }
+    for name in CONFIG_FOLDER_WRITES {
+        a.refused(name);
+    }
+    assert_eq!(a.get("planted"), "false");
+}
+
+/// What `config_folder_answers` tries that the sandbox must refuse.
+const CONFIG_FOLDER_WRITES: [&str; 8] = [
+    "cfg_create",
+    "server_create",
+    "certs_mkdir",
+    "stored_write",
+    "link_in",
+    "symlink_in",
+    "move_in",
+    "licences_replace",
+];
+
+/// A FreeRDP folder of its own for this run (before the sandbox): a licence cache, and
+/// a server certificate it stores.
+fn config_folder(dir: &Path, sandbox: bool) -> PathBuf {
+    let cfg = dir.join(format!("cfg-{}-{sandbox}", std::process::id()));
+    let _ = fs::remove_dir_all(&cfg);
+    fs::create_dir_all(cfg.join("licenses")).unwrap();
+    fs::create_dir_all(cfg.join("server")).unwrap();
+    fs::write(cfg.join("server/known.pem"), "a certificate").unwrap();
+    cfg
+}
+
+/// Write the licence cache, and try to put a file where FreeRDP looks for the
+/// certificates it trusts.
+fn config_folder_answers(cfg: &Path) {
+    let licences = cfg.join("licenses");
+    let server = cfg.join("server");
+    let licence = licences.join("a.cal");
+    say("licence_write", answer(fs::write(&licence, "a licence")));
+    // FreeRDP writes a new licence beside the old and moves it into place.
+    say(
+        "licence_replace",
+        answer(
+            fs::write(licences.join("a.cal.new"), "a new one")
+                .and_then(|()| fs::rename(licences.join("a.cal.new"), &licence)),
+        ),
+    );
+    say("stored_read", answer(fs::read(server.join("known.pem"))));
+    say("cfg_create", answer(probe::create_file_in(cfg)));
+    say("server_create", answer(probe::create_file_in(&server)));
+    say("certs_mkdir", answer(fs::create_dir(cfg.join("certs"))));
+    say(
+        "stored_write",
+        answer(
+            fs::OpenOptions::new()
+                .append(true)
+                .open(server.join("known.pem")),
+        ),
+    );
+    say(
+        "link_in",
+        answer(fs::hard_link(&licence, server.join("linked.pem"))),
+    );
+    say(
+        "symlink_in",
+        answer(std::os::unix::fs::symlink(
+            &licence,
+            server.join("symlink.pem"),
+        )),
+    );
+    say(
+        "move_in",
+        answer(fs::rename(&licence, server.join("moved.pem"))),
+    );
+    say(
+        "licences_replace",
+        answer(fs::rename(&licences, cfg.join("moved"))),
+    );
+    let planted = ["linked.pem", "symlink.pem", "moved.pem"]
+        .iter()
+        .any(|f| server.join(f).symlink_metadata().is_ok());
+    say("planted", planted);
 }
 
 fn network(f: &Fixture) {

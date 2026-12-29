@@ -204,7 +204,8 @@ property-tested with random input, and has a fuzz target.
 ### Containment
 
 The helper computes a `SandboxPolicy` for the session before it connects: the folders
-shared as drives (read-write), FreeRDP's own configuration folder, serial ports and USB
+shared as drives (read-write), FreeRDP's own configuration folder (read; written only in
+its licence cache, and its printers' settings when printers are shared), serial ports and USB
 devices, the GPU for hardware decoding, the pcscd, CUPS and PulseAudio sockets when the
 profile uses them, and the Kerberos ticket cache. `run()` in
 `crates/transom-engine/src/main.rs` applies it with `transom-view-sandbox` (landlock,
@@ -213,8 +214,16 @@ connection's) after the session is read and before the engine connects, while th
 process still has one thread; failing to apply it fails the session.
 `crates/transom-engine/src/sandbox.rs` maps the one onto the other:
 
-- FreeRDP's configuration folder is created first (mode 0700): once sandboxed, FreeRDP
-  may write in it but not create it.
+- FreeRDP's configuration folder and the folders it writes in are created first (mode
+  0700): once sandboxed, FreeRDP may write in those but create nothing. The folder
+  itself is only read. FreeRDP trusts, without asking, a server certificate stored in
+  its `server` folder and CA certificates in its `certs` folder. Transom never has it
+  store one (its trust store decides, ADR 0001), so one there would have been put there
+  by a compromised helper, for a later session (in a helper or in the app) to trust. A
+  link or a file in a writable folder's place is replaced by a folder first: on macOS a
+  helper may replace the folder it writes in, and the sandbox resolves links. Windows
+  gives each helper a FreeRDP folder of its own instead, and removes `server` and
+  `certs` from it (ADR 0010).
 - A path the session lists that isn't there (a shared folder or serial port that's gone,
   a socket whose service isn't running, a ticket cache never created) is left out and
   logged, rather than failing the session: FreeRDP couldn't use it either.
@@ -264,7 +273,9 @@ Even sandboxed, the helper has what the session needs:
 - the USB devices the session shares, which it can send anything, as the server can;
 - with hardware decoding, the GPU's render node: no display or mode setting, but the
   GPU driver's ioctls, which are kernel code;
-- the network.
+- the network;
+- FreeRDP's licence cache, which later sessions read: a licence it writes there is
+  parsed by the FreeRDP of a later session to the same server.
 
 It doesn't have the saved passwords of other connections, the trust store, the user's
 files beyond the shared folders, or the display. Two of those depend on the kernel, as

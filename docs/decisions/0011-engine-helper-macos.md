@@ -163,8 +163,10 @@ fallback, with its fixed entitlements and its trouble with shared folders.
   `OPENSSL_CONF`, `KRB5_CONFIG` and `TZDIR` name, `/dev/random`, `/dev/urandom` and
   `/dev/zero`, and FreeRDP's machine-wide folders when they exist (in Homebrew's
   prefix on macOS);
-- reading and writing: FreeRDP's configuration folder and the shared folders; a
-  Kerberos ticket cache in a file;
+- reading: FreeRDP's configuration folder; reading and writing: its licence cache
+  (and its printers' settings when printers are shared), the shared folders, and a
+  Kerberos ticket cache in a file. Not the folders where FreeRDP keeps the
+  certificates it trusts without asking (ADR 0009, Containment);
 - devices: `/dev/null` and the shared serial ports;
 - the network: connecting to any host over IP, the resolver's socket
   (`/private/var/run/mDNSResponder`) and the UNIX sockets the session's devices use

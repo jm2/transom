@@ -6,7 +6,7 @@
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
-use crate::policy::SandboxPolicy;
+use crate::policy::{SandboxPolicy, WRITABLE_CONFIG_FOLDERS};
 
 /// The sandbox's policy for a session that needs `session`, keeping the connection's
 /// descriptors `keep_fds` open.
@@ -15,16 +15,17 @@ use crate::policy::SandboxPolicy;
 /// (on macOS, resolves) every path it is given and refuses one that's missing, though
 /// FreeRDP couldn't use it either (a shared folder or a serial port that's gone, a
 /// socket whose service isn't running, a ticket cache that was never created).
-/// FreeRDP's configuration folder is created first ([`create_config_dir`]) so that it
-/// is there.
+/// FreeRDP's configuration folder and the folders it writes in are created first
+/// ([`create_config_dir`]) so that they are there; the folder itself is only read.
 #[cfg(target_os = "linux")]
 pub fn policy(session: &SandboxPolicy, keep_fds: &[RawFd]) -> transom_view_sandbox::Policy {
     transom_view_sandbox::Policy {
         read_write: present(&session.read_write, "a file or folder the session uses"),
         read_only: present(
             &session
-                .read_only
+                .config_dir
                 .iter()
+                .chain(&session.read_only)
                 .cloned()
                 .chain(own_files())
                 .collect::<Vec<_>>(),
@@ -49,9 +50,15 @@ pub fn policy(session: &SandboxPolicy, keep_fds: &[RawFd]) -> transom_view_sandb
         .into_iter()
         .filter(|p| p.exists())
         .collect();
+    let read_only: Vec<PathBuf> = session
+        .config_dir
+        .iter()
+        .chain(&session.read_only)
+        .cloned()
+        .collect();
     transom_view_sandbox::Policy {
         read_write: present(&session.read_write, "a file or folder the session uses"),
-        read_only: present(&session.read_only, "a file the session reads")
+        read_only: present(&read_only, "a file the session reads")
             .into_iter()
             .chain(machine_wide)
             .collect(),
@@ -129,16 +136,30 @@ fn bundle_contents(exe: &Path) -> Option<PathBuf> {
     in_bundle.then(|| contents.to_owned())
 }
 
-/// Create FreeRDP's configuration folder (mode 0700) if it isn't there: once the
-/// sandbox is applied FreeRDP can write in it, but not create it.
+/// Create FreeRDP's configuration folder and the folders it writes in
+/// ([`WRITABLE_CONFIG_FOLDERS`]), mode 0700, where they aren't there: once the sandbox
+/// is applied FreeRDP can write in those, but create nothing.
+///
+/// A link or a file in one's place is replaced by a folder. On macOS a helper may
+/// replace a folder it writes in (Seatbelt's rule for a folder covers its name too),
+/// and the sandbox resolves links: a link to the `server` folder would let the next
+/// session's helper write where FreeRDP keeps the certificates it trusts.
 pub fn create_config_dir(dir: &Path) {
     use std::os::unix::fs::DirBuilderExt;
-    if let Err(e) = std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-    {
-        tracing::warn!(dir = %dir.display(), "couldn't create FreeRDP's configuration folder: {e}");
+    for folder in WRITABLE_CONFIG_FOLDERS {
+        let path = dir.join(folder);
+        if path.symlink_metadata().is_ok_and(|m| !m.is_dir())
+            && let Err(e) = std::fs::remove_file(&path)
+        {
+            tracing::warn!(path = %path.display(), "couldn't remove what's in a FreeRDP folder's place: {e}");
+        }
+        if let Err(e) = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)
+        {
+            tracing::warn!(dir = %dir.display(), "couldn't create FreeRDP's configuration folder: {e}");
+        }
     }
 }
 
@@ -177,7 +198,15 @@ mod tests {
             ..SandboxPolicy::default()
         };
         let p = policy(&session, &[7, 8]);
-        assert_eq!(p.read_write, [dir]);
+        assert_eq!(p.read_write, std::slice::from_ref(&dir));
+        // FreeRDP's folder is only read.
+        let config = SandboxPolicy {
+            config_dir: Some(dir.clone()),
+            ..SandboxPolicy::default()
+        };
+        let c = policy(&config, &[]);
+        assert!(c.read_write.is_empty());
+        assert_eq!(c.read_only[0], dir);
         assert!(p.unix_sockets.is_empty());
         assert_eq!(p.devices, [PathBuf::from("/dev/null")]);
         assert_eq!(p.keep_fds, [7, 8]);
@@ -213,8 +242,33 @@ mod tests {
         let base = std::env::temp_dir().join(format!("transom-engine-test-{}", std::process::id()));
         let dir = base.join("FreeRDP");
         create_config_dir(&dir);
-        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let modes: Vec<u32> = std::iter::once(dir.clone())
+            .chain(WRITABLE_CONFIG_FOLDERS.map(|f| dir.join(f)))
+            .map(|p| mode(&p))
+            .collect();
         std::fs::remove_dir_all(&base).unwrap();
-        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(modes, [0o700; 3]);
+    }
+
+    #[test]
+    fn a_link_in_a_writable_folders_place_becomes_a_folder() {
+        let base = std::env::temp_dir().join(format!("transom-engine-link-{}", std::process::id()));
+        let dir = base.join("FreeRDP");
+        std::fs::create_dir_all(dir.join("server")).unwrap();
+        std::fs::write(dir.join("server/known.pem"), "a certificate").unwrap();
+        std::os::unix::fs::symlink(dir.join("server"), dir.join("licenses")).unwrap();
+        std::fs::write(dir.join("printers"), "a file").unwrap();
+        create_config_dir(&dir);
+        let real = |f: &str| {
+            std::fs::symlink_metadata(dir.join(f))
+                .unwrap()
+                .file_type()
+                .is_dir()
+        };
+        let (licences, printers) = (real("licenses"), real("printers"));
+        let kept = dir.join("server/known.pem").exists();
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(licences && printers && kept);
     }
 }

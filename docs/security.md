@@ -359,8 +359,9 @@ nothing can undo it. An exploited engine in the helper then:
 
 - **Can't read your files.** Landlock lets it read the system's libraries and the
   configuration FreeRDP's libraries read (name resolution, OpenSSL and the CA
-  certificates, Kerberos, time zones, its own `/proc` entry), and read and write only
-  FreeRDP's folder and the folders the connection shares. Not your home folder,
+  certificates, Kerberos, time zones, its own `/proc` entry) and FreeRDP's folder, and
+  write only FreeRDP's licence cache and the folders the connection shares: not where
+  FreeRDP keeps the certificates it would trust without asking. Not your home folder,
   `$XDG_RUNTIME_DIR`, `/tmp` or other processes' `/proc` entries, and it can't run a
   program.
 - **Has only the devices its connection uses.** The serial ports it shares; the USB
@@ -459,8 +460,9 @@ connection from what it shares. An exploited engine in the helper then:
 
 - **Can't read your files.** It can read the system's libraries, frameworks and
   configuration (name resolution, Kerberos, time zones), the bundle's libraries, CA
-  certificates and OpenSSL configuration, and FreeRDP's machine-wide folders, and read
-  and write only FreeRDP's folder and the folders the connection shares. Not your home
+  certificates and OpenSSL configuration, FreeRDP's machine-wide folders and its own
+  folder, and write only FreeRDP's licence cache and the folders the connection shares
+  (as on Linux). Not your home
   folder or the temporary folders, and it can't run a program. It can see any file's
   metadata (that a path exists, its size and owner), as on Linux, but not list a
   folder or read a file.

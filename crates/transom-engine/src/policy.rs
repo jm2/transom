@@ -14,9 +14,17 @@ use transom_view_core::video::VideoDecode;
 /// uses. Computed from the profile, so the sandbox is no wider than the session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SandboxPolicy {
-    /// Files and folders the session reads and writes: FreeRDP's configuration folder,
-    /// drives shared with the server, and a Kerberos ticket cache kept on disk (it
-    /// stores the tickets it gets for the server there).
+    /// FreeRDP's configuration folder, which the session reads but writes only in its
+    /// [`WRITABLE_CONFIG_FOLDERS`] (in `read_write`). FreeRDP trusts, without asking, a
+    /// server certificate stored in its `server` folder and CA certificates in its
+    /// `certs` folder; Transom never has it store one (its own trust store decides,
+    /// ADR 0001), so one there would have been put there by a helper, for a later
+    /// session, in a helper or in the app, to trust.
+    pub config_dir: Option<PathBuf>,
+    /// Files and folders the session reads and writes: FreeRDP's licence cache (and,
+    /// sharing printers, its printers' settings), drives shared with the server, and a
+    /// Kerberos ticket cache kept on disk (it stores the tickets it gets for the server
+    /// there).
     pub read_write: Vec<PathBuf>,
     /// Files and folders the session only reads beyond the sandbox's base (libraries,
     /// name resolution, TLS trust, Kerberos' configuration): what the libraries read
@@ -119,6 +127,11 @@ const CUPS: &str = "/private/var/run/cupsd";
 /// The character device major of USB devices' usbfs nodes (`USB_DEVICE_MAJOR`).
 const USB_DEVICE_MAJOR: u32 = 189;
 
+/// The folders of FreeRDP's configuration folder that it writes in: its licence cache
+/// (always), and its printers' settings (when printers are shared).
+/// `sandbox::create_config_dir` creates them, since a sandboxed FreeRDP can't.
+pub const WRITABLE_CONFIG_FOLDERS: [&str; 2] = ["licenses", "printers"];
+
 impl SandboxPolicy {
     /// What `config` needs, for redirections as [`devices::usable`] leaves them (the
     /// engine drops the same ones).
@@ -127,8 +140,11 @@ impl SandboxPolicy {
         // against the USB devices attached when the helper started).
         let (r, _) = devices::usable_with(&config.redirections, &env.usb_devices);
         let audio = config.audio == AudioMode::Local;
+        let [licences, printers] = WRITABLE_CONFIG_FOLDERS.map(|f| config_dir.join(f));
         let mut p = Self {
-            read_write: std::iter::once(config_dir.to_owned())
+            config_dir: Some(config_dir.to_owned()),
+            read_write: std::iter::once(licences)
+                .chain(r.printers.then_some(printers))
                 .chain(r.drives.iter().map(|d| d.path.clone()))
                 .collect(),
             devices: r.serial_ports.iter().map(|s| s.path.clone()).collect(),
@@ -371,10 +387,13 @@ mod tests {
             Path::new("/cfg"),
             &Env::default(),
         );
+        // Read, and written only in the licence cache: not where FreeRDP keeps the
+        // certificates it trusts.
         assert_eq!(
             p,
             SandboxPolicy {
-                read_write: vec!["/cfg".into()],
+                config_dir: Some("/cfg".into()),
+                read_write: vec!["/cfg/licenses".into()],
                 ..Default::default()
             }
         );
@@ -420,7 +439,12 @@ mod tests {
         // the pcsc and cups sockets, smart cards and printers would be too.)
         assert_eq!(
             p.read_write,
-            [PathBuf::from("/cfg"), dir, "/tmp/krb5cc_1000".into()]
+            [
+                PathBuf::from("/cfg/licenses"),
+                "/cfg/printers".into(),
+                dir,
+                "/tmp/krb5cc_1000".into()
+            ]
         );
         assert_eq!(p.devices, [PathBuf::from("/dev/null")]);
         if devices::flatpak_sockets().is_none() {
@@ -518,7 +542,10 @@ mod tests {
         let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
         assert_eq!(
             p.read_write,
-            [PathBuf::from("/cfg"), "/run/user/1000/krb5cc".into()]
+            [
+                PathBuf::from("/cfg/licenses"),
+                "/run/user/1000/krb5cc".into()
+            ]
         );
         assert!(!p.kernel_keyring && p.unix_sockets.is_empty());
         // One that Kerberos 1.22 and later skip: that cache, and the usual ones too.
@@ -529,7 +556,10 @@ mod tests {
         let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &both);
         assert_eq!(
             p.read_write[..2],
-            [PathBuf::from("/cfg"), "/run/user/1000/krb5cc".into()]
+            [
+                PathBuf::from("/cfg/licenses"),
+                "/run/user/1000/krb5cc".into()
+            ]
         );
         assert!(p.kernel_keyring);
         // KRB5CCNAME wins.
@@ -539,7 +569,7 @@ mod tests {
         };
         let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &env);
         assert_eq!(p.unix_sockets, [PathBuf::from(KCM)]);
-        assert_eq!(p.read_write, [PathBuf::from("/cfg")]);
+        assert_eq!(p.read_write, [PathBuf::from("/cfg/licenses")]);
     }
 
     #[test]
@@ -549,7 +579,7 @@ mod tests {
         let p = SandboxPolicy::for_session(&c, Path::new("/cfg"), &Env::default());
         // KEYRING: can't be checked from here; the others only if they exist.
         assert!(p.kernel_keyring);
-        assert_eq!(p.read_write[0], PathBuf::from("/cfg"));
+        assert_eq!(p.read_write[0], PathBuf::from("/cfg/licenses"));
         let mut k = c.clone();
         k.kerberos = false;
         let none = SandboxPolicy::for_session(&k, Path::new("/cfg"), &Env::default());

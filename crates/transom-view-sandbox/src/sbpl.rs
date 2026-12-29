@@ -54,7 +54,7 @@ pub(crate) struct Rules {
     pub code: Vec<PathBuf>,
     /// Read: the system's data and configuration, and what the policy reads.
     pub read_only: Vec<PathBuf>,
-    /// Read and write: FreeRDP's folder, the folders a connection shares.
+    /// Read and write: FreeRDP's licence cache, the folders a connection shares.
     pub read_write: Vec<PathBuf>,
     /// Read, write and ioctl, those files alone: serial ports, and `/dev/null`.
     pub devices: Vec<PathBuf>,
@@ -207,7 +207,7 @@ pub(crate) fn write(rules: &Rules) -> Result<String, (PathBuf, Unwritable)> {
     p.comment("Data and configuration it reads.");
     p.allow("file-read*", &paths("subpath", &rules.read_only)?);
     p.allow("file-read*", &paths("literal", &rules.read_files)?);
-    p.comment("FreeRDP's folder and the folders the connection shares.");
+    p.comment("FreeRDP's licence cache and the folders the connection shares.");
     p.allow(
         "file-read* file-write*",
         &paths("subpath", &rules.read_write)?,
