@@ -6,7 +6,9 @@
 ; Registers the rdp: URL scheme and .rdp files (Microsoft's connection files).
 ; Installing for all users, locks down FreeRDP's machine-wide configuration folder
 ; ([Code], LockFolder), and the install folder if it isn't in Program Files ([Code],
-; LockInstallFolder).
+; LockInstallFolder). Lets AppContainers read the install folder and that configuration
+; folder, as Program Files does: the engine's helper process, bin\transom-engine.exe,
+; runs in one (docs/decisions/0010-engine-helper-windows.md).
 ;
 ; Preprocessor defines (iscc /D…):
 ;   AppVersion        Cargo package version, e.g. "0.1.0"
@@ -64,7 +66,7 @@ PrivilegesRequiredOverridesAllowed=commandline dialog
 DisableDirPage=auto
 DisableProgramGroupPage=auto
 CloseApplications=yes
-CloseApplicationsFilter=transom.exe
+CloseApplicationsFilter=transom.exe,transom-engine.exe
 ChangesAssociations=yes
 SetupLogging=yes
 #if TargetArch == "arm64"
@@ -174,7 +176,8 @@ end;
 // ProgramData, and a folder an administrator makes there inherits permissions that
 // let every account add files to it. So, installing for all users, make each of the
 // three folders belong to Administrators, inheriting nothing, with full control for
-// Administrators and SYSTEM and read access for Users. One that already exists
+// Administrators and SYSTEM and read access for Users and for ALL APPLICATION PACKAGES
+// (the engine's helper reads them from its AppContainer). One that already exists
 // (another account may have made it first) gets the same owner and permissions; what
 // is in it keeps its own, so Transom still refuses a file another account put there.
 // A link in a folder's place is removed first, and icacls runs with /L: the
@@ -194,15 +197,16 @@ begin
 end;
 
 // Dir (a folder) belongs to Administrators, inherits nothing, and gives full control
-// to Administrators and SYSTEM and read access to Users; what is in it inherits that,
-// unless it has permissions of its own.
+// to Administrators and SYSTEM and read access to Users and to every AppContainer (ALL
+// APPLICATION PACKAGES, S-1-15-2-1, as Program Files does: the engine's helper runs in
+// one); what is in it inherits that, unless it has permissions of its own.
 function LockPermissions(const Dir: String): Boolean;
 begin
   // Owner first, so that a previous owner loses its implicit right to change the
   // permissions; /reset drops entries added to the folder itself.
   Result := Icacls(Dir, '/setowner *S-1-5-32-544') and Icacls(Dir, '/reset') and
     Icacls(Dir, '/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F ' +
-      '*S-1-5-32-545:(OI)(CI)RX');
+      '*S-1-5-32-545:(OI)(CI)RX *S-1-15-2-1:(OI)(CI)RX');
   if Result then
     Log('Locked ' + Dir);
 end;
@@ -368,8 +372,19 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Base: String;
 begin
-  if (CurStep <> ssPostInstall) or not IsAdminInstallMode then
+  if CurStep <> ssPostInstall then
     Exit;
+  // Installed for one user (in their profile, which AppContainers can't read): let
+  // every AppContainer read and run Transom's files, as Program Files does, so that the
+  // engine's helper (bin\transom-engine.exe) can start in one. Nothing in the folder is
+  // secret.
+  if not IsAdminInstallMode then
+  begin
+    if not Icacls(ExpandConstant('{app}'), '/grant *S-1-15-2-1:(OI)(CI)RX') then
+      Log('The engine helper (TRANSOM_ENGINE=helper) won''t start: AppContainers can''t read ' +
+        ExpandConstant('{app}'));
+    Exit;
+  end;
   Base := ExpandConstant('{commonappdata}\Transom');
   if not (LockFolder(Base) and LockFolder(Base + '\FreeRDP') and
           LockFolder(Base + '\FreeRDP\WinPR')) then
