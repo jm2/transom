@@ -43,8 +43,8 @@ FreeRDP keeps its files.
 
 ### Starting it
 
-`transom_view_win32::sandbox::Command` (the only new `unsafe`, in the crate that already
-holds Transom's Win32 calls) starts the helper with `CreateProcessW` and an attribute
+`transom_view_win32::sandbox::Command` (in the crate that already holds Transom's Win32
+calls) starts the helper with `CreateProcessW`, without a console, and an attribute
 list:
 
 - **`PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`:** the AppContainer and its two
@@ -89,13 +89,14 @@ app does.
 
 Two processes in the same AppContainer can open each other (the default DACL of an
 AppContainer's processes grants its package SID full access), and two sessions'
-helpers hold different passwords. So each running helper gets an AppContainer to itself: one of 32 profiles,
-`io.github.jm2.Transom.Engine.0` to `.31`, created on first use and kept. A profile
-is taken by opening its lock file, `%LOCALAPPDATA%\Transom\engine-slots\<n>.lock`, with
-no sharing, held until the helper has been killed and waited for; the user's other
-Transom processes, in this Windows session or another, see it taken, and the holder's
-exit releases it, however it exits. An AppContainer can't open that folder. A 33rd
-session at once fails with an error that says so.
+helpers hold different passwords. So each running helper gets an AppContainer to
+itself: one of 32 profiles, `io.github.jm2.Transom.Engine.0` to `.31`, created on first
+use and kept. A profile is taken by opening its lock file,
+`%LOCALAPPDATA%\Transom\engine-slots\<n>.lock`, with no sharing, held until the helper
+has been killed and waited for; the user's other Transom processes, in this Windows
+session or another, see it taken, and the holder's exit releases it, however it exits.
+An AppContainer can't open that folder. A 33rd session at once fails with an error that
+says so.
 
 The profile's folder holds the helper's FreeRDP folder (`AC\FreeRDP`, FreeRDP's
 `ConfigPath`) and its temporary files (`AC\Temp`), in place of the app's FreeRDP folder,
@@ -115,7 +116,8 @@ that profile, so before each session the app, while no process runs in the conta
 
 ### The transport: two anonymous pipes
 
-Windows has no socketpair. The UI creates two anonymous pipes (256 KiB each), one per
+Windows has no socketpair (and Rust's standard library no UNIX sockets there). The UI
+creates two anonymous pipes (256 KiB each), one per
 direction, and gives the helper one end of each; their handle values go on its command
 line (`--ipc READ WRITE`, in hexadecimal), which is all argv holds. Passwords cross in
 the first message, as on Linux, never on argv or in the environment. Nothing is named,
@@ -124,10 +126,11 @@ for the package SID, and a check of who connected.
 
 `transom_view_ipc::pipe::Stream` puts the two ends behind the socket's interface the
 protocol code uses (`Read`, `Write`, `try_clone`, `shutdown`), so `client.rs` and
-`helper.rs` change only in a type name. Shutting a pipe stream down has to wake a thread
-blocked in `ReadFile` or `WriteFile` on it, which closing the handle doesn't do; `Stream`
-records which threads are in a call, cancels their I/O (`CancelSynchronousIo`) until
-they leave, then closes the handle. A read after shutdown returns end-of-file, a write
+`helper.rs` are the same on both but for the file descriptors that cross only on Unix
+(video frames' dmabufs, on Linux): nothing but bytes crosses the pipes. Shutting a
+pipe stream down has to wake a thread blocked in `ReadFile` or `WriteFile` on it, which
+closing the handle doesn't do; `Stream` records which threads are in a call, cancels
+their I/O (`CancelSynchronousIo`) until they leave, then closes the handle. A read after shutdown returns end-of-file, a write
 `BrokenPipe`, as a socket's do. The helper duplicates the handles it inherited rather
 than adopting them, so a wrong value can't make it close something else; the inherited
 originals stay open until it exits, so the UI sees end-of-file when the helper exits or
@@ -202,7 +205,8 @@ Checked here (Linux, cross-compiling; no Windows machine):
   profile's folder**, links to elsewhere included (unit tests).
 - **Every `unsafe` block has its `SAFETY` note** (`scripts/unsafe-inventory.py`).
 
-Only Windows can verify, and the tests are written to (none has run yet):
+Only Windows can verify, and the tests are written to; CI's Windows jobs run them with
+the rest (`cargo test --workspace`), and none has run yet:
 
 - `cargo test -p transom-view-win32 --test appcontainer` (`harness = false`): copies
   itself and its DLLs to a temporary folder that ALL APPLICATION PACKAGES may read and
