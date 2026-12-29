@@ -132,10 +132,12 @@ impl HelperEngine {
         Ok(dir.join(HELPER_NAME))
     }
 
-    /// Whether a session can run in the helper. Sessions that share USB devices can't
-    /// yet: FreeRDP opens them itself (ADR 0009, Deferred).
+    /// Whether a session can run in the helper. On Linux, every session can: the
+    /// helper's sandbox lets FreeRDP open the USB devices a session shares (ADR 0009,
+    /// Containment). Elsewhere, sessions that share USB devices stay in-process for
+    /// now: the helper hasn't been tried with them there.
     pub fn supports(config: &SessionConfig) -> bool {
-        config.redirections.usb.is_empty()
+        cfg!(target_os = "linux") || config.redirections.usb.is_empty()
     }
 
     fn spawn(&self, config: &SessionConfig) -> Result<(UnixStream, Child), EngineError> {

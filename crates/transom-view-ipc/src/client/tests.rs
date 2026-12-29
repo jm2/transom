@@ -691,13 +691,13 @@ fn the_helper_gets_only_the_environment_it_needs() {
 }
 
 #[test]
-fn usb_sessions_stay_in_process() {
+fn usb_sessions_run_in_the_helper_on_linux() {
     let mut c = config("fake");
     assert!(HelperEngine::supports(&c));
     c.redirections
         .usb
         .push(transom_view_core::devices::UsbSelector::VidPid { vid: 1, pid: 2 });
-    assert!(!HelperEngine::supports(&c));
+    assert_eq!(HelperEngine::supports(&c), cfg!(target_os = "linux"));
 }
 
 // ---- video frames --------------------------------------------------------------------
