@@ -1,6 +1,7 @@
 # 0009 — The engine in a helper process (Linux)
 
-- Status: accepted (step 1 of #18: the process split and its sandbox, opt-in)
+- Status: accepted (step 1 of #18: the process split and its sandbox, opt-in; hardware
+  video and USB devices in the helper since)
 - Date: 2026-12-27
 
 ## Context
@@ -47,14 +48,14 @@ reply channels inside prompts, the waker, and passwords.
   passwords. Tests and the examples name theirs (`HelperEngine::with_helper`; the
   examples take `TRANSOM_ENGINE_HELPER=/path`).
 - **During the transition, in-process stays the default.** `TRANSOM_ENGINE=helper`
-  makes the app use the helper; the examples take `--helper`. Connections that share
-  USB devices stay in-process (see Deferred). Linux, and since ADR 0011 macOS, where
-  the helper applies a Seatbelt profile instead.
+  makes the app use the helper; the examples take `--helper`. Linux, and since ADR 0011
+  macOS, where the helper applies a Seatbelt profile instead.
 
 ### The protocol
 
 `transom-view-ipc` holds both sides of it. It has no `unsafe` (the workspace denies it)
-and brings no new crate into the tree (it uses `zeroize`, which came with `secrecy`).
+and brings no new crate into the tree (it uses `zeroize`, which came with `secrecy`,
+and on Linux `rustix`, which the helper already used).
 
 - **Framing:** a `u32` length, a `u8` message type, then the body. Every type has a hard
   size cap, checked before its body is read: 64 bytes for most, 64 KiB for text, 4 MiB
@@ -78,14 +79,15 @@ What crosses, and how:
 | `SessionConfig`, with `SecretString` passwords | Once, in the first message (`Start`); never on argv or in the environment. The buffers that held it are zeroed. |
 | `connect`'s `Result` | `Started`, the helper's first message: `connect` waits for it (10 s at most), so an invalid host or an outdated FreeRDP is still an error from `connect`, as in-process |
 | `SharedFrame` (`Arc<Mutex<FrameData>>`) | The UI keeps its own `SharedFrame`; the helper sends the damaged pixels (`Pixels`, then `FrameUpdate`; below) |
-| `VideoUpdate` (dmabuf fds and a keepalive) | Nothing: the helper decodes H.264 in software (below) |
+| `VideoUpdate` (dmabuf fds and a keepalive) | Each layer in `FrameUpdate`, its frame's dmabufs as file descriptors with the message; the UI's keepalive sends `VideoRelease` back when the view drops the frame (below) |
 | `AuthRequest`, `CertPrompt`, `GatewayMessage` (a `SyncSender` inside) | The request with an id; the UI makes its own reply channel and sends the answer back (`AuthReply`, `CertReply`, `GatewayReply`). Dropping the request answers "cancel", "reject" or "decline", as in-process |
 | `Waker::wake` | Nothing: commands go straight to the socket |
 | `Waker::abort` | `Disconnect` crosses as a command, and the helper aborts FreeRDP itself. The UI also starts a deadline (5 s): a helper still running then is killed |
 | `Finished` | Set when the helper process has exited and been reaped |
 
-No file descriptors cross in this version. When they do (dmabufs, USB devices), they go
-with rustix's `sendmsg`/`recvmsg` and `SCM_RIGHTS`, which are safe functions.
+The only file descriptors that cross are video frames' dmabufs, from the helper to the
+UI, with rustix's `sendmsg`/`recvmsg` and `SCM_RIGHTS`, which are safe functions. USB
+devices don't cross: the helper opens them itself (Containment).
 
 ### Frames
 
@@ -130,12 +132,27 @@ three ways to move pixels between processes, against the in-process copy:
   second, on top of decoding). If it shows in profiles, the next step is the packed
   memfd for large updates only, keeping small ones inline.
 
-**Hardware video: software decoding in the helper, for now.** In helper mode the UI asks
-for `VideoDecode::Software`, and the helper drops any video layers. Passing VA-API's
-dmabufs back needs `SCM_RIGHTS`, a release message in place of the `keepalive`, and the
-GPU's render node in the helper's sandbox. Nothing here has a GPU to test that on, so it
-is deferred. Builds without FFmpeg's software H.264 (the Flatpak and the AppImage today)
-get RemoteFX and progressive in helper mode, not H.264.
+**Hardware video: the decoded frames cross as dmabufs.** The helper decodes H.264 on the
+GPU as the in-process engine does (the session's `VideoDecode` setting holds in both),
+and VA-API's surfaces go to the UI without a copy:
+
+- **A frame update carries its video layers**: each one's surface, origin and region
+  (at most 256 disjoint rectangles), and, unless the layer is removed, its frame: an id,
+  its size, format, modifier, and each plane's offset and stride. At most 16 layers go
+  in one message (more go as several, with the damage on the last).
+- **The planes' dmabufs go with the message**, one descriptor per plane, attached to its
+  first byte. The UI reads exactly one message's bytes at a time, so the descriptors
+  that arrive while it reads a message are that message's; it receives them with
+  close-on-exec set, and at most 64 per message (truncated control data ends the
+  session). A message that brings more or fewer descriptors than its frames have planes
+  ends the session.
+- **The helper keeps each frame it sent**, and with it the VA-API surface, until the UI
+  sends `VideoRelease` with its id. The UI's keepalive for the frame is a guard that
+  sends the release when the view drops it (from a thread of its own, so dropping never
+  waits on the socket). While the socket is busy, frame updates merge in the helper's
+  `EventQueue` as before: a frame replaced before it was sent was never the UI's, and
+  is released at once. When the session ends, the helper exits and the kernel frees
+  whatever was still held.
 
 ### The helper is untrusted
 
@@ -151,7 +168,21 @@ defends against. Every message from it is bounded before the UI acts on it:
   area in bytes; `FrameUpdate` damage is at most `MAX_DAMAGE_RECTS` rectangles, each
   clipped to the UI's own frame;
 - a pointer image is at most 512×512, with exactly its size in bytes;
-- at most 4 prompts wait for the user at once.
+- at most 4 prompts wait for the user at once;
+- a video frame must pass `remote_desktop_size_ok`, be NV12 with two planes (what the
+  engine exports), and come with a dmabuf for each plane (checked with `fstatfs`: a
+  memfd, a socket or a file isn't one); each plane, at its offset and stride, must fit
+  in the buffer's size (`lseek` to its end), with a stride no narrower than a row; a
+  layer's region must be disjoint rectangles within the coordinates the view allows;
+- the UI holds at most 32 of a helper's video frames at once (`MAX_HELD_FRAMES`). The
+  view keeps one per layer and the engine has at most four decoders, so an honest
+  helper stays far below; one that goes past it is flooding the UI with descriptors and
+  GPU memory, and the session ends. Releasing the oldest instead would let the helper
+  reuse a surface the view may still show, for no gain.
+
+A dmabuf stays shared with the helper after the checks: it can change the pixels while
+the UI shows them, which changes only the picture. Its layout is what the GPU driver
+trusts when the UI imports it, and that is what is checked.
 
 Anything else ends the session with an error and kills the helper. The decoder is
 property-tested with random input, and has a fuzz target.
@@ -173,13 +204,14 @@ property-tested with random input, and has a fuzz target.
 ### Containment
 
 The helper computes a `SandboxPolicy` for the session before it connects: the folders
-shared as drives (read-write), FreeRDP's own configuration folder, serial ports, the
-pcscd, CUPS and PulseAudio sockets when the profile uses them, and the Kerberos ticket
-cache. `run()` in `crates/transom-engine/src/main.rs` applies it with
-`transom-view-sandbox` (landlock, seccomp, no new privileges, no capabilities, no
-inherited descriptors but the connection's) after the session is read and before the
-engine connects, while the process still has one thread; failing to apply it fails the
-session. `crates/transom-engine/src/sandbox.rs` maps the one onto the other:
+shared as drives (read-write), FreeRDP's own configuration folder, serial ports and USB
+devices, the GPU for hardware decoding, the pcscd, CUPS and PulseAudio sockets when the
+profile uses them, and the Kerberos ticket cache. `run()` in
+`crates/transom-engine/src/main.rs` applies it with `transom-view-sandbox` (landlock,
+seccomp, no new privileges, no capabilities, no inherited descriptors but the
+connection's) after the session is read and before the engine connects, while the
+process still has one thread; failing to apply it fails the session.
+`crates/transom-engine/src/sandbox.rs` maps the one onto the other:
 
 - FreeRDP's configuration folder is created first (mode 0700): once sandboxed, FreeRDP
   may write in it but not create it.
@@ -188,6 +220,34 @@ session. `crates/transom-engine/src/sandbox.rs` maps the one onto the other:
   logged, rather than failing the session: FreeRDP couldn't use it either.
 - The helper's own `lib` and `share` folders (the parent of its `bin`) are readable as
   well: the AppImage's libraries are in its mount, outside the sandbox's system paths.
+- **Hardware video decoding** (any `VideoDecode` but `Software`): the render node FFmpeg
+  opens (the first of `/dev/dri/renderD128` to `renderD135` there is) for reading,
+  writing and device ioctls (landlock ABI 5; before it, ioctls on a device aren't
+  restricted); `/dev/dri` to list, where libdrm finds the GPU's nodes; the GPU's own
+  folder in sysfs (`/sys/class/drm/renderD…/device`, resolved), read-only, where libdrm
+  reads what the device is; and `/etc/libva.conf` and `/etc/drirc` where they exist.
+  The drivers are under `/usr` or `LIBVA_DRIVERS_PATH` (the Flatpak's GL extensions),
+  which the sandbox reads. Without a render node there's no grant, and the engine goes
+  without hardware decoding, as it would in-process. NVIDIA's VA-API driver, which
+  opens `/dev/nvidia*`, isn't covered, nor is Mesa's shader cache in the home folder;
+  what else a driver reads hasn't been seen, with no GPU here (Verification).
+- **USB devices**: the helper lists the attached devices before it confines itself, as
+  the in-process engine does (input devices, hubs and devices the user can't write to
+  stay local), and the sandbox grants each shared one's node in `/dev/bus/usb` for
+  reading, writing and ioctls; its folder in sysfs (from `/sys/dev/char/189:N`) and
+  udev's record of it (`/run/udev/data/c189:N`), read-only; and `/sys/bus`,
+  `/sys/class` and `/dev/bus/usb` to list, where libudev and libusb look for devices.
+  libusb under the sandbox finds the shared devices and no other: the rest have no
+  readable folder. The seccomp filter already allows the uevent netlink socket libusb
+  watches for hotplug. The helper hands FreeRDP the devices by bus address, not by
+  vendor and product ID, so it opens exactly those: a matching device plugged in during
+  the session isn't covered, and FreeRDP 3 crashes on a device it can't open
+  (`udev_free` on `udev_init`'s failure path). For the same reason a device whose sysfs
+  folder can't be found is left out. One unplugged and plugged in again gets a new
+  address, and stays local until the session is reconnected.
+- **Listing a folder** (devices, above) is landlock's `READ_DIR` alone: the names in it
+  and in the folders beneath, not the files' contents. Device nodes no longer open
+  `/sys/devices` and `/sys/dev/char` along with them.
 
 `transom-engine --sandbox-selftest` applies the policy of a session that shares nothing
 and then tries what it must refuse; `scripts/verify.sh` runs it through
@@ -201,6 +261,9 @@ Even sandboxed, the helper has what the session needs:
   folders the profile shares;
 - the session's passwords (server and RD Gateway);
 - with Kerberos, the ticket cache: tickets for other services, too;
+- the USB devices the session shares, which it can send anything, as the server can;
+- with hardware decoding, the GPU's render node: no display or mode setting, but the
+  GPU driver's ioctls, which are kernel code;
 - the network.
 
 It doesn't have the saved passwords of other connections, the trust store, the user's
@@ -247,20 +310,61 @@ The UI side here renders nothing: these are the engine and the transport. Run fo
 the helper added 0.6 to 3.1 points of a core while the screen changed, and at most
 0.4 ms to the median key-to-frame time.
 
-**Not verified here:** hardware video decoding (no GPU; it is off in helper mode), macOS
-and Windows (no helper there), the packages' builds (Flatpak, AppImage, .deb, .rpm,
-Arch), and the app itself with `TRANSOM_ENGINE=helper` on screen.
+- **Video frames** (no GPU here, so with stand-ins): memfds take the place of dmabufs
+  in the tests, which accept tmpfs for that. A frame crosses the socket with its
+  descriptors, the UI sees the helper's bytes through them, and dropping the frame
+  sends its release; descriptors stay with their message when it is read in parts; a
+  frame replaced while the socket is busy is released without being sent. Scripted
+  helpers that send too few or too many descriptors, another format, an oversized
+  frame, a plane outside its buffer, a socket as the buffer, an overlapping region, or
+  more frames than the UI holds all end the session. The property tests and the fuzz
+  target cover video layers, and check that no message claims more than 64
+  descriptors.
+- **The sandbox's grants:** policy tests against fake `/dev`, `/sys`, `/run` and `/etc`
+  folders (the first render node, the GPU's PCI folder, the configuration files; the
+  shared USB devices and only those); a containment test that a folder listed only can
+  be listed, with its subfolders, and its files not read.
+- **libusb under the sandbox** (libusb 1.0.29 built with udev, the build container, the
+  helper's policy code applied by a scratch program): in a privileged container with a
+  fake sysfs on tmpfs, a udev record and a node per device, for a session that shares
+  one of two devices, libusb listed exactly that one and opened it. With the nodes as
+  character devices with no driver behind them (the kernel here has no USB), opening
+  the shared one got `ENXIO` from the kernel, past landlock, and the other `EACCES`.
+  Without a udev record it worked the same; without `/dev/bus/usb`, and in the plain
+  container with no USB at all, libusb started and found nothing, under the sandbox as
+  without it.
+- **FreeRDP's URBDRC in the sandboxed helper**, with the same fake device (its node a
+  regular file) and a throwaway xrdp: the real helper gave FreeRDP `addr:1:2`, and
+  URBDRC, loaded once the session was up, found the device through libusb and
+  registered it; the session ran 15 s and closed normally, as in-process. xrdp never
+  opens the channel, so nothing was transferred. When libusb couldn't find the device
+  (libudev refusing the fake sysfs, which isn't one), FreeRDP crashed in both: the
+  in-process test program died of `SIGSEGV`, while in the helper the session ended
+  with "the engine process stopped unexpectedly (signal: 11 (SIGSEGV))". A session
+  whose USB selector matches no attached device runs in the helper without the
+  channel (`a_session_that_shares_usb_devices_runs_in_the_helper`).
+
+**Not verified here:** hardware video decoding itself (no GPU: VA-API in the sandboxed
+helper and the UI's import of its dmabufs haven't run, nor has
+`scripts/hwdec-check.sh` in helper mode); a real USB device, URBDRC under the sandbox
+past registering a device, and `scripts/usb-check.sh` in helper mode (no USB here, and
+neither xrdp nor GNOME Remote Desktop offers the channel); macOS and Windows (no helper there); the
+packages' builds (Flatpak, AppImage, .deb, .rpm, Arch); and the app itself with
+`TRANSOM_ENGINE=helper` on screen.
 
 ## Deferred
 
 - **Windows** (an AppContainer or low-integrity process, with devices brokered by the
   app). macOS is ADR 0011: a Seatbelt profile the helper applies itself, which needs no
   signing; App Sandbox and an XPC service wait for a Developer ID.
-- **Zero-copy video** in helper mode: dmabufs over `SCM_RIGHTS` with a release message.
-- **USB devices.** FreeRDP's URBDRC opens devices itself through libusb. To run in a
-  sandbox, it must accept file descriptors the UI opened (`libusb_wrap_sys_device`),
-  which is an upstream patch. Until then, connections that share USB devices run
-  in-process even when the helper is chosen.
+- **USB devices plugged in during a session**, in helper mode. The sandbox can only
+  grant devices that are there when it is applied. Taking new ones needs the UI to open
+  them and pass the descriptors, and FreeRDP's URBDRC to take a descriptor
+  (`libusb_wrap_sys_device`), which is an upstream patch. Until then, a device plugged
+  in (or back in) during a session is shared from the next connection on.
+- **USB devices in the macOS helper**: sessions that share USB devices stay in-process
+  there (ADR 0011).
+- **VA-API drivers that need more than a render node** (NVIDIA's), if they matter.
 - **A shared-memory transfer** for large updates, if the copies show in profiles.
 - **Making the helper the default**, once the sandbox is applied and every check
   script passes through it.

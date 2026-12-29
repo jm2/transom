@@ -93,6 +93,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let engine = FreeRdpEngine::new(start.config_dir);
+    // FreeRDP opens the USB devices the sandbox lets it open, and no other.
+    #[cfg(target_os = "linux")]
+    let engine = engine.with_usb_addresses(policy.usb.iter().map(|d| (d.bus, d.address)));
     if !conn.run(&engine, start.config)? {
         // The engine thread didn't stop; exiting takes it down.
         return Err("the engine didn't stop".into());

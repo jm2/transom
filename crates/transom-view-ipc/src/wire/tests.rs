@@ -17,6 +17,40 @@ fn rect() -> impl Strategy<Value = Rect> {
         .prop_map(|(x, y, w, h)| Rect::new(x, y, w.min(u32::MAX - x), h.min(u32::MAX - y)))
 }
 
+fn video_layer() -> impl Strategy<Value = VideoLayer> {
+    let plane =
+        (any::<u32>(), any::<u32>()).prop_map(|(offset, stride)| VideoPlane { offset, stride });
+    let frame = (
+        any::<u64>(),
+        any::<u32>(),
+        any::<u32>(),
+        any::<u32>(),
+        any::<u64>(),
+        proptest::collection::vec(plane, 1..=MAX_PLANES),
+    )
+        .prop_map(|(id, width, height, fourcc, modifier, planes)| VideoFrame {
+            id,
+            width,
+            height,
+            fourcc,
+            modifier,
+            planes,
+        });
+    (
+        any::<u16>(),
+        any::<u32>(),
+        any::<u32>(),
+        proptest::option::of(frame),
+        proptest::collection::vec(rect(), 0..8),
+    )
+        .prop_map(|(surface, x, y, frame, region)| VideoLayer {
+            surface,
+            origin: (x, y),
+            frame,
+            region,
+        })
+}
+
 fn scale() -> impl Strategy<Value = ScaleFactors> {
     (any::<u32>(), any::<u32>()).prop_map(|(desktop, device)| ScaleFactors { desktop, device })
 }
@@ -278,6 +312,7 @@ fn to_helper() -> impl Strategy<Value = ToHelper> {
         }),
         (any::<u32>(), any::<bool>())
             .prop_map(|(id, accept)| ToHelper::GatewayReply { id, accept }),
+        any::<u64>().prop_map(|id| ToHelper::VideoRelease { id }),
     ]
 }
 
@@ -340,8 +375,11 @@ fn from_helper_frames() -> impl Strategy<Value = Vec<u8>> {
             ][s as usize]
         )),
         (size(), scale()).prop_map(|(desktop, scale)| FromHelper::Connected { desktop, scale }),
-        proptest::collection::vec(rect(), 0..=MAX_DAMAGE_RECTS)
-            .prop_map(|damage| FromHelper::FrameUpdate { damage }),
+        (
+            proptest::collection::vec(rect(), 0..=MAX_DAMAGE_RECTS),
+            proptest::collection::vec(video_layer(), 0..4)
+        )
+            .prop_map(|(damage, video)| FromHelper::FrameUpdate { damage, video }),
         LazyJust::new(|| FromHelper::VideoReset),
         size().prop_map(FromHelper::DesktopResized),
         LazyJust::new(|| FromHelper::Pointer(PointerEvent::Hidden)),
@@ -536,12 +574,22 @@ proptest! {
 }
 
 fn check_bounds(m: &FromHelper<'_>) {
+    assert!(m.fds() <= MAX_FDS);
     match m {
         FromHelper::Pixels { rect, data, .. } => {
             assert_eq!(data.len() as u64, rect.area() * 4);
             assert!(data.len() <= MAX_PIXEL_BYTES);
         }
-        FromHelper::FrameUpdate { damage } => assert!(damage.len() <= MAX_DAMAGE_RECTS),
+        FromHelper::FrameUpdate { damage, video } => {
+            assert!(damage.len() <= MAX_DAMAGE_RECTS);
+            assert!(video.len() <= MAX_VIDEO_LAYERS);
+            for l in video {
+                assert!(l.region.len() <= MAX_LAYER_RECTS);
+                if let Some(f) = &l.frame {
+                    assert!((1..=MAX_PLANES).contains(&f.planes.len()));
+                }
+            }
+        }
         FromHelper::Pointer(PointerEvent::Image(p)) => {
             assert!(p.size.width <= MAX_POINTER_SIDE && p.size.height <= MAX_POINTER_SIDE);
             assert_eq!(p.bgra.len(), (p.size.width * p.size.height * 4) as usize);
@@ -730,6 +778,7 @@ fn a_rectangle_too_large_to_have_pixels_is_rejected() {
 fn a_rectangle_whose_edge_overflows_is_rejected() {
     let mut frame = encode_from(FromHelper::FrameUpdate {
         damage: vec![Rect::new(1, 1, 1, 1)],
+        video: Vec::new(),
     });
     // x = u32::MAX with width 1.
     frame[HEADER + 4..][..4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -742,7 +791,10 @@ fn a_rectangle_whose_edge_overflows_is_rejected() {
 #[test]
 fn counts_are_checked_before_allocating() {
     // A damage list claiming 2^32 - 1 rectangles in a few bytes.
-    let mut frame = encode_from(FromHelper::FrameUpdate { damage: Vec::new() });
+    let mut frame = encode_from(FromHelper::FrameUpdate {
+        damage: Vec::new(),
+        video: Vec::new(),
+    });
     frame[HEADER..][..4].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(matches!(
         decode_from_helper(&frame),
@@ -807,4 +859,163 @@ fn every_message_type_has_a_cap_within_the_largest() {
             }
         }
     }
+}
+
+fn nv12(id: u64) -> VideoFrame {
+    VideoFrame {
+        id,
+        width: 64,
+        height: 48,
+        fourcc: u32::from_le_bytes(*b"NV12"),
+        modifier: 0,
+        planes: vec![
+            VideoPlane {
+                offset: 0,
+                stride: 64,
+            },
+            VideoPlane {
+                offset: 64 * 48,
+                stride: 64,
+            },
+        ],
+    }
+}
+
+fn layer(surface: u16, frame: Option<VideoFrame>, region: Vec<Rect>) -> VideoLayer {
+    VideoLayer {
+        surface,
+        origin: (8, 16),
+        frame,
+        region,
+    }
+}
+
+#[test]
+fn a_frame_update_names_a_descriptor_per_plane() {
+    let msg = FromHelper::FrameUpdate {
+        damage: vec![Rect::new(0, 0, 4, 4)],
+        video: vec![
+            layer(1, Some(nv12(7)), vec![Rect::new(0, 0, 64, 48)]),
+            layer(2, None, vec![Rect::new(0, 0, 8, 8)]),
+            layer(3, Some(nv12(8)), vec![Rect::new(0, 0, 8, 8)]),
+            layer(4, None, Vec::new()),
+        ],
+    };
+    assert_eq!(msg.fds(), 4);
+    let frame = encode_from(msg);
+    match decode_from_helper(&frame).unwrap() {
+        FromHelper::FrameUpdate { video, .. } => {
+            assert_eq!(
+                video[0],
+                layer(1, Some(nv12(7)), vec![Rect::new(0, 0, 64, 48)])
+            );
+            assert_eq!(video[3], layer(4, None, Vec::new()));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    // Nothing else brings any.
+    assert_eq!(FromHelper::VideoReset.fds(), 0);
+    assert_eq!(
+        FromHelper::FrameUpdate {
+            damage: Vec::new(),
+            video: vec![layer(1, None, Vec::new())],
+        }
+        .fds(),
+        0
+    );
+}
+
+#[test]
+fn video_layers_are_bounded() {
+    // More layers, planes or region rectangles than allowed: not encoded.
+    let mut out = Vec::new();
+    let many = FromHelper::FrameUpdate {
+        damage: Vec::new(),
+        video: vec![layer(1, None, Vec::new()); MAX_VIDEO_LAYERS + 1],
+    };
+    assert!(many.encode(&mut out).is_err());
+    let mut wide = nv12(1);
+    wide.planes = vec![
+        VideoPlane {
+            offset: 0,
+            stride: 0
+        };
+        MAX_PLANES + 1
+    ];
+    let planes = FromHelper::FrameUpdate {
+        damage: Vec::new(),
+        video: vec![layer(1, Some(wide), Vec::new())],
+    };
+    assert!(planes.encode(&mut out).is_err());
+    let rects = (0..=MAX_LAYER_RECTS as u32)
+        .map(|i| Rect::new(i, 0, 1, 1))
+        .collect();
+    let region = FromHelper::FrameUpdate {
+        damage: Vec::new(),
+        video: vec![layer(1, None, rects)],
+    };
+    assert!(region.encode(&mut out).is_err());
+    assert!(out.is_empty());
+
+    // The most of everything fits the type's cap.
+    let full = (0..MAX_LAYER_RECTS as u32)
+        .map(|i| Rect::new(i, 0, 1, 1))
+        .collect::<Vec<_>>();
+    let mut most = nv12(1);
+    most.planes = vec![
+        VideoPlane {
+            offset: 0,
+            stride: 0
+        };
+        MAX_PLANES
+    ];
+    let biggest = FromHelper::FrameUpdate {
+        damage: vec![Rect::new(0, 0, 1, 1); MAX_DAMAGE_RECTS],
+        video: vec![layer(1, Some(most), full); MAX_VIDEO_LAYERS],
+    };
+    assert_eq!(biggest.fds(), MAX_FDS);
+    let frame = encode_from(biggest);
+    assert_eq!(
+        frame.len() - HEADER,
+        body_cap(Direction::FromHelper, frame[4]).unwrap()
+    );
+    assert!(decode_from_helper(&frame).is_ok());
+}
+
+#[test]
+fn a_frame_without_planes_is_rejected() {
+    let mut frame = encode_from(FromHelper::FrameUpdate {
+        damage: Vec::new(),
+        video: vec![layer(1, Some(nv12(1)), Vec::new())],
+    });
+    // The plane count: after damage (4), layer count (4), surface, origin and the
+    // frame flag (11), id, size, fourcc and modifier (28).
+    let at = HEADER + 4 + 4 + 11 + 28;
+    assert_eq!(frame[at..][..4], 2u32.to_le_bytes());
+    frame[at..][..4].copy_from_slice(&0u32.to_le_bytes());
+    // (The planes' bytes are now left over, but the count is checked first.)
+    assert_eq!(
+        decode_from_helper(&frame).unwrap_err(),
+        DecodeError::Invalid("video frame without planes")
+    );
+    frame[at..][..4].copy_from_slice(&(MAX_PLANES as u32 + 1).to_le_bytes());
+    assert!(matches!(
+        decode_from_helper(&frame),
+        Err(DecodeError::Limit {
+            what: "video frame planes",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_release_crosses() {
+    let mut frame = Vec::new();
+    ToHelper::VideoRelease { id: u64::MAX - 1 }
+        .encode(&mut frame)
+        .unwrap();
+    assert!(matches!(
+        decode_to_helper(&frame),
+        Ok(ToHelper::VideoRelease { id }) if id == u64::MAX - 1
+    ));
 }

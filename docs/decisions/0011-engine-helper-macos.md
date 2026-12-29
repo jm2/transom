@@ -174,8 +174,9 @@ in the UI.
 ### What stays in process on macOS
 
 `HelperEngine::in_process_reason` keeps three kinds of session in the app's process even
-with `TRANSOM_ENGINE=helper`: those that share USB devices, as everywhere (ADR 0009),
-and on macOS those that record from the microphone or share smart cards. Recording
+with `TRANSOM_ENGINE=helper`: those that share USB devices (the Linux helper takes the
+devices attached when it starts, ADR 0009; the macOS one hasn't been tried with them),
+and those that record from the microphone or share smart cards. Recording
 goes through Core Audio and the microphone's privacy permission (tccd), and smart
 cards through CryptoTokenKit's services; allowing those would give the helper what the
 sandbox is for keeping from it, and an ad hoc signature can't hold the permission

@@ -32,6 +32,7 @@ pub fn policy(session: &SandboxPolicy, keep_fds: &[RawFd]) -> transom_view_sandb
         ),
         unix_sockets: present(&session.unix_sockets, "a socket the session uses"),
         devices: present(&session.devices, "a device the session uses"),
+        list_only: present(&session.list_only, "a folder the session lists"),
         keep_fds: keep_fds.to_vec(),
         kernel_keyring: session.kernel_keyring,
     }

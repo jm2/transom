@@ -18,7 +18,7 @@ references in it are to `7e32f01`.
 | M1 | Hardware H.264 off for the session at its first failure; at most 5 redirections; the redirected computer named in the tab; FreeRDP's server and gateway passwords cleared once signed in; libsecret's binary calls. Windows: `transom-view-win32`, the clipboard race and concealed formats (#21), the folder walk by handle and file identity, no WER dumps, the installer folder's ACL | All of the Windows part (built and linted for Windows only); VA-API; the gateway's passwords; the tab title in the app |
 | M2 | RD Gateway messages (a dialog); **sharing a folder no longer shares every mounted volume** (a bug since 2026-11-23); the same channels on every attempt; no heartbeats or UDP transport; why the Flatpak and AppImage have no software H.264 | A gateway; Windows servers (auto-detect without rdpdr) |
 | M3 | ADR 0008 (proposed); the view ends a session whose engine thread stops silently | Windows, Server 2025, gnome-remote-desktop reruns with the merged spike |
-| M4 | ADR 0009; `transom-engine`, a helper process per connection with `TRANSOM_ENGINE=helper` (opt-in), sandboxed with `transom-view-sandbox` (landlock, seccomp); `verify.sh` runs its self-test | Shared folders, devices and Kerberos under the sandbox; the AppImage, Flatpak and distribution packages with the helper; the app on screen in helper mode |
+| M4 | ADR 0009; `transom-engine`, a helper process per connection with `TRANSOM_ENGINE=helper` (opt-in), sandboxed with `transom-view-sandbox` (landlock, seccomp); `verify.sh` runs its self-test, and each Flatpak build runs it in Flatpak's sandbox. Since then: hardware-decoded video crosses as dmabufs, and USB devices run in the helper | Shared folders, devices and Kerberos under the sandbox; VA-API and a real USB device through the helper; the AppImage and distribution packages with the helper; the app on screen in helper mode |
 | M6, macOS helper | ADR 0011; the helper on macOS with `TRANSOM_ENGINE=helper`, sandboxed with a Seatbelt profile that needs no signing; in Transom.app; its self-test in `cargo test` and `check-macos-bundle.sh`. Microphone and smart-card sessions stay in process there | Everything on macOS (linted for macOS only; CI runs the tests): a session through the helper, sound, printers, serial ports and shared folders under the profile |
 
 **Still needs the maintainer:**
@@ -268,9 +268,12 @@ itself after that.
      like;
    - no session bus, no display.
 4. **Devices.** The pcscd, CUPS and PulseAudio sockets are passed or allowed per connection.
-   USB needs FreeRDP's URBDRC to accept file descriptors (`libusb_wrap_sys_device`), which is
-   an upstream patch. Until it lands, connections that share USB devices run as today, and the
-   docs say so.
+   USB: done another way, without an upstream patch. Before applying its sandbox, the
+   helper grants the device nodes (and their sysfs and udev records) of the devices the
+   connection shares, and names them to FreeRDP by address. Taking a device plugged in
+   during a session would still need URBDRC to accept file descriptors
+   (`libusb_wrap_sys_device`); until then it is shared from the next connection on
+   (docs/usb.md).
 5. **Kerberos and Remote Credential Guard** need the ticket cache in the helper. Document that
    residual risk.
 6. **Tests.** `scripts/verify.sh` checks that the helper can't open `$HOME`, reach D-Bus or

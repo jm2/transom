@@ -12,7 +12,7 @@ offered:
 - **Devices on the deny list.**
 
 A device selected by vendor:product ID is also redirected when plugged in during the
-session.
+session (not with the engine helper: below).
 
 ## Permissions (Linux)
 
@@ -41,6 +41,20 @@ Devices without access aren't redirected; the connection goes ahead without them
 **Flatpak:** USB redirection needs raw device access, which the Flatpak doesn't
 have by default: `flatpak override --user --device=all io.github.jm2.Transom`. The
 udev rule above is still needed.
+
+## With the engine helper
+
+With `TRANSOM_ENGINE=helper` (Linux, [ADR 0009](decisions/0009-engine-helper.md)), the
+connection's engine runs in a sandboxed process that can open only the devices it was
+given. When the connection starts, it takes the selected devices that are attached
+then and pass the checks above, and opens those and no other:
+
+- **A device plugged in during the session isn't redirected**; it is from the next
+  connection on.
+- **A device unplugged and plugged back in** comes back with a new device number
+  (`/dev/bus/usb/BBB/DDD`), so it stays on this computer until you reconnect.
+- **Two devices with the same vendor:product ID** are both redirected, if both are
+  attached when the connection starts, as without the helper.
 
 ## The remote side
 

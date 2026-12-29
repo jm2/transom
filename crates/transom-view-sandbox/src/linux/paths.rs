@@ -76,6 +76,8 @@ const FROM_ENVIRONMENT: &[(&str, bool)] = &[
     ("KRB5_CONFIG", true),
     ("TZDIR", false),
     ("LOCPATH", true),
+    // VA-API drivers (the Flatpak's GL extensions set it), for hardware video decoding.
+    ("LIBVA_DRIVERS_PATH", true),
 ];
 
 /// The paths that the sandboxed process may read whatever the policy, with the ones
