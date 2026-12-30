@@ -76,7 +76,10 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51@sha256:054452fe719c80961f921376e429917d9134e5068c3e011a0204a7a6f153cc3c # gnome-51, 2026-12-24
-      options: --privileged
+      # The image's Flatpak installation on a volume (Docker copies it in when it
+      # creates the container), not on the image's overlay filesystem, where
+      # Flatpak's updates can fail with "Invalid cross-device link" (#27).
+      options: --privileged --volume /var/lib/flatpak
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,6 +91,41 @@ jobs:
           bundle: transom.flatpak
           manifest-path: build-aux/flatpak/io.github.jm2.Transom.yml
           cache-key: flatpak-builder-${{ hashFiles('build-aux/flatpak/*', 'Cargo.lock') }}
+
+  # Temporary (#27), to be removed before merging: whether a folder that came with the
+  # image can be renamed in place, as a Flatpak update does with the old version of a
+  # runtime, with the image's Flatpak installation on the overlay and on a volume.
+  # os.rename, not mv, which copies instead when a rename fails.
+  flatpak-rename-probe:
+    name: Flatpak rename probe (${{ matrix.runner }}, ${{ matrix.volume && 'volume' || 'overlay' }})
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51@sha256:054452fe719c80961f921376e429917d9134e5068c3e011a0204a7a6f153cc3c # gnome-51, 2026-12-24
+      options: ${{ matrix.volume && '--privileged --volume /var/lib/flatpak' || '--privileged' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04]
+        volume: [true, false]
+    steps:
+      - name: Rename the SDK's folder and back
+        run: |
+          flatpak --installations
+          flatpak list --runtime --columns=ref,installation | grep -E 'org.gnome.Sdk/|GL.default' || true
+          for d in /var/lib/flatpak "$HOME/.local/share/flatpak" /root/.local/share/flatpak; do
+            if [ -d "$d" ]; then echo "$d: $(stat -f -c %T "$d")"; fi
+          done
+          sdk=$(flatpak info --show-location org.gnome.Sdk//51)
+          echo "SDK: $sdk ($(stat -f -c %T "$sdk"))"
+          python3 -I -c 'import os, sys
+          a, b = sys.argv[1], sys.argv[1] + ".probe"
+          try:
+              os.rename(a, b)
+          except OSError as e:
+              print("rename:", e)
+          else:
+              os.rename(b, a)
+              print("rename: works")' "$sdk"
 
   # ── AppImage (Debian 13 base) ───────────────────────────────────────────────
   # The release workflow builds both arches; this checks the bundling on each
