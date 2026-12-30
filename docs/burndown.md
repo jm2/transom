@@ -6,15 +6,18 @@ so this plan says what is actually left, not only what the boxes say.
 
 Sizes: **S** under a day, **M** 1–3 days, **L** 1–2 weeks, **XL** several weeks.
 
-## 0. Progress (2026-12-29)
+## 0. Progress (2026-12-30)
 
 M0 to M4 are merged ([#72](https://github.com/jm2/transom/pull/72)); #18's and #27's
 boxes are ticked to match. The fuzz targets followed in
 [#76](https://github.com/jm2/transom/pull/76), and the helper's video, USB devices, Flatpak
 check, macOS and Windows versions (the M6 rows) in
 [#77](https://github.com/jm2/transom/pull/77); #18's boxes are ticked to match, except
-Windows' device brokering. The rest of this plan is kept as it was written; the code
-references in it are to `7e32f01`.
+Windows' device brokering. Since then: FreeRDP 3.35.1 for the Flatpak, AppImage and
+Android (#69's security advisory), and a test of #21's clipboard calls against Windows'
+own clipboard, in a window station of its own. #27's notes say what is left of it,
+including the Flatpak SDK-update failure, which came back. The rest of this plan is kept
+as it was written; the code references in it are to `7e32f01`.
 
 | Milestone | Done | Not checked here (no Windows, macOS, GPU, RD Gateway or Windows servers) |
 |---|---|---|
