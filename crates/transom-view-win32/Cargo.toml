@@ -35,6 +35,22 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Threading",
 ] }
 
+# For tests/clipboard.rs, the same windows-sys with more of Win32, in tests only (no
+# new crate): a window station and desktop of the test's own, for a clipboard of its
+# own (Win32_System_StationsAndDesktops, whose CreateDesktopW needs
+# Win32_Graphics_Gdi), a window to own that clipboard (Win32_UI_WindowsAndMessaging),
+# and the data copied there (Win32_System_Memory).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_StationsAndDesktops",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 # The sandbox's self-test, run in an AppContainer: its own main (it starts itself).
 [[test]]
 name = "appcontainer"
