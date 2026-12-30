@@ -13,6 +13,9 @@ single-tls there's no retry: one connection, which is offered TLS only, and the 
   single: tls     the client went on to TLS
   single: timeout the client neither went on nor stopped
 Prints "port N" once listening, then one line per connection:
+  first: refused  the client closed the first attempt instead of starting TLS: it asked
+                  for Remote Credential Guard, which this server doesn't offer, so the
+                  next connection is the first attempt again
   first: nla      the client sent its first CredSSP message (it had the password for NLA)
   second: closed  on the retry, the client stopped before TLS (it asked, and was told no)
   second: tls     on the retry, the client went on to TLS without asking
@@ -96,15 +99,28 @@ def main():
         return
 
     # First attempt: NLA. Once the client has sent its first CredSSP message (FreeRDP
-    # asked for the password before building it), drop the connection.
-    conn, _ = server.accept()
-    conn.settimeout(30)
-    read_tpkt(conn)
-    conn.sendall(connection_confirm(PROTOCOL_HYBRID))
-    with tls.wrap_socket(conn, server_side=True) as s:
-        data = s.recv(4096)
-        print("first: nla" if data[:1] == b"\x30" else "first: other", flush=True)
-        s.shutdown(socket.SHUT_RDWR)
+    # asked for the password before building it), drop the connection. A FreeRDP with
+    # MS-RDPEAR asks for Remote Credential Guard when signing in with a Kerberos ticket;
+    # this server's confirm doesn't offer it, so FreeRDP stops before TLS, and the
+    # engine connects again without it, as with a server that doesn't allow it.
+    for _ in range(2):
+        conn, _ = server.accept()
+        conn.settimeout(30)
+        try:
+            read_tpkt(conn)
+            conn.sendall(connection_confirm(PROTOCOL_HYBRID))
+            s = tls.wrap_socket(conn, server_side=True)
+        except (OSError, EOFError):  # ssl.SSLError is an OSError
+            conn.close()
+            print("first: refused", flush=True)
+            continue
+        with s:
+            data = s.recv(4096)
+            print("first: nla" if data[:1] == b"\x30" else "first: other", flush=True)
+            s.shutdown(socket.SHUT_RDWR)
+        break
+    else:
+        return
 
     # FreeRDP's retry: offer TLS only. FreeRDP asks for credentials for TLS before the
     # TLS handshake, so whether the client starts one after the confirm tells. (A

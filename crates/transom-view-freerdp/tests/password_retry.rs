@@ -163,7 +163,10 @@ fn a_retry_without_nla_asks_before_sending_the_saved_password() {
 fn a_retry_keeps_using_the_kerberos_ticket() {
     // Kerberos single sign-on hands FreeRDP an empty password ("use the ticket
     // cache"). Clearing the password between attempts must keep that, or the retry
-    // would ask for a password the ticket covers.
+    // would ask for a password the ticket covers. A FreeRDP with MS-RDPEAR (the
+    // Flatpak's and the AppImage's) first asks for Remote Credential Guard, which the
+    // fake server doesn't offer: the engine connects again without it, and that
+    // attempt must keep the ticket too.
     let Run { prompts, said } = run("password-retry-kerberos", "nla", None, true);
     assert_eq!(prompts, [], "fake server: {said:?}");
     assert!(

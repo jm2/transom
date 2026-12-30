@@ -1504,7 +1504,7 @@ Used by:
   proc-macro-crate 3.5.0 <https://github.com/bkchr/proc-macro-crate>
   proc-macro2 1.0.107 <https://github.com/dtolnay/proc-macro2>
   quote 1.0.47 <https://github.com/dtolnay/quote>
-  rustix 1.1.6 <https://github.com/bytecodealliance/rustix>
+  rustix 1.1.7 <https://github.com/bytecodealliance/rustix>
   serde 1.0.230 <https://github.com/serde-rs/serde>
   serde_core 1.0.230 <https://github.com/serde-rs/serde>
   serde_derive 1.0.230 <https://github.com/serde-rs/serde>

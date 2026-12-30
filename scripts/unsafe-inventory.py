@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""List every `unsafe` site in the crates allowed to have them, by file and function,
-with the line numbers and whether each has its own `// SAFETY:` note (or `# Safety`
-contract), as Markdown: the line-level index for docs/unsafe-review.md (regenerate it
-as the code changes). scripts/verify.sh fails while any site lacks its own note.
+"""List every `unsafe` site in the crates allowed to have them (in their src and tests
+folders), by file and function, with the line numbers and whether each has its own
+`// SAFETY:` note (or `# Safety` contract), as Markdown: the line-level index for
+docs/unsafe-review.md (regenerate it as the code changes). scripts/verify.sh fails
+while any site lacks its own note.
 
   scripts/unsafe-inventory.py                      # crates/transom-view-freerdp
   scripts/unsafe-inventory.py crates/transom-view-capi crates/transom-macos
@@ -66,15 +67,17 @@ def main():
         print(f"## {crate}\n")
         print("| File | Function | Lines (b = block, c = C callback, f = unsafe fn, i = impl; ! = no SAFETY note) |")
         print("|---|---|---|")
-        src = ROOT / crate / "src"
-        for path in sorted(src.rglob("*.rs")):
+        src, tests = ROOT / crate / "src", ROOT / crate / "tests"
+        for path in sorted(src.rglob("*.rs")) + sorted(tests.rglob("*.rs")):
+            # src's files by their path in src, as always; a test's as tests/….
+            name = path.relative_to(src if path.is_relative_to(src) else tests.parent)
             by_fn = {}
             for func, line, kind, ok in sites(path):
                 by_fn.setdefault(func, []).append(f"{line}{kind[0]}{'' if ok else '!'}")
                 total += 1
                 unjustified += not ok
             for func, refs in by_fn.items():
-                print(f"| `{path.relative_to(src)}` | `{func}` | {', '.join(refs)} |")
+                print(f"| `{name}` | `{func}` | {', '.join(refs)} |")
         print()
     print(f"{total} sites; {unjustified} without their own SAFETY note.")
 

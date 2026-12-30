@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The Flatpak, AppImage and Android packages build FreeRDP 3.35.1, which fixes a
+  security advisory (GHSA-j42h-58pj-5pfj).
 - No new hardware H.264 decoder (VA-API) is created for the rest of the session the
   first time one fails: when it can't decode what the server sent, or can't be
   created. That surface and those not yet decoding go to software; a surface already

@@ -135,7 +135,7 @@ it runs once, before the session starts. Check:
 
 ## The Windows crate
 
-`crates/transom-view-win32` (about 70 sites, not reviewed by a person either) calls
+`crates/transom-view-win32` (about 80 sites, not reviewed by a person either) calls
 Win32 and ntdll for transom-view's clipboard bridge, for the app, and for the engine
 helper's sandbox. No server data reaches its `unsafe` code, but the remote picks which
 of the files a copy offered it reads, and those are walked and opened through this
@@ -153,6 +153,10 @@ crate. Check:
   never followed, and a file is read only while its `FileId` is the one offered.
 - `clipboard.rs` and `wer.rs`: plain calls; the format name passed to Windows is
   NUL-terminated.
+- `tests/clipboard.rs`, test code that copies to a clipboard of its own: its process
+  moves to a new window station before anything is copied, so the test can't take over
+  the clipboard of whoever runs it; the memory given to `SetClipboardData` is freed
+  only if Windows refused it.
 - `sandbox.rs` (the engine helper's AppContainer, ADR 0010), for memory safety: every
   string passed is NUL-terminated (`wide`), and the environment block ends in two NULs
   (`cmdline.rs`, safe code with its own tests); a SID is copied out of the buffer

@@ -57,9 +57,11 @@ then and pass the checks above, and opens those and no other:
   attached when the connection starts, as without the helper. If either fails the
   checks above (one without permission, say), neither is: a device is selected by its
   vendor:product ID, and without the helper FreeRDP would share every device with it.
-- **A device unplugged before the connection opens it** is left out. With FreeRDP
-  3.33.1, at least, one unplugged in the moment between that check and FreeRDP opening
-  it ends the session: FreeRDP aborts. Connect again.
+- **A device unplugged before the connection opens it** is left out. One unplugged in
+  the moment between that check and FreeRDP opening it is left out too with FreeRDP
+  3.35.0 and later, as the Flatpak and AppImage bundle; an older FreeRDP, such as a
+  distribution's 3.33.1, aborts, which ends the session (docs/known-issues.md). Connect
+  again.
 
 ## The remote side
 
