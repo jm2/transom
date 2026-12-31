@@ -96,13 +96,15 @@ device under your user account:
   from a remote desktop onto your local computer, Transom downloads them into a private
   per-session staging directory under `clipboard/` in Transom's cache folder (`0700`
   permissions on Unix). This staging directory is removed automatically when the session
-  ends or if a transfer is refused; any leftover directory after an unexpected crash is
-  removed once it is more than 24 hours old. Clipboard file transfer is not used on
+  ends or if a transfer is refused; after an unexpected crash, a leftover directory can
+  remain on disk until removed manually or until a later session stages remote files and
+  prunes leftovers more than 24 hours old. Clipboard file transfer is not used on
   Android.
 - **Optional engine helper state (Windows):** When running with the optional sandboxed
   helper process (`TRANSOM_ENGINE=helper`), Transom creates per-user slot lock files under
-  `%LOCALAPPDATA%\Transom\engine-slots\` and uses a per-helper Windows AppContainer folder
-  under `%LOCALAPPDATA%\Packages\` for FreeRDP's licence cache and temporary files.
+  `%LOCALAPPDATA%\Transom\engine-slots\` and uses per-helper Windows AppContainer folders
+  under `%LOCALAPPDATA%\Packages\` (profile names `io.github.jm2.Transom.Engine.<n>`) for
+  FreeRDP's licence cache and temporary files.
 - **Screenshots and exported `.rdp` files:** Created only when you explicitly invoke
   **Save Screenshot…** or **Export…**, written solely to the path you choose.
 
@@ -211,9 +213,10 @@ by that server and subject to its operator's privacy and security practices.
 
 ## Retention and deletion
 
-Transom keeps all saved data solely on your local device until you delete it (or, for
-temporary clipboard staging directories, until the session ends or 24 hours after an
-unclean exit).
+Transom keeps all saved data solely on your local device until you delete it. Temporary
+clipboard staging directories are removed when a session ends or a transfer is refused;
+after an unclean exit, a leftover directory can remain until removed manually or until a
+later remote file paste starts a new staging directory more than 24 hours later.
 
 - **Forget a saved password:** Open the connection editor and click **Forget Saved
   Password**, or log in once with **Remember Password** turned off.
@@ -222,10 +225,17 @@ unclean exit).
   from the OS credential store.
 - **Clear remembered server certificates:** Delete `known-hosts.toml` in Transom's
   configuration folder.
-- **Clear all Transom data:** Delete the configuration and cache folders listed in
-  [Storage locations by platform](#storage-locations-by-platform), and remove any
-  remaining `io.github.jm2.Transom` entries from Windows Credential Manager, macOS
-  Keychain, or your Linux Secret Service keyring.
+- **Clear all Transom data:**
+  - **Windows, macOS and Linux:** Delete the configuration and cache folders listed in
+    [Storage locations by platform](#storage-locations-by-platform) and remove any
+    remaining `io.github.jm2.Transom` entries from Windows Credential Manager, macOS
+    Keychain, or your Linux Secret Service keyring. On Windows, if you used the optional
+    engine helper (`TRANSOM_ENGINE=helper`), also remove any Transom helper folders under
+    `%LOCALAPPDATA%\Packages\` (`io.github.jm2.Transom.Engine.*`) and slot lock files
+    under `%LOCALAPPDATA%\Transom\engine-slots\`.
+  - **Android:** Clear Transom's app storage in Android Settings (which removes saved
+    connection profiles, trusted certificates, encrypted passwords in app-private
+    `SharedPreferences`, and the Keystore encryption key).
 - **Uninstalling Transom:**
   - **Windows:** Running the uninstaller removes Transom's program files, shortcuts, and
     optional `.rdp` / `rdp://` file associations, while preserving your saved connections
