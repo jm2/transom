@@ -1509,8 +1509,8 @@ Used by:
   serde_core 1.0.230 <https://github.com/serde-rs/serde>
   serde_derive 1.0.230 <https://github.com/serde-rs/serde>
   syn 3.0.10 <https://github.com/dtolnay/syn>
-  thiserror-impl 2.0.21 <https://github.com/dtolnay/thiserror>
-  thiserror 2.0.21 <https://github.com/dtolnay/thiserror>
+  thiserror-impl 2.0.27 <https://github.com/dtolnay/thiserror>
+  thiserror 2.0.27 <https://github.com/dtolnay/thiserror>
   unicode-ident 1.0.27 <https://github.com/dtolnay/unicode-ident>
 
 Permission is hereby granted, free of charge, to any
