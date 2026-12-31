@@ -86,7 +86,8 @@ Known limitations are listed in [docs/known-issues.md](docs/known-issues.md).
   provenance ([below](#installation)).
 
 [docs/security.md](docs/security.md) has the details; report problems as
-[SECURITY.md](SECURITY.md) describes.
+[SECURITY.md](SECURITY.md) describes. See [PRIVACY.md](PRIVACY.md) for how
+Transom handles local data, remote-session traffic and optional redirections.
 
 ---
 
