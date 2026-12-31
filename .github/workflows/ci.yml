@@ -76,10 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51@sha256:054452fe719c80961f921376e429917d9134e5068c3e011a0204a7a6f153cc3c # gnome-51, 2026-12-24
-      # The image's Flatpak installation on a volume (Docker copies it in when it
-      # creates the container), not on the image's overlay filesystem, where
-      # Flatpak's updates can fail with "Invalid cross-device link" (#27).
-      options: --privileged --volume /var/lib/flatpak
+      options: --privileged
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,39 +88,6 @@ jobs:
           bundle: transom.flatpak
           manifest-path: build-aux/flatpak/io.github.jm2.Transom.yml
           cache-key: flatpak-builder-${{ hashFiles('build-aux/flatpak/*', 'Cargo.lock') }}
-
-  # Temporary (#27), to be removed before merging: Flatpak's own update, which installs
-  # another version of the SDK and removes the one that came with the image (what
-  # failed with "Invalid cross-device link"), with the image's Flatpak installation on
-  # the overlay and on a volume. A plain rename of the SDK's folder works on both.
-  flatpak-rename-probe:
-    name: Flatpak update probe (${{ matrix.runner }}, ${{ matrix.volume && 'volume' || 'overlay' }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51@sha256:054452fe719c80961f921376e429917d9134e5068c3e011a0204a7a6f153cc3c # gnome-51, 2026-12-24
-      options: ${{ matrix.volume && '--privileged --volume /var/lib/flatpak' || '--privileged' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, ubuntu-24.04]
-        volume: [true, false]
-    steps:
-      - name: Update the SDK to another commit
-        run: |
-          sdk=org.gnome.Sdk//51
-          flatpak remotes --system
-          have=$(flatpak info --system --show-commit "$sdk")
-          echo "installed: $have, on $(stat -f -c %T /var/lib/flatpak)"
-          want=$(flatpak remote-info --system --log flathub "$sdk" | awk '/Commit:/ { print $2 }' | grep -vx "$have" | head -1 || true)
-          if [ -z "$want" ]; then echo "update: no other commit on flathub"; exit 0; fi
-          echo "deploying: $want"
-          if flatpak update --system -y --noninteractive --no-related --commit="$want" "$sdk"; then
-            echo "update: works"
-          else
-            echo "update: failed with $?"
-          fi
-          echo "now: $(flatpak info --system --show-commit "$sdk")"
 
   # ── AppImage (Debian 13 base) ───────────────────────────────────────────────
   # The release workflow builds both arches; this checks the bundling on each
